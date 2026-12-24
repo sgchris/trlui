@@ -4,7 +4,7 @@
 - **Depends On:** Task 01
 - **Spec Coverage:** §4.1, §5.1, §5.2, §5.3 (core), §5.5 (core), §5.6 (core)
 - **Plan Reference:** M2.1, M2.2 (core), M2.4 (core), M2.5, M2.6 (core), M2.8 (core) ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** Done
 
 ---
 
@@ -140,6 +140,6 @@ Run `cargo test -p trlui-core -- git`:
 
 ## Definition of Done
 
-- [ ] All `trlui-core::git` modules implemented with zero GPUI/tokio dependencies.
-- [ ] All unit tests and `git_integration_tests.rs` pass offline.
-- [ ] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+- [x] All `trlui-core::git` modules implemented with zero GPUI/tokio dependencies.
+- [x] All unit tests and `git_integration_tests.rs` pass offline.
+- [x] Update status to `Done` in [`INDEX.md`](./INDEX.md).
