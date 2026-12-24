@@ -17,7 +17,9 @@ use crate::theme::{UI_FONT_SIZE, color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
 use crate::ui::chat::ChatView;
 use crate::ui::sidebar::SidebarView;
+use crate::ui::terminal::TerminalView;
 use trlui_core::ids::SessionId;
+use crate::state::TerminalRowId;
 
 const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
 
@@ -33,6 +35,8 @@ pub struct WorkspaceView {
     app_state: Entity<AppState>,
     sidebar: Entity<SidebarView>,
     chat_views: HashMap<SessionId, Entity<ChatView>>,
+    terminal_views: HashMap<TerminalRowId, Entity<TerminalView>>,
+    last_focused_terminal: Option<TerminalRowId>,
     live_width: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
@@ -61,6 +65,8 @@ impl WorkspaceView {
             app_state,
             sidebar,
             chat_views: HashMap::new(),
+            terminal_views: HashMap::new(),
+            last_focused_terminal: None,
             live_width: None,
             _subscriptions: vec![observe, bounds, activation],
         };
@@ -105,6 +111,23 @@ impl WorkspaceView {
         Some(view)
     }
 
+    /// The cached terminal view for `id`, created on first use.
+    fn terminal_view(
+        &mut self,
+        id: TerminalRowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalView>> {
+        if let Some(v) = self.terminal_views.get(&id) {
+            return Some(v.clone());
+        }
+        let state = self.app_state.clone();
+        let entity = state.read(cx).terminal_entity(id)?;
+        let view = cx.new(|cx| TerminalView::new(state, entity, window, cx));
+        self.terminal_views.insert(id, view.clone());
+        Some(view)
+    }
+
     fn render_main_panel(
         &mut self,
         view: &ActiveView,
@@ -140,7 +163,25 @@ impl WorkspaceView {
                     None => panel.into_any_element(),
                 }
             }
-            ActiveView::Empty | ActiveView::Terminal(_) => panel
+            ActiveView::Terminal(id) => {
+                let term = self.terminal_view(*id, window, cx);
+                match term {
+                    Some(term) => {
+                        if self.last_focused_terminal != Some(*id) {
+                            self.last_focused_terminal = Some(*id);
+                            term.update(cx, |t, cx| t.focus(window, cx));
+                        }
+                        div()
+                            .flex_1()
+                            .min_w(px(MAIN_MIN))
+                            .h_full()
+                            .child(term)
+                            .into_any_element()
+                    }
+                    None => panel.into_any_element(),
+                }
+            }
+            ActiveView::Empty => panel
                 .text_color(color(tokens::TEXT_MUTED))
                 .child(EMPTY_STATE_COPY)
                 .into_any_element(),
@@ -167,6 +208,8 @@ impl Render for WorkspaceView {
             .map(|s| s.id.clone())
             .collect();
         self.chat_views.retain(|id, _| live_sessions.contains(id));
+        let live_terminals = state.terminal_ids();
+        self.terminal_views.retain(|id, _| live_terminals.contains(id));
         let viewport_w = f32::from(window.viewport_size().width);
         let width = clamp_sidebar_width(self.live_width.unwrap_or(stored_width), viewport_w);
 
@@ -201,6 +244,9 @@ impl Render for WorkspaceView {
                                 .on_drag(DraggedSidebar, |_, _, _, cx| cx.new(|_| DraggedSidebar)),
                         ),
                 );
+        }
+        if !matches!(active_view, ActiveView::Terminal(_)) {
+            self.last_focused_terminal = None;
         }
         let main_panel = self.render_main_panel(&active_view, window, cx);
         body = body.child(main_panel);

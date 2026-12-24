@@ -222,43 +222,123 @@ impl SidebarView {
             .into_any_element()
     }
 
+    pub(super) fn start_terminal_rename(
+        &mut self,
+        tid: TerminalRowId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .app_state
+            .read(cx)
+            .terminal_entity(tid)
+            .map(|e| e.read(cx).title().to_string())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(cx);
+            }
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.renaming = Some(Renaming {
+            target: RenameTarget::Terminal(tid),
+            input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
     pub(super) fn render_terminal_row(
         &mut self,
         wid: &WorktreeId,
         tid: TerminalRowId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(t) = self
-            .app_state
-            .read(cx)
-            .terminals_for(wid, cx)
-            .into_iter()
-            .find(|t| t.id == tid)
-        else {
+        let (summary, selected) = {
+            let st = self.app_state.read(cx);
+            (
+                st.terminals_for(wid, cx).into_iter().find(|t| t.id == tid),
+                st.active_view() == &ActiveView::Terminal(tid),
+            )
+        };
+        let Some(t) = summary else {
             return div().into_any_element();
         };
         let focused = self.focused_row.as_ref() == Some(&RowKey::Terminal(wid.clone(), tid));
         let group = format!("row-term-{wid}-{}", tid.0);
-        let mut name = div().flex_1().min_w_0().truncate().child(format!(">_ {}", t.title));
-        if t.exited {
-            name = name.text_color(color(tokens::TEXT_MUTED));
-        }
-        row_shell(group.clone(), 40.0, false, focused)
+        let state = self.app_state.clone();
+        let view = cx.entity();
+        let renaming_here = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.target == RenameTarget::Terminal(tid));
+        let name: AnyElement = if let Some(r) = renaming_here {
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.cancel_rename(cx);
+                    }
+                }))
+                .child(Input::new(&r.input).small())
+                .into_any_element()
+        } else {
+            let mut n = div().flex_1().min_w_0().truncate().child(format!(">_ {}", t.title));
+            if t.exited {
+                n = n.text_color(color(tokens::TEXT_MUTED));
+            }
+            n.into_any_element()
+        };
+        let close = Button::new(format!("close-term-{wid}-{}", tid.0))
+            .ghost()
+            .compact()
+            .xsmall()
+            .label("×")
+            .tooltip("Close terminal")
+            .on_click({
+                let s = state.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    request_close_terminal(s.clone(), tid, window, cx);
+                }
+            });
+        row_shell(group.clone(), 40.0, selected, focused)
             .h(px(24.0))
             .child(name)
             .child(
                 h_flex()
-                    .child(
-                        Button::new(format!("close-term-{wid}-{}", tid.0))
-                            .ghost()
-                            .compact()
-                            .xsmall()
-                            .label("×")
-                            .tooltip("Close terminal"),
-                    )
+                    .child(close)
                     .invisible()
                     .group_hover(group, |s| s.visible()),
             )
+            .on_click({
+                let (s, v) = (state.clone(), view.clone());
+                move |ev, window, cx| {
+                    if ev.click_count() >= 2 {
+                        v.update(cx, |this, cx| this.start_terminal_rename(tid, window, cx));
+                    } else {
+                        s.update(cx, |s, cx| s.select_terminal(tid, cx));
+                    }
+                }
+            })
+            .context_menu({
+                let (s, v) = (state, view);
+                move |menu, _, _| {
+                    let v1 = v.clone();
+                    let s2 = s.clone();
+                    menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+                        v1.update(cx, |this, cx| this.start_terminal_rename(tid, window, cx))
+                    }))
+                    .item(PopupMenuItem::new("Close").on_click(move |_, window, cx| {
+                        request_close_terminal(s2.clone(), tid, window, cx)
+                    }))
+                }
+            })
             .into_any_element()
     }
 
@@ -297,4 +377,39 @@ impl SidebarView {
             })
             .into_any_element()
     }
+}
+
+/// Running terminals ask first; exited ones close at once.
+fn request_close_terminal(
+    state: gpui::Entity<crate::state::AppState>,
+    tid: TerminalRowId,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let (running, title) = {
+        let st = state.read(cx);
+        (
+            st.terminal_is_running(tid, cx),
+            st.terminal_entity(tid)
+                .map(|e| e.read(cx).title())
+                .unwrap_or_default(),
+        )
+    };
+    if !running {
+        state.update(cx, |s, cx| s.close_terminal(tid, cx).detach());
+        return;
+    }
+    modals::confirm::open_confirm(
+        modals::confirm::ConfirmSpec {
+            title: "Close terminal?".into(),
+            body: format!("\u{201c}{title}\u{201d} is still running. Closing it will end the process.")
+                .into(),
+            items: vec![],
+            confirm_label: "Close".into(),
+            destructive: true,
+        },
+        move |_, cx| state.update(cx, |s, cx| s.close_terminal(tid, cx).detach()),
+        window,
+        cx,
+    );
 }

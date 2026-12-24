@@ -132,6 +132,7 @@ pub fn move_focus(rows: &[RowKey], current: Option<&RowKey>, delta: isize) -> Op
 pub(super) enum RenameTarget {
     Project(ProjectId),
     Session(SessionId),
+    Terminal(TerminalRowId),
 }
 
 pub(crate) struct Renaming {

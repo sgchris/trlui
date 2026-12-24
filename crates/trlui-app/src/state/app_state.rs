@@ -719,6 +719,10 @@ impl AppState {
             .collect()
     }
 
+    pub fn terminal_ids(&self) -> Vec<TerminalRowId> {
+        self.terminals.iter().map(|t| t.id).collect()
+    }
+
     pub fn terminal_entity(&self, id: TerminalRowId) -> Option<Entity<TerminalEntity>> {
         self.terminals
             .iter()

@@ -54,6 +54,9 @@ impl SidebarView {
             RenameTarget::Session(id) => {
                 s.rename_session(id, &value, cx);
             }
+            RenameTarget::Terminal(id) => {
+                s.rename_terminal(*id, &value, cx);
+            }
         });
         cx.notify();
     }
