@@ -1,13 +1,18 @@
+use std::time::Duration;
+
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
+    div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::h_flex;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
-use super::{RowKey, SidebarView, archived_label, archived_sessions, row_shell};
+use super::{RenameTarget, Renaming, RowKey, SidebarView, archived_label, archived_sessions, row_shell};
 use crate::state::{ActiveView, TerminalRowId};
 use crate::theme::{Status, color, tokens};
 use crate::ui::modals;
@@ -22,6 +27,41 @@ pub(super) fn status_glyph(s: Status) -> &'static str {
 }
 
 impl SidebarView {
+    pub(super) fn start_session_rename(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(title) = self
+            .app_state
+            .read(cx)
+            .config()
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .find(|s| &s.id == id)
+            .map(|s| s.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(cx);
+            }
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.renaming = Some(Renaming {
+            target: RenameTarget::Session(id.clone()),
+            input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
     pub(super) fn render_session_row(
         &mut self,
         id: &SessionId,
@@ -53,10 +93,29 @@ impl SidebarView {
         let focused = self.focused_row.as_ref() == Some(&key);
         let state = self.app_state.clone();
         let group = format!("row-sess-{id}");
-        let mut name = div().flex_1().min_w_0().truncate().child(format!("✦ {title}"));
-        if archived {
-            name = name.text_color(color(tokens::TEXT_MUTED));
-        }
+        let renaming_here = self
+            .renaming
+            .as_ref()
+            .filter(|r| r.target == RenameTarget::Session(id.clone()));
+        let view = cx.entity();
+        let name: AnyElement = if let Some(r) = renaming_here {
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.cancel_rename(cx);
+                    }
+                }))
+                .child(Input::new(&r.input).small())
+                .into_any_element()
+        } else {
+            let mut n = div().flex_1().min_w_0().truncate().child(format!("✦ {title}"));
+            if archived {
+                n = n.text_color(color(tokens::TEXT_MUTED));
+            }
+            n.into_any_element()
+        };
         let actions = if archived {
             h_flex()
                 .gap_0p5()
@@ -104,17 +163,61 @@ impl SidebarView {
         };
         let mut row = row_shell(group, 40.0, selected, focused).h(px(24.0)).child(name);
         if !archived {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(color(status.hex()))
-                    .child(status_glyph(status)),
-            );
+            let glyph = div()
+                .text_xs()
+                .text_color(color(status.hex()))
+                .child(status_glyph(status));
+            row = if status == Status::Running {
+                row.child(glyph.with_animation(
+                    format!("pulse-{id}"),
+                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    |el, t| el.opacity(0.4 + 0.6 * (1.0 - (2.0 * t - 1.0).abs())),
+                ))
+            } else {
+                row.child(glyph)
+            };
         }
         row.child(actions)
             .on_click({
-                let (s, id) = (state, id.clone());
-                move |_, _, cx| s.update(cx, |s, cx| s.select_session(id.clone(), cx))
+                let (s, v, id) = (state.clone(), view.clone(), id.clone());
+                move |ev, window, cx| {
+                    if ev.click_count() >= 2 && !archived {
+                        v.update(cx, |this, cx| this.start_session_rename(&id, window, cx));
+                    } else {
+                        s.update(cx, |s, cx| s.select_session(id.clone(), cx));
+                    }
+                }
+            })
+            .context_menu({
+                let (s, v, id) = (state, view, id.clone());
+                move |menu, _, _| {
+                    if archived {
+                        let (s1, id1) = (s.clone(), id.clone());
+                        let (s2, id2) = (s.clone(), id.clone());
+                        menu.item(PopupMenuItem::new("Unarchive").on_click(move |_, _, cx| {
+                            s1.update(cx, |s, cx| s.unarchive_session(&id1, cx))
+                        }))
+                        .item(PopupMenuItem::new("Delete Permanently").on_click(
+                            move |_, window, cx| {
+                                modals::confirm::open_delete_session(
+                                    s2.clone(),
+                                    id2.clone(),
+                                    window,
+                                    cx,
+                                )
+                            },
+                        ))
+                    } else {
+                        let (v1, id1) = (v.clone(), id.clone());
+                        let (s2, id2) = (s.clone(), id.clone());
+                        menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+                            v1.update(cx, |this, cx| this.start_session_rename(&id1, window, cx))
+                        }))
+                        .item(PopupMenuItem::new("Archive").on_click(move |_, _, cx| {
+                            s2.update(cx, |s, cx| s.archive_session(&id2, cx))
+                        }))
+                    }
+                }
             })
             .into_any_element()
     }

@@ -86,7 +86,7 @@ pub fn open(
     }
     let live_count = state
         .read(cx)
-        .live_processes_in(&ProcessScope::Worktree(pid.clone(), wid.clone()))
+        .live_processes_in(&ProcessScope::Worktree(pid.clone(), wid.clone()), cx)
         .len();
     let modal = cx.new(|cx| {
         let mut m = DeleteWorktreeModal {

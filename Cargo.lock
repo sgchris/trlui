@@ -5679,6 +5679,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "same-file",
+ "serde_json",
  "smol",
  "tempfile",
  "thiserror",

@@ -63,6 +63,7 @@ fn main() {
         gpui_component::init(cx);
         theme::apply(cx);
         ui::sidebar::bind_keys(cx);
+        ui::chat::bind_keys(cx);
 
         let (config, recovered) = match load {
             Err(ConfigLoadError::UnsupportedVersion { found, supported }) => {

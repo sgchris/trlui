@@ -1,5 +1,7 @@
 //! Window frame: tool banner, resizable sidebar and main panel.
 
+use std::collections::HashMap;
+
 use gpui::{
     AppContext as _,
     Context, DragMoveEvent, Empty, Entity, InteractiveElement, IntoElement, MouseButton,
@@ -13,7 +15,9 @@ use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, t
 use crate::state::{ActiveView, AppState, ToastKind, ToolchainState};
 use crate::theme::{UI_FONT_SIZE, color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
+use crate::ui::chat::ChatView;
 use crate::ui::sidebar::SidebarView;
+use trlui_core::ids::SessionId;
 
 const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
 
@@ -28,6 +32,7 @@ impl Render for DraggedSidebar {
 pub struct WorkspaceView {
     app_state: Entity<AppState>,
     sidebar: Entity<SidebarView>,
+    chat_views: HashMap<SessionId, Entity<ChatView>>,
     live_width: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
@@ -55,6 +60,7 @@ impl WorkspaceView {
         let mut this = Self {
             app_state,
             sidebar,
+            chat_views: HashMap::new(),
             live_width: None,
             _subscriptions: vec![observe, bounds, activation],
         };
@@ -81,7 +87,30 @@ impl WorkspaceView {
         }
     }
 
-    fn render_main_panel(&self, view: &ActiveView, session_title: Option<String>) -> impl IntoElement {
+    /// The cached chat view for `id`, created on first use.
+    fn chat_view(
+        &mut self,
+        id: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ChatView>> {
+        if let Some(v) = self.chat_views.get(id) {
+            return Some(v.clone());
+        }
+        let state = self.app_state.clone();
+        let session = state.update(cx, |s, cx| s.session_entity(id, cx))?;
+        let sid = id.clone();
+        let view = cx.new(|cx| ChatView::new(state, sid, session, window, cx));
+        self.chat_views.insert(id.clone(), view.clone());
+        Some(view)
+    }
+
+    fn render_main_panel(
+        &mut self,
+        view: &ActiveView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let panel = div()
             .flex_1()
             .min_w(px(MAIN_MIN))
@@ -91,13 +120,30 @@ impl WorkspaceView {
             .justify_center()
             .bg(color(tokens::SURFACE));
         match view {
+            ActiveView::Session(id) => {
+                let chat = self.chat_view(id, window, cx);
+                let focus = self
+                    .app_state
+                    .update(cx, |s, _| s.take_composer_focus_request());
+                match chat {
+                    Some(chat) => {
+                        if focus.as_ref() == Some(id) {
+                            chat.update(cx, |c, cx| c.focus_composer(window, cx));
+                        }
+                        div()
+                            .flex_1()
+                            .min_w(px(MAIN_MIN))
+                            .h_full()
+                            .child(chat)
+                            .into_any_element()
+                    }
+                    None => panel.into_any_element(),
+                }
+            }
             ActiveView::Empty => panel
                 .text_color(color(tokens::TEXT_MUTED))
-                .child(EMPTY_STATE_COPY),
-            // Task 06 replaces this placeholder with the chat view.
-            ActiveView::Session(_) => panel
-                .text_color(color(tokens::TEXT_MUTED))
-                .child(session_title.unwrap_or_default()),
+                .child(EMPTY_STATE_COPY)
+                .into_any_element(),
         }
     }
 }
@@ -113,16 +159,14 @@ impl Render for WorkspaceView {
             ToolchainState::Resolving => None,
         };
         let active_view = state.active_view().clone();
-        let session_title = match &active_view {
-            ActiveView::Session(id) => config
-                .projects
-                .iter()
-                .flat_map(|p| &p.worktrees)
-                .flat_map(|w| &w.sessions)
-                .find(|s| &s.id == id)
-                .map(|s| s.title.clone()),
-            ActiveView::Empty => None,
-        };
+        let live_sessions: Vec<SessionId> = config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .map(|s| s.id.clone())
+            .collect();
+        self.chat_views.retain(|id, _| live_sessions.contains(id));
         let viewport_w = f32::from(window.viewport_size().width);
         let width = clamp_sidebar_width(self.live_width.unwrap_or(stored_width), viewport_w);
 
@@ -158,7 +202,8 @@ impl Render for WorkspaceView {
                         ),
                 );
         }
-        body = body.child(self.render_main_panel(&active_view, session_title));
+        let main_panel = self.render_main_panel(&active_view, window, cx);
+        body = body.child(main_panel);
 
         v_flex()
             .size_full()

@@ -163,7 +163,7 @@ mod tests {
         let mut w = TranscriptWriter::open(&p).unwrap();
         let records = vec![
             TranscriptRecord::User { text: "hi".into() },
-            TranscriptRecord::Assistant { message_id: "m".into(), text: "yo".into() },
+            TranscriptRecord::Assistant { message_id: "m".into(), text: "yo".into(), parent_tool_use_id: None },
             TranscriptRecord::ToolUse {
                 id: "t1".into(),
                 name: "Task".into(),
@@ -301,7 +301,7 @@ mod tests {
         w.append(turn_end()).unwrap();
         assert!(!read_transcript(&p).unwrap().needs_interrupted_divider);
         w.append(TranscriptRecord::User { text: "b".into() }).unwrap();
-        w.append(TranscriptRecord::Assistant { message_id: "m".into(), text: "x".into() }).unwrap();
+        w.append(TranscriptRecord::Assistant { message_id: "m".into(), text: "x".into(), parent_tool_use_id: None }).unwrap();
         assert!(read_transcript(&p).unwrap().needs_interrupted_divider);
         w.append(TranscriptRecord::Divider { kind: DividerKind::Interrupted }).unwrap();
         assert!(!read_transcript(&p).unwrap().needs_interrupted_divider);

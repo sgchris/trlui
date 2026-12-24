@@ -46,6 +46,9 @@ pub enum TranscriptRecord {
     Assistant {
         message_id: String,
         text: String,
+        /// Set for subagent text, so it nests under its `Task` card on reload.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
     ToolUse {
         id: String,
@@ -111,5 +114,20 @@ impl TimedRecord {
             ts: Utc::now(),
             record,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistant_without_parent_field_still_parses() {
+        let line = r#"{"t":"assistant","ts":"2026-01-01T00:00:00Z","message_id":"m","text":"x"}"#;
+        let r: TimedRecord = serde_json::from_str(line).unwrap();
+        assert!(matches!(
+            r.record,
+            TranscriptRecord::Assistant { parent_tool_use_id: None, .. }
+        ));
     }
 }

@@ -4,7 +4,7 @@
 - **Depends On:** Task 03 (`trlui-core::claude` & `transcript`), Task 05 (Sidebar & `AppState` worktrees)
 - **Spec Coverage:** §6.1, §6.2, §6.4, §7.4, §8.2–§8.6, §10.2
 - **Plan Reference:** M3.2 (app), M3.3 (lazy load), M3.4 (app), M3.5, M3.6 (UI), M3.7 ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** In Progress (implemented; manual E2E with real claude pending)
 
 ---
 

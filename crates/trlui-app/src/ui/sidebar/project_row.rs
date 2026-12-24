@@ -9,7 +9,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::Sizable as _;
 use trlui_core::ids::ProjectId;
 
-use super::{Renaming, RowKey, SidebarView, row_shell};
+use super::{RenameTarget, Renaming, RowKey, SidebarView, row_shell};
 use crate::theme::{color, tokens};
 use crate::ui::modals;
 
@@ -35,24 +35,30 @@ impl SidebarView {
         let handle = input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         self.renaming = Some(Renaming {
-            pid: pid.clone(),
+            target: RenameTarget::Project(pid.clone()),
             input,
             _sub: sub,
         });
         cx.notify();
     }
 
-    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else {
             return;
         };
         let value = r.input.read(cx).value();
-        self.app_state
-            .update(cx, |s, cx| s.rename_project(&r.pid, &value, cx));
+        self.app_state.update(cx, |s, cx| match &r.target {
+            RenameTarget::Project(pid) => {
+                s.rename_project(pid, &value, cx);
+            }
+            RenameTarget::Session(id) => {
+                s.rename_session(id, &value, cx);
+            }
+        });
         cx.notify();
     }
 
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) {
         self.renaming = None;
         cx.notify();
     }
@@ -77,7 +83,7 @@ impl SidebarView {
         let focused = self.focused_row.as_ref() == Some(&RowKey::Project(pid.clone()));
         let state = self.app_state.clone();
         let view = cx.entity();
-        let renaming_here = self.renaming.as_ref().filter(|r| &r.pid == pid);
+        let renaming_here = self.renaming.as_ref().filter(|r| r.target == RenameTarget::Project(pid.clone()));
 
         let chevron = div()
             .id(format!("chev-{pid}"))

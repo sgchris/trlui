@@ -128,8 +128,14 @@ pub fn move_focus(rows: &[RowKey], current: Option<&RowKey>, delta: isize) -> Op
     Some(rows[idx].clone())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RenameTarget {
+    Project(ProjectId),
+    Session(SessionId),
+}
+
 pub(crate) struct Renaming {
-    pub pid: ProjectId,
+    pub(super) target: RenameTarget,
     pub input: Entity<InputState>,
     pub _sub: Subscription,
 }

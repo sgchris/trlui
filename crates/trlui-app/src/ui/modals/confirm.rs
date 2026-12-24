@@ -74,7 +74,7 @@ pub fn open_remove_project(state: Entity<AppState>, pid: ProjectId, window: &mut
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let items = st
-            .live_processes_in(&ProcessScope::Project(pid.clone()))
+            .live_processes_in(&ProcessScope::Project(pid.clone()), cx)
             .into_iter()
             .map(|p| p.title)
             .collect();

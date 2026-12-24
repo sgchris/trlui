@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use gpui::{AppContext as _, Context, PathPromptOptions, SharedString, Task};
+use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
 use trlui_core::TrluiPaths;
+use trlui_core::claude::StopBudgets;
+use trlui_core::claude::hints::claude_tool_message;
 use trlui_core::config::{Config, ConfigSaveError, ConfigStore, WindowBounds};
 use trlui_core::env::{ToolCheck, ToolchainStatus, check_toolchain, resolve_login_env};
 use trlui_core::git::{CmdKind, CreatedWorktree, DeleteRequest, GitEngine, LiveBranch};
@@ -17,7 +19,9 @@ use trlui_core::ipc::IpcResponse;
 
 use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
 use super::registry::{self, ProjectHealth};
-use crate::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
+use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
+use super::session_model::apply_turn_stats;
+use crate::layout::{COMPOSER_MIN, SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::theme::Status;
 use crate::ui::banner::is_available;
 
@@ -158,6 +162,8 @@ pub struct AppState {
     collapsed: HashSet<ProjectId>,
     watchers: HeadWatcherManager,
     pending_composer_focus: Option<SessionId>,
+    sessions: HashMap<SessionId, (Entity<SessionEntity>, Subscription)>,
+    statuses: HashMap<SessionId, Status>,
     _head_task: Task<()>,
 }
 
@@ -218,6 +224,8 @@ impl AppState {
             collapsed: HashSet::new(),
             watchers,
             pending_composer_focus: None,
+            sessions: HashMap::new(),
+            statuses: HashMap::new(),
             _head_task: head_task,
         }
     }
@@ -377,6 +385,13 @@ impl AppState {
         self.update_config(cx, |c| c.ui.sidebar_visible = v);
     }
 
+    pub fn set_composer_height(&mut self, h: f32, cx: &mut Context<Self>) {
+        if !h.is_finite() || h < COMPOSER_MIN || self.config.ui.composer_height == h {
+            return;
+        }
+        self.update_config(cx, |c| c.ui.composer_height = h);
+    }
+
     // ---- Git engine / projects -------------------------------------------------
 
     pub fn git(&self) -> Option<GitEngine> {
@@ -424,6 +439,13 @@ impl AppState {
         );
         self.active_view = view;
         self.target_worktree = target;
+        let gone: Vec<SessionId> = self
+            .sessions
+            .keys()
+            .filter(|id| registry::session_location(&self.config, id).is_none())
+            .cloned()
+            .collect();
+        self.drop_session_entities(&gone);
         cx.notify();
     }
 
@@ -562,6 +584,7 @@ impl AppState {
                 };
                 let session_ids = registry::project_session_ids(project);
                 let wids: Vec<WorktreeId> = project.worktrees.iter().map(|w| w.id.clone()).collect();
+                s.drop_session_entities(&session_ids);
                 let warnings = registry::delete_transcripts(&s.paths, &session_ids);
                 if !warnings.is_empty() {
                     s.push_toast(ToastKind::Info, warnings.join("\n"), cx);
@@ -582,20 +605,66 @@ impl AppState {
 
     // ---- Process hooks (Tasks 06/07) -------------------------------------------
 
-    pub fn live_processes_in(&self, _scope: &ProcessScope) -> Vec<LiveProcess> {
-        Vec::new()
+    fn session_ids_in(&self, scope: &ProcessScope) -> Vec<SessionId> {
+        match scope {
+            ProcessScope::Project(pid) => registry::find_project(&self.config, pid)
+                .map(registry::project_session_ids)
+                .unwrap_or_default(),
+            ProcessScope::Worktree(pid, wid) => registry::find_worktree(&self.config, pid, wid)
+                .map(registry::worktree_session_ids)
+                .unwrap_or_default(),
+        }
     }
 
-    pub fn stop_processes_in(&mut self, _scope: &ProcessScope, _cx: &mut Context<Self>) -> Task<()> {
-        Task::ready(())
+    pub fn live_processes_in(&self, scope: &ProcessScope, cx: &App) -> Vec<LiveProcess> {
+        self.session_ids_in(scope)
+            .into_iter()
+            .filter(|id| {
+                self.sessions
+                    .get(id)
+                    .is_some_and(|(e, _)| e.read(cx).has_live_process())
+            })
+            .map(|id| LiveProcess {
+                kind: LiveKind::Session,
+                title: self.session_title(&id).into(),
+            })
+            .collect()
+    }
+
+    fn session_title(&self, id: &SessionId) -> String {
+        self.config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .find(|s| &s.id == id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn stop_processes_in(&mut self, scope: &ProcessScope, cx: &mut Context<Self>) -> Task<()> {
+        let entities: Vec<Entity<SessionEntity>> = self
+            .session_ids_in(scope)
+            .iter()
+            .filter_map(|id| self.sessions.get(id).map(|(e, _)| e.clone()))
+            .collect();
+        let tasks: Vec<Task<()>> = entities
+            .into_iter()
+            .map(|e| e.update(cx, |e, cx| e.shutdown(StopBudgets::single(), cx)))
+            .collect();
+        cx.spawn(async move |_, _| {
+            for t in tasks {
+                t.await;
+            }
+        })
     }
 
     pub fn terminals_for(&self, _wid: &WorktreeId) -> Vec<TerminalSummary> {
         Vec::new()
     }
 
-    pub fn session_status(&self, _id: &SessionId) -> Status {
-        Status::Idle
+    pub fn session_status(&self, id: &SessionId) -> Status {
+        self.statuses.get(id).copied().unwrap_or(Status::Idle)
     }
 
     /// Task 07 creates the terminal; for now this only retargets the worktree.
@@ -794,7 +863,167 @@ impl AppState {
         });
     }
 
+    // ---- Session entities --------------------------------------------------------
+
+    pub fn session_entity(
+        &mut self,
+        id: &SessionId,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SessionEntity>> {
+        if let Some((e, _)) = self.sessions.get(id) {
+            return Some(e.clone());
+        }
+        registry::session_location(&self.config, id)?;
+        let path = self.paths.session_transcript_path(id);
+        let sid = id.clone();
+        let entity = cx.new(|cx| SessionEntity::new(sid, path, cx));
+        let sub = cx.subscribe(&entity, Self::on_session_event);
+        self.sessions.insert(id.clone(), (entity.clone(), sub));
+        Some(entity)
+    }
+
+    pub fn spawn_context(&self, id: &SessionId) -> Result<SpawnContext, String> {
+        let ToolchainState::Ready(status) = &self.toolchain.state else {
+            return Err("Checking for claude…".into());
+        };
+        if let Some(msg) = claude_tool_message(&status.claude) {
+            return Err(msg);
+        }
+        let ToolCheck::Ok { path, .. } = &status.claude else {
+            return Err("Checking for claude…".into());
+        };
+        let (pid, wid) = registry::session_location(&self.config, id)
+            .ok_or_else(|| "This session no longer exists.".to_string())?;
+        if self.is_project_missing(&pid) || self.is_worktree_missing(&pid, &wid) {
+            return Err("This worktree is missing on disk.".into());
+        }
+        let wt = registry::find_worktree(&self.config, &pid, &wid)
+            .ok_or_else(|| "This worktree is missing on disk.".to_string())?;
+        let session = wt
+            .sessions
+            .iter()
+            .find(|s| &s.id == id)
+            .ok_or_else(|| "This session no longer exists.".to_string())?;
+        Ok(SpawnContext {
+            claude_path: path.clone(),
+            env: status.env.clone(),
+            permission_mode: self.config.defaults.permission_mode,
+            idle_minutes: self.config.defaults.claude_idle_timeout_minutes,
+            worktree: wt.path.clone(),
+            claude_session_id: session.claude_session_id,
+            started: session.claude_session_started,
+            title_is_custom: session.title_is_custom,
+            claude_check: status.claude.clone(),
+        })
+    }
+
+    pub fn rename_session(&mut self, id: &SessionId, raw: &str, cx: &mut Context<Self>) -> bool {
+        let Some(title) = registry::normalize_project_name(raw) else {
+            return false;
+        };
+        self.with_session(id, cx, |s| {
+            s.title = title;
+            s.title_is_custom = true;
+        });
+        true
+    }
+
+    fn session_id_of(&self, entity: &Entity<SessionEntity>) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find(|(_, (e, _))| e.entity_id() == entity.entity_id())
+            .map(|(id, _)| id.clone())
+    }
+
+    fn on_session_event(
+        &mut self,
+        entity: Entity<SessionEntity>,
+        ev: &SessionEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.session_id_of(&entity) else {
+            return;
+        };
+        match ev {
+            SessionEvent::AutoTitle(t) => {
+                let t = t.clone();
+                self.with_session(&id, cx, |s| {
+                    if !s.title_is_custom {
+                        s.title = t;
+                    }
+                });
+            }
+            SessionEvent::Started => {
+                self.with_session(&id, cx, |s| s.claude_session_started = true);
+                self.flush_now(cx).detach();
+            }
+            SessionEvent::ClaudeIdChanged(new) => {
+                let new = *new;
+                self.with_session(&id, cx, |s| s.claude_session_id = new);
+                self.flush_now(cx).detach();
+            }
+            SessionEvent::ModelSeen(m) => {
+                let m = m.clone();
+                let same = self
+                    .config
+                    .projects
+                    .iter()
+                    .flat_map(|p| &p.worktrees)
+                    .flat_map(|w| &w.sessions)
+                    .find(|s| s.id == id)
+                    .is_some_and(|s| s.stats.last_model.as_deref() == Some(m.as_str()));
+                if !same {
+                    self.with_session(&id, cx, |s| s.stats.last_model = Some(m));
+                }
+            }
+            SessionEvent::TurnFinished { usage, duration_ms, count_usage } => {
+                let (usage, duration_ms, count_usage) = (*usage, *duration_ms, *count_usage);
+                self.with_session(&id, cx, |s| {
+                    apply_turn_stats(&mut s.stats, &usage, duration_ms, count_usage);
+                    s.updated_at = Utc::now();
+                });
+            }
+            SessionEvent::RefreshBranch => {
+                if let Some((pid, wid)) = registry::session_location(&self.config, &id) {
+                    self.refresh_branch(&pid, &wid, cx);
+                }
+            }
+            SessionEvent::Toast(t) => self.push_toast(ToastKind::Info, t.clone(), cx),
+            SessionEvent::StatusChanged(st) => {
+                self.statuses.insert(id, *st);
+                cx.notify();
+            }
+            SessionEvent::Transcript(_) => {}
+        }
+    }
+
+    fn drop_session_entities(&mut self, ids: &[SessionId]) {
+        for id in ids {
+            self.sessions.remove(id);
+            self.statuses.remove(id);
+        }
+    }
+
     pub fn archive_session(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some((entity, _)) = self.sessions.get(id) else {
+            self.finish_archive(id, cx);
+            return;
+        };
+        let entity = entity.clone();
+        let stop = entity.update(cx, |e, cx| e.shutdown(StopBudgets::single(), cx));
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            stop.await;
+            this.update(cx, |s, cx| {
+                s.finish_archive(&id, cx);
+                s.drop_session_entities(std::slice::from_ref(&id));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_archive(&mut self, id: &SessionId, cx: &mut Context<Self>) {
         self.with_session(id, cx, |s| s.archived = true);
         if self.active_view == ActiveView::Session(id.clone()) {
             self.active_view = ActiveView::Empty;
@@ -817,6 +1046,7 @@ impl AppState {
         if !archived {
             return;
         }
+        self.drop_session_entities(std::slice::from_ref(id));
         let warnings = registry::delete_transcripts(&self.paths, std::slice::from_ref(id));
         if !warnings.is_empty() {
             self.push_toast(ToastKind::Info, warnings.join("\n"), cx);
@@ -901,8 +1131,9 @@ impl AppState {
         let Some(wt) = registry::find_worktree(&self.config, pid, wid) else {
             return;
         };
-        let warnings =
-            registry::delete_transcripts(&self.paths, &registry::worktree_session_ids(wt));
+        let ids = registry::worktree_session_ids(wt);
+        self.drop_session_entities(&ids);
+        let warnings = registry::delete_transcripts(&self.paths, &ids);
         if !warnings.is_empty() {
             self.push_toast(ToastKind::Info, warnings.join("\n"), cx);
         }
