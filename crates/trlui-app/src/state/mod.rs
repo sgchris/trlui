@@ -7,3 +7,5 @@ pub mod session_entity;
 pub use session_entity::{SessionEntity, SessionEvent};
 pub mod terminal_model;
 pub mod terminal_pty;
+pub mod terminal_entity;
+pub use terminal_entity::{TerminalEntity, TerminalEvent};
