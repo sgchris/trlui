@@ -10,7 +10,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 
 | Done | ID | Task | Wave | Depends On | Parallel With | Status |
 | :---: | :--- | :--- | :---: | :--- | :--- | :--- |
-| [ ] | **01** | [Workspace Foundation, Config, Env, IPC & CLI](./01-foundation-config-env-ipc-cli.md) | 1 | — | — | Not Started |
+| [x] | **01** | [Workspace Foundation, Config, Env, IPC & CLI](./01-foundation-config-env-ipc-cli.md) | 1 | — | — | Done |
 | [ ] | **02** | [Git Engine (`trlui-core::git`)](./02-git-engine.md) | 2 | 01 | 03, 04 | Not Started |
 | [ ] | **03** | [Claude Protocol Runtime & Transcript Store](./03-claude-runtime-and-transcripts.md) | 2 | 01 | 02, 04 | Not Started |
 | [ ] | **04** | [GPUI App Shell, Theme & Layout Frame](./04-gpui-shell-and-theme.md) | 2 | 01 | 02, 03 | Not Started |

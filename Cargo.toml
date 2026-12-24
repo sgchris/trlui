@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/trlui-core", "crates/trlui-cli", "crates/trlui-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui-component = "1.1.0"
+smol = "2.0"
+alacritty_terminal = "0.26.0"
+interprocess = "2.4"
+nucleo-matcher = "0.3.1"
+notify = "9.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ulid = "3.0"
+uuid = { version = "1.29", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7.0"
+same-file = "1.0.6"
+which = "8.0"
+deunicode = "1.6"
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+nix = { version = "0.32", features = ["signal", "process", "user"] }
+tracing-subscriber = "0.3"
+tempfile = "3"
+trlui-core = { path = "crates/trlui-core" }

@@ -1,0 +1,21 @@
+[package]
+name = "trlui-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "trlui"
+path = "src/main.rs"
+
+[dependencies]
+trlui-core.workspace = true
+smol.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

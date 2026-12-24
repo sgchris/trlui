@@ -4,7 +4,7 @@
 - **Depends On:** None
 - **Spec Coverage:** §2.1–§2.4, §3.1–§3.5, §10.1, §10.3, §10.4
 - **Plan Reference:** M1.1, M1.2, M1.3, M1.4, M1.5 ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** Done
 
 ---
 
@@ -142,7 +142,7 @@ crates/trlui-app/src/main.rs         # Minimal placeholder main() so workspace b
 
 ## Definition of Done
 
-- [ ] Workspace builds cleanly (`cargo check --workspace`).
-- [ ] `trlui-core` and `trlui-cli` have zero `gpui` / `tokio` dependencies.
-- [ ] All unit and integration tests for config, env, paths, logging, IPC, and CLI pass.
-- [ ] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+- [x] Workspace builds cleanly (`cargo check --workspace`).
+- [x] `trlui-core` and `trlui-cli` have zero `gpui` / `tokio` dependencies.
+- [x] All unit and integration tests for config, env, paths, logging, IPC, and CLI pass.
+- [x] Update status to `Done` in [`INDEX.md`](./INDEX.md).
