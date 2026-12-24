@@ -4,7 +4,7 @@
 - **Depends On:** Task 02 (`trlui-core::git`), Task 04 (`trlui-app` shell)
 - **Spec Coverage:** §3.5 (`open_path`), §4.1–§4.4, §5.3–§5.6, §7.3
 - **Plan Reference:** M2.2 (app), M2.3, M2.4 (watcher), M2.6 (modal), M2.7, M2.8 (modal), M2.9 ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** Done
 
 ---
 
@@ -122,4 +122,4 @@ crates/trlui-app/src/ui/modals/confirm.rs         # Reusable confirmation dialog
 - [ ] Live `HEAD` watcher updates sidebar branches within ~200 ms on external `git checkout`.
 - [ ] All worktree modals (New, Attach, Delete) and on-disk validation (`Missing` / `Prune`) work cleanly.
 - [ ] Complete Left Sidebar Tree matches §7.3 ordering, actions, and selection semantics.
-- [ ] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+- [x] Update status to `Done` in [`INDEX.md`](./INDEX.md).

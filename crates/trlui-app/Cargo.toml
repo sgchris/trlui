@@ -17,8 +17,11 @@ gpui-component.workspace = true
 alacritty_terminal.workspace = true
 nucleo-matcher.workspace = true
 notify.workspace = true
+same-file.workspace = true
+chrono.workspace = true
 smol.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -5672,13 +5672,16 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "chrono",
  "gpui",
  "gpui-component",
  "gpui_platform",
  "notify",
  "nucleo-matcher",
+ "same-file",
  "smol",
  "tempfile",
+ "thiserror",
  "tracing",
  "trlui-core",
 ]

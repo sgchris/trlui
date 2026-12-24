@@ -1,17 +1,24 @@
 //! Root application state: config ownership, debounced saves, toolchain gate.
 
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, SharedString, Task};
+use chrono::Utc;
+use gpui::{AppContext as _, Context, PathPromptOptions, SharedString, Task};
 use trlui_core::TrluiPaths;
 use trlui_core::config::{Config, ConfigSaveError, ConfigStore, WindowBounds};
 use trlui_core::env::{ToolCheck, ToolchainStatus, check_toolchain, resolve_login_env};
-use trlui_core::ids::{ProjectId, WorktreeId};
+use trlui_core::git::{CmdKind, CreatedWorktree, DeleteRequest, GitEngine, LiveBranch};
+use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 use trlui_core::ipc::IpcResponse;
 
+use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
+use super::registry::{self, ProjectHealth};
 use crate::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
+use crate::theme::Status;
 use crate::ui::banner::is_available;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
@@ -91,6 +98,36 @@ impl SaveSequencer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveView {
     Empty,
+    Session(SessionId),
+}
+
+/// What to stop before removing a project or worktree (filled in by Tasks 06/07).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessScope {
+    Project(ProjectId),
+    Worktree(ProjectId, WorktreeId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveKind {
+    Session,
+    Terminal,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveProcess {
+    pub kind: LiveKind,
+    pub title: SharedString,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TerminalRowId(pub u64);
+
+#[derive(Debug, Clone)]
+pub struct TerminalSummary {
+    pub id: TerminalRowId,
+    pub title: SharedString,
+    pub exited: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +152,13 @@ pub struct AppState {
     toasts: Vec<Toast>,
     target_worktree: Option<(ProjectId, WorktreeId)>,
     active_view: ActiveView,
+    git: Option<GitEngine>,
+    branches: HashMap<WorktreeId, LiveBranch>,
+    health: HashMap<ProjectId, ProjectHealth>,
+    collapsed: HashSet<ProjectId>,
+    watchers: HeadWatcherManager,
+    pending_composer_focus: Option<SessionId>,
+    _head_task: Task<()>,
 }
 
 impl AppState {
@@ -123,6 +167,20 @@ impl AppState {
         let probe = cx.background_spawn(async move {
             check_toolchain(resolve_login_env().await, &defaults).await
         });
+        let (watchers, raw_rx) = HeadWatcherManager::new();
+        let (out_tx, out_rx) = smol::channel::unbounded();
+        cx.background_spawn(debounce_keys(raw_rx, out_tx, HEAD_DEBOUNCE))
+            .detach();
+        let head_task = cx.spawn(async move |this, cx| {
+            while let Ok((pid, wid)) = out_rx.recv().await {
+                if this
+                    .update(cx, |s, cx| s.refresh_branch(&pid, &wid, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         cx.spawn(async move |this, cx| {
             let status = probe.await;
             for (name, check) in [("git", &status.git), ("claude", &status.claude)] {
@@ -130,8 +188,14 @@ impl AppState {
                     tracing::warn!(tool = name, ?check, "toolchain check failed");
                 }
             }
+            let git = match &status.git {
+                ToolCheck::Ok { path, .. } => Some(GitEngine::new(path.clone(), status.env.clone())),
+                _ => None,
+            };
             this.update(cx, |s, cx| {
+                s.git = git;
                 s.toolchain.resolve(status);
+                s.validate_all(cx);
                 cx.notify();
             })
             .ok();
@@ -148,6 +212,13 @@ impl AppState {
             toasts: Vec::new(),
             target_worktree: None,
             active_view: ActiveView::Empty,
+            git: None,
+            branches: HashMap::new(),
+            health: HashMap::new(),
+            collapsed: HashSet::new(),
+            watchers,
+            pending_composer_focus: None,
+            _head_task: head_task,
         }
     }
 
@@ -306,9 +377,657 @@ impl AppState {
         self.update_config(cx, |c| c.ui.sidebar_visible = v);
     }
 
-    /// Task 05 hook: opening paths is not supported yet.
-    pub fn handle_open_path(&mut self, _path: String, _cx: &mut Context<Self>) -> Task<IpcResponse> {
-        Task::ready(IpcResponse::error("Opening paths is not supported yet"))
+    // ---- Git engine / projects -------------------------------------------------
+
+    pub fn git(&self) -> Option<GitEngine> {
+        self.git.clone()
+    }
+
+    pub fn branch(&self, wid: &WorktreeId) -> Option<&LiveBranch> {
+        self.branches.get(wid)
+    }
+
+    pub fn is_project_missing(&self, pid: &ProjectId) -> bool {
+        self.health.get(pid).is_some_and(|h| h.missing)
+    }
+
+    pub fn is_worktree_missing(&self, pid: &ProjectId, wid: &WorktreeId) -> bool {
+        self.health
+            .get(pid)
+            .is_some_and(|h| h.missing_worktrees.contains(wid))
+    }
+
+    pub fn is_expanded(&self, pid: &ProjectId) -> bool {
+        !self.collapsed.contains(pid)
+    }
+
+    pub fn set_expanded(&mut self, pid: &ProjectId, expanded: bool, cx: &mut Context<Self>) {
+        let changed = if expanded {
+            self.collapsed.remove(pid)
+        } else {
+            self.collapsed.insert(pid.clone())
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn take_composer_focus_request(&mut self) -> Option<SessionId> {
+        self.pending_composer_focus.take()
+    }
+
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        let (view, target) = registry::reconcile_selection(
+            &self.config,
+            &self.active_view,
+            self.target_worktree.as_ref(),
+        );
+        self.active_view = view;
+        self.target_worktree = target;
+        cx.notify();
+    }
+
+    /// Resolve Git, then open `target` as a project / worktree and select it.
+    pub fn open_path(
+        &mut self,
+        target: PathBuf,
+        create_session: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let ready = self.wait_for_toolchain();
+        cx.spawn(async move |this, cx| {
+            let result = Self::open_path_inner(&this, ready, target, create_session, cx).await;
+            if let Err(msg) = &result {
+                this.update(cx, |s, cx| s.push_toast(ToastKind::Error, msg.clone(), cx))
+                    .ok();
+            }
+            result
+        })
+    }
+
+    async fn open_path_inner(
+        this: &gpui::WeakEntity<Self>,
+        ready: impl Future<Output = Option<Arc<ToolchainStatus>>>,
+        target: PathBuf,
+        create_session: bool,
+        cx: &mut gpui::AsyncApp,
+    ) -> Result<(), String> {
+        let _ = ready.await;
+        let git = this
+            .update(cx, |s, _| s.git.clone())
+            .map_err(|e| e.to_string())?;
+        let Some(git) = git else {
+            return Err(format!(
+                "Git isn't available, so Trlui can't open {}",
+                target.display()
+            ));
+        };
+        let shown = target.clone();
+        let canon = cx
+            .background_spawn(async move { std::fs::canonicalize(&target) })
+            .await
+            .map(registry::strip_verbatim)
+            .map_err(|e| format!("{}: {e}", shown.display()))?;
+        let res = {
+            let canon = canon.clone();
+            cx.background_spawn(async move { git.resolve_open_path(&canon).await })
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        this.update(cx, |s, cx| {
+            let mut outcome = None;
+            s.update_config(cx, |c| {
+                outcome = Some(registry::apply_open_path(c, &res, registry::same_dir));
+            });
+            let Some(o) = outcome else { return };
+            let (pid, wid) = (o.project_id, o.worktree_id);
+            if let Some(h) = s.health.get_mut(&pid) {
+                h.missing = false;
+                h.missing_worktrees.remove(&wid);
+            }
+            s.set_expanded(&pid, true, cx);
+            s.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
+            s.ensure_watcher(&pid, &wid, cx);
+            s.refresh_branch(&pid, &wid, cx);
+            s.validate_project(&pid, cx);
+            if create_session {
+                let paths = s.paths.clone();
+                let reuse = registry::find_worktree(&s.config, &pid, &wid).and_then(|w| {
+                    registry::reusable_empty_session(w, |id| {
+                        paths
+                            .session_transcript_path(id)
+                            .metadata()
+                            .map(|m| m.len() > 0)
+                            .unwrap_or(false)
+                    })
+                });
+                if let Some(sid) = reuse.or_else(|| s.create_session_record(&pid, &wid, cx)) {
+                    s.select_session(sid.clone(), cx);
+                    s.pending_composer_focus = Some(sid);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn handle_open_path(&mut self, path: String, cx: &mut Context<Self>) -> Task<IpcResponse> {
+        let task = self.open_path(PathBuf::from(path), true, cx);
+        cx.spawn(async move |_, _| match task.await {
+            Ok(()) => IpcResponse::ok(),
+            Err(m) => IpcResponse::error(m),
+        })
+    }
+
+    pub fn add_project_via_picker(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update(cx, |s, cx| s.open_path(path, false, cx).detach())
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn rename_project(&mut self, id: &ProjectId, raw: &str, cx: &mut Context<Self>) -> bool {
+        let Some(name) = registry::normalize_project_name(raw) else {
+            return false;
+        };
+        let mut done = false;
+        self.update_config(cx, |c| {
+            if let Some(p) = registry::find_project_mut(c, id) {
+                p.name = name;
+                done = true;
+            }
+        });
+        done
+    }
+
+    pub fn remove_project(&mut self, id: &ProjectId, cx: &mut Context<Self>) -> Task<()> {
+        let id = id.clone();
+        let stop = self.stop_processes_in(&ProcessScope::Project(id.clone()), cx);
+        cx.spawn(async move |this, cx| {
+            stop.await;
+            this.update(cx, |s, cx| {
+                s.watchers.unwatch_project(&id);
+                let Some(project) = registry::find_project(&s.config, &id) else {
+                    return;
+                };
+                let session_ids = registry::project_session_ids(project);
+                let wids: Vec<WorktreeId> = project.worktrees.iter().map(|w| w.id.clone()).collect();
+                let warnings = registry::delete_transcripts(&s.paths, &session_ids);
+                if !warnings.is_empty() {
+                    s.push_toast(ToastKind::Info, warnings.join("\n"), cx);
+                }
+                s.update_config(cx, |c| {
+                    registry::remove_project(c, &id);
+                });
+                s.health.remove(&id);
+                s.collapsed.remove(&id);
+                for w in wids {
+                    s.branches.remove(&w);
+                }
+                s.reconcile(cx);
+            })
+            .ok();
+        })
+    }
+
+    // ---- Process hooks (Tasks 06/07) -------------------------------------------
+
+    pub fn live_processes_in(&self, _scope: &ProcessScope) -> Vec<LiveProcess> {
+        Vec::new()
+    }
+
+    pub fn stop_processes_in(&mut self, _scope: &ProcessScope, _cx: &mut Context<Self>) -> Task<()> {
+        Task::ready(())
+    }
+
+    pub fn terminals_for(&self, _wid: &WorktreeId) -> Vec<TerminalSummary> {
+        Vec::new()
+    }
+
+    pub fn session_status(&self, _id: &SessionId) -> Status {
+        Status::Idle
+    }
+
+    /// Task 07 creates the terminal; for now this only retargets the worktree.
+    pub fn new_terminal(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        self.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
+    }
+
+    // ---- Validation, branches, watchers ----------------------------------------
+
+    pub fn on_app_activated(&mut self, cx: &mut Context<Self>) {
+        self.validate_all(cx);
+    }
+
+    pub fn validate_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<ProjectId> = self.config.projects.iter().map(|p| p.id.clone()).collect();
+        for id in ids {
+            self.validate_project(&id, cx);
+        }
+    }
+
+    fn validate_project(&mut self, pid: &ProjectId, cx: &mut Context<Self>) {
+        let Some(project) = registry::find_project(&self.config, pid).cloned() else {
+            return;
+        };
+        let git = self.git.clone();
+        let pid = pid.clone();
+        cx.spawn(async move |this, cx| {
+            let health = cx
+                .background_spawn(async move {
+                    let root_exists = project.root_path.exists();
+                    let listing = match (&git, root_exists) {
+                        (Some(g), true) => match g.list_worktrees(&project.root_path).await {
+                            Ok(l) => Some(l),
+                            Err(e) => {
+                                tracing::warn!(%e, "worktree list failed during validation");
+                                None
+                            }
+                        },
+                        _ => None,
+                    };
+                    registry::assess_project(
+                        &project,
+                        root_exists,
+                        listing.as_deref(),
+                        |p| p.exists(),
+                        registry::same_dir,
+                    )
+                })
+                .await;
+            this.update(cx, |s, cx| s.apply_health(&pid, health, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn apply_health(&mut self, pid: &ProjectId, health: ProjectHealth, cx: &mut Context<Self>) {
+        let Some(project) = registry::find_project(&self.config, pid) else {
+            return;
+        };
+        let wids: Vec<WorktreeId> = project.worktrees.iter().map(|w| w.id.clone()).collect();
+        for wid in &wids {
+            if health.missing || health.missing_worktrees.contains(wid) {
+                self.watchers.unwatch(&(pid.clone(), wid.clone()));
+            }
+        }
+        let changed = self.health.get(pid) != Some(&health);
+        let healthy: Vec<WorktreeId> = wids
+            .into_iter()
+            .filter(|w| !health.missing && !health.missing_worktrees.contains(w))
+            .collect();
+        self.health.insert(pid.clone(), health);
+        for wid in healthy {
+            self.ensure_watcher(pid, &wid, cx);
+            self.refresh_branch(pid, &wid, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn ensure_watcher(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        let key = (pid.clone(), wid.clone());
+        if self.watchers.is_watching(&key) {
+            return;
+        }
+        let (Some(git), Some(wt)) = (
+            self.git.clone(),
+            registry::find_worktree(&self.config, pid, wid),
+        ) else {
+            return;
+        };
+        let path = wt.path.clone();
+        cx.spawn(async move |this, cx| {
+            let head = cx
+                .background_spawn(async move { git.resolve_head_file_path(&path).await })
+                .await;
+            match head {
+                Ok(head) => {
+                    this.update(cx, |s, _| {
+                        if let Err(e) = s.watchers.watch(key, &head) {
+                            tracing::warn!(%e, "could not watch HEAD");
+                        }
+                    })
+                    .ok();
+                }
+                Err(e) => tracing::warn!(%e, "could not resolve HEAD path"),
+            }
+        })
+        .detach();
+    }
+
+    pub fn refresh_branch(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
+            return;
+        }
+        let (Some(git), Some(wt)) = (
+            self.git.clone(),
+            registry::find_worktree(&self.config, pid, wid),
+        ) else {
+            return;
+        };
+        let path = wt.path.clone();
+        let wid = wid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move { git.read_live_branch(&path).await })
+                .await;
+            if let Ok(b) = res {
+                this.update(cx, |s, cx| {
+                    if s.branches.get(&wid) != Some(&b) {
+                        s.branches.insert(wid, b);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    // ---- Sessions ----------------------------------------------------------------
+
+    fn create_session_record(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        let session = registry::new_empty_session(Utc::now());
+        let id = session.id.clone();
+        let mut found = false;
+        self.update_config(cx, |c| {
+            if let Some(w) = registry::find_worktree_mut(c, pid, wid) {
+                w.sessions.push(session);
+                found = true;
+            }
+        });
+        found.then_some(id)
+    }
+
+    pub fn new_session(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
+            return None;
+        }
+        self.create_session_record(pid, wid, cx)
+    }
+
+    pub fn select_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let Some(loc) = registry::session_location(&self.config, &id) else {
+            return;
+        };
+        self.target_worktree = Some(loc);
+        self.active_view = ActiveView::Session(id);
+        cx.notify();
+    }
+
+    fn with_session(
+        &mut self,
+        id: &SessionId,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut trlui_core::config::Session),
+    ) {
+        let Some((pid, wid)) = registry::session_location(&self.config, id) else {
+            return;
+        };
+        self.update_config(cx, |c| {
+            if let Some(s) = registry::find_worktree_mut(c, &pid, &wid)
+                .and_then(|w| w.sessions.iter_mut().find(|s| &s.id == id))
+            {
+                f(s);
+            }
+        });
+    }
+
+    pub fn archive_session(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.with_session(id, cx, |s| s.archived = true);
+        if self.active_view == ActiveView::Session(id.clone()) {
+            self.active_view = ActiveView::Empty;
+            cx.notify();
+        }
+    }
+
+    pub fn unarchive_session(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        self.with_session(id, cx, |s| s.archived = false);
+    }
+
+    /// Archived sessions only: removes the transcript and the entry.
+    pub fn delete_session_permanently(&mut self, id: &SessionId, cx: &mut Context<Self>) {
+        let Some((pid, wid)) = registry::session_location(&self.config, id) else {
+            return;
+        };
+        let archived = registry::find_worktree(&self.config, &pid, &wid)
+            .and_then(|w| w.sessions.iter().find(|s| &s.id == id))
+            .is_some_and(|s| s.archived);
+        if !archived {
+            return;
+        }
+        let warnings = registry::delete_transcripts(&self.paths, std::slice::from_ref(id));
+        if !warnings.is_empty() {
+            self.push_toast(ToastKind::Info, warnings.join("\n"), cx);
+        }
+        self.update_config(cx, |c| {
+            if let Some(w) = registry::find_worktree_mut(c, &pid, &wid) {
+                w.sessions.retain(|s| &s.id != id);
+            }
+        });
+        self.reconcile(cx);
+    }
+
+    pub fn toggle_show_archived(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        self.update_config(cx, |c| {
+            if let Some(w) = registry::find_worktree_mut(c, pid, wid) {
+                w.show_archived = !w.show_archived;
+            }
+        });
+    }
+
+    // ---- Worktrees -----------------------------------------------------------------
+
+    pub fn attach_worktree(
+        &mut self,
+        pid: &ProjectId,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Option<WorktreeId> {
+        let project = registry::find_project(&self.config, pid)?;
+        let existing = project
+            .worktrees
+            .iter()
+            .find(|w| registry::same_dir(&w.path, &path))
+            .map(|w| w.id.clone());
+        let wid = match existing {
+            Some(w) => w,
+            None => {
+                let mut id = None;
+                self.update_config(cx, |c| {
+                    if let Some(p) = registry::find_project_mut(c, pid) {
+                        id = Some(registry::attach_worktree(p, path));
+                    }
+                });
+                id?
+            }
+        };
+        self.after_worktree_added(pid, &wid, cx);
+        Some(wid)
+    }
+
+    fn after_worktree_added(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        self.set_expanded(pid, true, cx);
+        self.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
+        self.ensure_watcher(pid, wid, cx);
+        self.refresh_branch(pid, wid, cx);
+        self.validate_project(pid, cx);
+    }
+
+    pub fn register_created_worktree(
+        &mut self,
+        pid: &ProjectId,
+        created: &CreatedWorktree,
+        cx: &mut Context<Self>,
+    ) -> Option<WorktreeId> {
+        let mut id = None;
+        self.update_config(cx, |c| {
+            if let Some(p) = registry::find_project_mut(c, pid) {
+                id = Some(registry::register_created_worktree(p, created));
+            }
+        });
+        let wid = id?;
+        self.after_worktree_added(pid, &wid, cx);
+        if let Some(sid) = self.create_session_record(pid, &wid, cx) {
+            self.select_session(sid.clone(), cx);
+            self.pending_composer_focus = Some(sid);
+        }
+        Some(wid)
+    }
+
+    fn forget_worktree(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        self.watchers.unwatch(&(pid.clone(), wid.clone()));
+        let Some(wt) = registry::find_worktree(&self.config, pid, wid) else {
+            return;
+        };
+        let warnings =
+            registry::delete_transcripts(&self.paths, &registry::worktree_session_ids(wt));
+        if !warnings.is_empty() {
+            self.push_toast(ToastKind::Info, warnings.join("\n"), cx);
+        }
+        let mut removed = false;
+        self.update_config(cx, |c| removed = registry::remove_worktree(c, pid, wid).is_ok());
+        if removed {
+            self.branches.remove(wid);
+            if let Some(h) = self.health.get_mut(pid) {
+                h.missing_worktrees.remove(wid);
+            }
+        }
+        self.reconcile(cx);
+    }
+
+    /// Missing worktrees only: deletes transcripts and the config entry.
+    pub fn remove_worktree_from_trlui(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_worktree_missing(pid, wid) {
+            return;
+        }
+        self.forget_worktree(pid, wid, cx);
+    }
+
+    pub fn prune_and_remove(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let (Some(git), Some(project)) = (
+            self.git.clone(),
+            registry::find_project(&self.config, pid),
+        ) else {
+            return Task::ready(());
+        };
+        let root = project.root_path.clone();
+        let (pid, wid) = (pid.clone(), wid.clone());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    git.runner()
+                        .exec(
+                            vec!["-C".into(), root.into(), "worktree".into(), "prune".into()],
+                            CmdKind::Local,
+                            None,
+                        )
+                        .await
+                })
+                .await;
+            this.update(cx, |s, cx| match res {
+                Ok(_) => s.remove_worktree_from_trlui(&pid, &wid, cx),
+                Err(e) => s.push_toast(ToastKind::Error, e.to_string(), cx),
+            })
+            .ok();
+        })
+    }
+
+    pub fn resolve_delete_context(&self, pid: &ProjectId) -> Option<(GitEngine, trlui_core::config::Project)> {
+        Some((
+            self.git.clone()?,
+            registry::find_project(&self.config, pid)?.clone(),
+        ))
+    }
+
+    pub fn delete_worktree(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        delete_branch: Option<String>,
+        force_unlock: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let (Some((git, project)), Some(wt)) = (
+            self.resolve_delete_context(pid),
+            registry::find_worktree(&self.config, pid, wid).cloned(),
+        ) else {
+            return Task::ready(Err("This worktree no longer exists".into()));
+        };
+        if wt.is_main {
+            return Task::ready(Err("The main worktree can't be deleted".into()));
+        }
+        let stop = self.stop_processes_in(&ProcessScope::Worktree(pid.clone(), wid.clone()), cx);
+        let (pid, wid) = (pid.clone(), wid.clone());
+        cx.spawn(async move |this, cx| {
+            stop.await;
+            let outcome = cx
+                .background_spawn(async move {
+                    let remote = git.resolve_base_remote(&project).await.ok().flatten();
+                    let default_branch = git
+                        .resolve_default_branch(&project, remote.as_deref(), None)
+                        .await
+                        .ok();
+                    git.execute_worktree_delete(&DeleteRequest {
+                        main_path: &project.root_path,
+                        worktree_path: &wt.path,
+                        created_by_trlui: wt.created_by_trlui,
+                        delete_branch: delete_branch.as_deref(),
+                        default_branch: default_branch.as_deref(),
+                        force_unlock,
+                    })
+                    .await
+                })
+                .await;
+            match outcome {
+                Err(e) => {
+                    let msg = e.to_string();
+                    this.update(cx, |s, cx| s.push_toast(ToastKind::Error, msg.clone(), cx))
+                        .ok();
+                    Err(msg)
+                }
+                Ok(out) => {
+                    this.update(cx, |s, cx| {
+                        for w in out.warnings {
+                            s.push_toast(ToastKind::Info, w, cx);
+                        }
+                        s.forget_worktree(&pid, &wid, cx);
+                    })
+                    .map_err(|e| e.to_string())
+                }
+            }
+        })
     }
 }
 

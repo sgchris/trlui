@@ -13,6 +13,7 @@ use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, t
 use crate::state::{ActiveView, AppState, ToastKind, ToolchainState};
 use crate::theme::{UI_FONT_SIZE, color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
+use crate::ui::sidebar::SidebarView;
 
 const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
 
@@ -26,6 +27,7 @@ impl Render for DraggedSidebar {
 
 pub struct WorkspaceView {
     app_state: Entity<AppState>,
+    sidebar: Entity<SidebarView>,
     live_width: Option<f32>,
     _subscriptions: Vec<Subscription>,
 }
@@ -41,10 +43,20 @@ impl WorkspaceView {
             this.app_state
                 .update(cx, |state, cx| state.set_window_bounds(saved, cx));
         });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.app_state.update(cx, |s, cx| s.on_app_activated(cx));
+            }
+        });
+        let sidebar = {
+            let state = app_state.clone();
+            cx.new(|cx| SidebarView::new(state, window, cx))
+        };
         let mut this = Self {
             app_state,
+            sidebar,
             live_width: None,
-            _subscriptions: vec![observe, bounds],
+            _subscriptions: vec![observe, bounds, activation],
         };
         this.drain_toasts(window, cx);
         this
@@ -69,11 +81,7 @@ impl WorkspaceView {
         }
     }
 
-    fn render_sidebar_placeholder(&self) -> impl IntoElement {
-        div()
-    }
-
-    fn render_main_panel(&self, view: &ActiveView) -> impl IntoElement {
+    fn render_main_panel(&self, view: &ActiveView, session_title: Option<String>) -> impl IntoElement {
         let panel = div()
             .flex_1()
             .min_w(px(MAIN_MIN))
@@ -86,6 +94,10 @@ impl WorkspaceView {
             ActiveView::Empty => panel
                 .text_color(color(tokens::TEXT_MUTED))
                 .child(EMPTY_STATE_COPY),
+            // Task 06 replaces this placeholder with the chat view.
+            ActiveView::Session(_) => panel
+                .text_color(color(tokens::TEXT_MUTED))
+                .child(session_title.unwrap_or_default()),
         }
     }
 }
@@ -101,6 +113,16 @@ impl Render for WorkspaceView {
             ToolchainState::Resolving => None,
         };
         let active_view = state.active_view().clone();
+        let session_title = match &active_view {
+            ActiveView::Session(id) => config
+                .projects
+                .iter()
+                .flat_map(|p| &p.worktrees)
+                .flat_map(|w| &w.sessions)
+                .find(|s| &s.id == id)
+                .map(|s| s.title.clone()),
+            ActiveView::Empty => None,
+        };
         let viewport_w = f32::from(window.viewport_size().width);
         let width = clamp_sidebar_width(self.live_width.unwrap_or(stored_width), viewport_w);
 
@@ -113,7 +135,7 @@ impl Render for WorkspaceView {
                         .h_full()
                         .flex_none()
                         .bg(color(tokens::CHROME))
-                        .child(self.render_sidebar_placeholder()),
+                        .child(self.sidebar.clone()),
                 )
                 .child(
                     div()
@@ -136,7 +158,7 @@ impl Render for WorkspaceView {
                         ),
                 );
         }
-        body = body.child(self.render_main_panel(&active_view));
+        body = body.child(self.render_main_panel(&active_view, session_title));
 
         v_flex()
             .size_full()

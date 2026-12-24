@@ -1,0 +1,427 @@
+//! Left sidebar tree (Spec §7.3): projects → worktrees → sessions / terminals.
+
+mod item_row;
+mod project_row;
+mod worktree_row;
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    actions, div, px,
+};
+use gpui_component::button::{Button};
+use gpui_component::input::InputState;
+use gpui_component::{Disableable as _, Sizable as _, v_flex};
+use trlui_core::config::{Config, Project, Session, Worktree};
+use trlui_core::git::LiveBranch;
+use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
+
+use crate::state::{AppState, TerminalRowId, TerminalSummary};
+use crate::theme::{color, tokens};
+
+actions!(sidebar, [FocusPrev, FocusNext, ExpandRow, CollapseRow, ActivateRow]);
+
+pub const CONTEXT: &str = "Sidebar";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", FocusPrev, Some(CONTEXT)),
+        KeyBinding::new("down", FocusNext, Some(CONTEXT)),
+        KeyBinding::new("right", ExpandRow, Some(CONTEXT)),
+        KeyBinding::new("left", CollapseRow, Some(CONTEXT)),
+        KeyBinding::new("enter", ActivateRow, Some(CONTEXT)),
+    ]);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    Project(ProjectId),
+    Worktree(ProjectId, WorktreeId),
+    Session(SessionId),
+    Terminal(WorktreeId, TerminalRowId),
+    Archived(ProjectId, WorktreeId),
+    ArchivedSession(SessionId),
+}
+
+/// Main worktree first, then config order.
+pub fn ordered_worktrees(p: &Project) -> Vec<&Worktree> {
+    let mut v: Vec<&Worktree> = p.worktrees.iter().collect();
+    v.sort_by_key(|w| !w.is_main);
+    v
+}
+
+fn sessions_where(w: &Worktree, archived: bool) -> Vec<&Session> {
+    let mut v: Vec<&Session> = w.sessions.iter().filter(|s| s.archived == archived).collect();
+    v.sort_by_key(|s| s.created_at);
+    v
+}
+
+pub fn active_sessions(w: &Worktree) -> Vec<&Session> {
+    sessions_where(w, false)
+}
+
+pub fn archived_sessions(w: &Worktree) -> Vec<&Session> {
+    sessions_where(w, true)
+}
+
+pub fn branch_label(b: Option<&LiveBranch>) -> String {
+    match b {
+        Some(LiveBranch::Branch(n)) => n.clone(),
+        Some(LiveBranch::Detached(s)) => format!("(detached) {s}"),
+        None => "…".into(),
+    }
+}
+
+pub fn archived_label(n: usize) -> Option<String> {
+    (n > 0).then(|| format!("Archived ({n})"))
+}
+
+pub fn visible_rows(
+    config: &Config,
+    is_expanded: impl Fn(&ProjectId) -> bool,
+    project_missing: impl Fn(&ProjectId) -> bool,
+    terminals: impl Fn(&WorktreeId) -> Vec<TerminalSummary>,
+) -> Vec<RowKey> {
+    let mut rows = Vec::new();
+    for p in &config.projects {
+        rows.push(RowKey::Project(p.id.clone()));
+        if !is_expanded(&p.id) || project_missing(&p.id) {
+            continue;
+        }
+        for w in ordered_worktrees(p) {
+            rows.push(RowKey::Worktree(p.id.clone(), w.id.clone()));
+            rows.extend(
+                active_sessions(w)
+                    .into_iter()
+                    .map(|s| RowKey::Session(s.id.clone())),
+            );
+            rows.extend(
+                terminals(&w.id)
+                    .into_iter()
+                    .map(|t| RowKey::Terminal(w.id.clone(), t.id)),
+            );
+            let archived = archived_sessions(w);
+            if !archived.is_empty() {
+                rows.push(RowKey::Archived(p.id.clone(), w.id.clone()));
+                if w.show_archived {
+                    rows.extend(
+                        archived
+                            .into_iter()
+                            .map(|s| RowKey::ArchivedSession(s.id.clone())),
+                    );
+                }
+            }
+        }
+    }
+    rows
+}
+
+pub fn move_focus(rows: &[RowKey], current: Option<&RowKey>, delta: isize) -> Option<RowKey> {
+    if rows.is_empty() {
+        return None;
+    }
+    let idx = match current.and_then(|c| rows.iter().position(|r| r == c)) {
+        Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+        None if delta < 0 => rows.len() - 1,
+        None => 0,
+    };
+    Some(rows[idx].clone())
+}
+
+pub(crate) struct Renaming {
+    pub pid: ProjectId,
+    pub input: Entity<InputState>,
+    pub _sub: Subscription,
+}
+
+pub struct SidebarView {
+    pub(crate) app_state: Entity<AppState>,
+    focus: FocusHandle,
+    pub(crate) focused_row: Option<RowKey>,
+    pub(crate) renaming: Option<Renaming>,
+    _observe: Subscription,
+}
+
+impl SidebarView {
+    pub fn new(app_state: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe(&app_state, |_, _, cx| cx.notify());
+        Self {
+            app_state,
+            focus: cx.focus_handle(),
+            focused_row: None,
+            renaming: None,
+            _observe: observe,
+        }
+    }
+
+    fn rows(&self, cx: &App) -> Vec<RowKey> {
+        let st = self.app_state.read(cx);
+        visible_rows(
+            st.config(),
+            |p| st.is_expanded(p),
+            |p| st.is_project_missing(p),
+            |w| st.terminals_for(w),
+        )
+    }
+
+    fn step_focus(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        self.focused_row = move_focus(&rows, self.focused_row.as_ref(), delta);
+        cx.notify();
+    }
+
+    fn set_project_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if let Some(RowKey::Project(pid)) = self.focused_row.clone() {
+            self.app_state
+                .update(cx, |s, cx| s.set_expanded(&pid, expanded, cx));
+        }
+    }
+
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.focused_row.clone() else {
+            return;
+        };
+        self.app_state.update(cx, |s, cx| match row {
+            RowKey::Project(pid) => {
+                if !s.is_project_missing(&pid) {
+                    let open = s.is_expanded(&pid);
+                    s.set_expanded(&pid, !open, cx);
+                }
+            }
+            RowKey::Worktree(pid, wid) => s.set_target_worktree(Some((pid, wid)), cx),
+            RowKey::Session(id) | RowKey::ArchivedSession(id) => s.select_session(id, cx),
+            RowKey::Archived(pid, wid) => s.toggle_show_archived(&pid, &wid, cx),
+            RowKey::Terminal(..) => {}
+        });
+    }
+
+    fn render_row(&mut self, key: &RowKey, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match key {
+            RowKey::Project(pid) => self.render_project_row(pid, window, cx),
+            RowKey::Worktree(pid, wid) => self.render_worktree_row(pid, wid, cx),
+            RowKey::Session(id) => self.render_session_row(id, false, cx),
+            RowKey::ArchivedSession(id) => self.render_session_row(id, true, cx),
+            RowKey::Terminal(wid, tid) => self.render_terminal_row(wid, *tid, cx),
+            RowKey::Archived(pid, wid) => self.render_archived_row(pid, wid, cx),
+        }
+    }
+}
+
+/// Shared row chrome: indent, selection bar, keyboard-focus tint.
+pub(crate) fn row_shell(
+    id: impl Into<SharedString>,
+    indent: f32,
+    selected: bool,
+    focused: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let base = div()
+        .id(id.clone())
+        .group(id)
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_1()
+        .pl(px(8.0 + indent))
+        .pr_2()
+        .border_l_2()
+        .border_color(if selected {
+            color(tokens::ACCENT)
+        } else {
+            gpui::transparent_black()
+        });
+    if selected {
+        base.bg(color(tokens::SELECTION_BG))
+    } else if focused {
+        base.bg(color(tokens::USER_MESSAGE_BG))
+    } else {
+        base
+    }
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows(cx);
+        let git_ok = self.app_state.read(cx).git_available();
+        let state = self.app_state.clone();
+        let mut list = v_flex().w_full();
+        for key in &rows {
+            let el = self.render_row(key, window, cx);
+            list = list.child(el);
+        }
+        v_flex()
+            .size_full()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(-1, cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_focus(1, cx)))
+            .on_action(cx.listener(|this, _: &ExpandRow, _, cx| this.set_project_expanded(true, cx)))
+            .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.set_project_expanded(false, cx)))
+            .on_action(cx.listener(|this, _: &ActivateRow, _, cx| this.activate(cx)))
+            .child(
+                div().p_2().child(
+                    Button::new("add-project")
+                        .small()
+                        .label("+ Add Project")
+                        .disabled(!git_ok)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| s.add_project_via_picker(cx))
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .id("sidebar-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+    use trlui_core::config::Worktree;
+
+    fn wt(is_main: bool) -> Worktree {
+        Worktree {
+            id: WorktreeId::new(),
+            path: "/r".into(),
+            is_main,
+            created_by_trlui: false,
+            owns_branch: false,
+            show_archived: false,
+            sessions: vec![],
+        }
+    }
+
+    fn sess(offset: i64, archived: bool) -> Session {
+        let mut s = crate::state::registry::new_empty_session(Utc::now() + Duration::seconds(offset));
+        s.archived = archived;
+        s
+    }
+
+    fn project(worktrees: Vec<Worktree>) -> Project {
+        Project {
+            id: ProjectId::new(),
+            name: "p".into(),
+            root_path: "/r".into(),
+            base_remote: None,
+            default_branch: None,
+            worktrees,
+        }
+    }
+
+    fn cfg(p: Project) -> Config {
+        Config {
+            projects: vec![p],
+            ..Config::default()
+        }
+    }
+
+    fn term(id: u64) -> TerminalSummary {
+        TerminalSummary {
+            id: TerminalRowId(id),
+            title: "zsh".into(),
+            exited: false,
+        }
+    }
+
+    #[test]
+    fn visible_rows_follow_spec_order() {
+        let (mut m, l) = (wt(true), wt(false));
+        let (s1, s2, a1) = (sess(0, false), sess(5, false), sess(1, true));
+        m.sessions = vec![s2.clone(), a1, s1.clone()];
+        let (mid, lid) = (m.id.clone(), l.id.clone());
+        let p = project(vec![l, m]);
+        let pid = p.id.clone();
+        let rows = visible_rows(&cfg(p), |_| true, |_| false, |_| vec![]);
+        assert_eq!(
+            rows,
+            vec![
+                RowKey::Project(pid.clone()),
+                RowKey::Worktree(pid.clone(), mid.clone()),
+                RowKey::Session(s1.id),
+                RowKey::Session(s2.id),
+                RowKey::Archived(pid.clone(), mid),
+                RowKey::Worktree(pid, lid),
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_rows_terminals_after_sessions_and_archived_expanded() {
+        let mut m = wt(true);
+        let (s1, a1) = (sess(0, false), sess(1, true));
+        m.show_archived = true;
+        m.sessions = vec![s1.clone(), a1.clone()];
+        let mid = m.id.clone();
+        let p = project(vec![m]);
+        let pid = p.id.clone();
+        let rows = visible_rows(&cfg(p), |_| true, |_| false, |_| vec![term(7)]);
+        assert_eq!(
+            rows,
+            vec![
+                RowKey::Project(pid.clone()),
+                RowKey::Worktree(pid.clone(), mid.clone()),
+                RowKey::Session(s1.id),
+                RowKey::Terminal(mid.clone(), TerminalRowId(7)),
+                RowKey::Archived(pid, mid),
+                RowKey::ArchivedSession(a1.id),
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_rows_hide_children_of_collapsed_or_missing_project() {
+        let p = project(vec![wt(true)]);
+        let pid = p.id.clone();
+        let c = cfg(p);
+        assert_eq!(
+            visible_rows(&c, |_| false, |_| false, |_| vec![]),
+            vec![RowKey::Project(pid.clone())]
+        );
+        assert_eq!(
+            visible_rows(&c, |_| true, |_| true, |_| vec![]),
+            vec![RowKey::Project(pid)]
+        );
+    }
+
+    #[test]
+    fn branch_label_formats() {
+        assert_eq!(
+            branch_label(Some(&LiveBranch::Detached("abc1234".into()))),
+            "(detached) abc1234"
+        );
+        assert_eq!(
+            branch_label(Some(&LiveBranch::Branch("gregory-chris/x".into()))),
+            "gregory-chris/x"
+        );
+        assert_eq!(branch_label(None), "…");
+    }
+
+    #[test]
+    fn archived_label_hidden_when_zero() {
+        assert_eq!(archived_label(0), None);
+        assert_eq!(archived_label(2).as_deref(), Some("Archived (2)"));
+    }
+
+    #[test]
+    fn move_focus_clamps_and_starts() {
+        let p = project(vec![wt(true)]);
+        let rows = visible_rows(&cfg(p), |_| true, |_| false, |_| vec![]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(move_focus(&rows, None, 1), Some(rows[0].clone()));
+        assert_eq!(move_focus(&rows, None, -1), rows.last().cloned());
+        assert_eq!(move_focus(&rows, Some(&rows[0]), -1), Some(rows[0].clone()));
+        assert_eq!(move_focus(&rows, Some(&rows[0]), 1), Some(rows[1].clone()));
+        assert_eq!(
+            move_focus(&rows, rows.last(), 1),
+            rows.last().cloned()
+        );
+        assert_eq!(move_focus(&[], None, 1), None);
+    }
+}

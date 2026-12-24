@@ -62,6 +62,7 @@ fn main() {
     app.run(move |cx| {
         gpui_component::init(cx);
         theme::apply(cx);
+        ui::sidebar::bind_keys(cx);
 
         let (config, recovered) = match load {
             Err(ConfigLoadError::UnsupportedVersion { found, supported }) => {

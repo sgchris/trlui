@@ -1,0 +1,211 @@
+use gpui::{
+    AppContext as _, Focusable as _,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::Sizable as _;
+use trlui_core::ids::ProjectId;
+
+use super::{Renaming, RowKey, SidebarView, row_shell};
+use crate::theme::{color, tokens};
+use crate::ui::modals;
+
+impl SidebarView {
+    pub(super) fn start_rename(&mut self, pid: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .app_state
+            .read(cx)
+            .config()
+            .projects
+            .iter()
+            .find(|p| &p.id == pid)
+            .map(|p| p.name.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.commit_rename(cx);
+            }
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.renaming = Some(Renaming {
+            pid: pid.clone(),
+            input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.renaming.take() else {
+            return;
+        };
+        let value = r.input.read(cx).value();
+        self.app_state
+            .update(cx, |s, cx| s.rename_project(&r.pid, &value, cx));
+        cx.notify();
+    }
+
+    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+        self.renaming = None;
+        cx.notify();
+    }
+
+    pub(super) fn render_project_row(
+        &mut self,
+        pid: &ProjectId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (name, missing, expanded) = {
+            let st = self.app_state.read(cx);
+            let name = st
+                .config()
+                .projects
+                .iter()
+                .find(|p| &p.id == pid)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            (name, st.is_project_missing(pid), st.is_expanded(pid))
+        };
+        let focused = self.focused_row.as_ref() == Some(&RowKey::Project(pid.clone()));
+        let state = self.app_state.clone();
+        let view = cx.entity();
+        let renaming_here = self.renaming.as_ref().filter(|r| &r.pid == pid);
+
+        let chevron = div()
+            .id(format!("chev-{pid}"))
+            .w(px(14.0))
+            .text_color(color(tokens::TEXT_MUTED))
+            .child(if missing {
+                " "
+            } else if expanded {
+                "▾"
+            } else {
+                "▸"
+            })
+            .on_click({
+                let (state, pid) = (state.clone(), pid.clone());
+                move |_, _, cx| {
+                    if !state.read(cx).is_project_missing(&pid) {
+                        let open = state.read(cx).is_expanded(&pid);
+                        state.update(cx, |s, cx| s.set_expanded(&pid, !open, cx));
+                    }
+                }
+            });
+
+        let title: AnyElement = if let Some(r) = renaming_here {
+            div()
+                .flex_1()
+                .min_w_0()
+                .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.cancel_rename(cx);
+                    }
+                }))
+                .child(Input::new(&r.input).small())
+                .into_any_element()
+        } else {
+            let mut t = div()
+                .id(format!("pname-{pid}"))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name.clone())
+                .on_click({
+                    let (view, state, pid) = (view.clone(), state.clone(), pid.clone());
+                    move |ev, window, cx| {
+                        if ev.click_count() >= 2 {
+                            view.update(cx, |this, cx| this.start_rename(&pid, window, cx));
+                        } else if !state.read(cx).is_project_missing(&pid) {
+                            let open = state.read(cx).is_expanded(&pid);
+                            state.update(cx, |s, cx| s.set_expanded(&pid, !open, cx));
+                        }
+                    }
+                });
+            if missing {
+                t = t.text_color(color(tokens::TEXT_MUTED));
+            }
+            t.into_any_element()
+        };
+
+        let mut row = row_shell(format!("row-proj-{pid}"), 0.0, false, focused)
+            .h(px(28.0))
+            .child(chevron)
+            .child(title);
+        if missing {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child("Missing"),
+            );
+        } else {
+            row = row.child(
+                Button::new(format!("add-wt-{pid}"))
+                    .ghost()
+                    .compact()
+                    .small()
+                    .label("+")
+                    .tooltip("Add worktree")
+                    .dropdown_menu({
+                        let (state, pid) = (state.clone(), pid.clone());
+                        move |menu, _, _| {
+                            let (s1, p1) = (state.clone(), pid.clone());
+                            let (s2, p2) = (state.clone(), pid.clone());
+                            menu.item(PopupMenuItem::new("New Worktree…").on_click(
+                                move |_, window, cx| {
+                                    modals::new_worktree::open(s1.clone(), p1.clone(), window, cx)
+                                },
+                            ))
+                            .item(PopupMenuItem::new("Attach Existing Worktree…").on_click(
+                                move |_, window, cx| {
+                                    modals::attach_worktree::open(s2.clone(), p2.clone(), window, cx)
+                                },
+                            ))
+                        }
+                    }),
+            );
+        }
+        row.child(
+            Button::new(format!("more-proj-{pid}"))
+                .ghost()
+                .compact()
+                .small()
+                .label("⋯")
+                .dropdown_menu({
+                    let (state, pid, view) = (state.clone(), pid.clone(), view.clone());
+                    move |menu, _, _| {
+                        let (s, p) = (state.clone(), pid.clone());
+                        let (v, p2) = (view.clone(), pid.clone());
+                        let mut menu = menu;
+                        if !missing {
+                            menu = menu.item(PopupMenuItem::new("Rename Project").on_click(
+                                move |_, window, cx| {
+                                    v.update(cx, |this, cx| this.start_rename(&p2, window, cx))
+                                },
+                            ));
+                        }
+                        menu.item(PopupMenuItem::new("Remove Project from Trlui").on_click(
+                            move |_, window, cx| {
+                                modals::confirm::open_remove_project(
+                                    s.clone(),
+                                    p.clone(),
+                                    window,
+                                    cx,
+                                )
+                            },
+                        ))
+                    }
+                }),
+        )
+        .into_any_element()
+    }
+}
