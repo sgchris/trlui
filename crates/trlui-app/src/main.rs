@@ -1,1 +1,285 @@
-fn main() {}
+mod layout;
+mod state;
+mod theme;
+mod ui;
+
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, IntoElement, ParentElement,
+    PromptLevel, Render, Styled, TitlebarOptions, Window, WindowOptions, div, px, size,
+};
+use trlui_core::TrluiPaths;
+use trlui_core::config::{ConfigLoadError, ConfigStore, LoadOutcome};
+use trlui_core::ipc::{
+    InstanceLock, IpcClient, IpcRequest, IpcResponse, IpcServer, LockOutcome, RequestEnvelope,
+};
+use trlui_core::logging::init_logging;
+
+use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
+use crate::state::{AppState, ToastKind};
+use crate::theme::{color, tokens};
+use crate::ui::workspace::WorkspaceView;
+
+struct MainWindow(AnyWindowHandle);
+impl Global for MainWindow {}
+
+struct ProcessGuards {
+    _lock: InstanceLock,
+    server: Option<IpcServer>,
+}
+impl Global for ProcessGuards {}
+
+fn main() {
+    let paths = match TrluiPaths::from_home() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("trlui: cannot resolve home directory: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = init_logging(&paths) {
+        eprintln!("trlui: warning: logging disabled: {e}");
+    }
+    let lock = match InstanceLock::try_acquire(&paths) {
+        Err(e) => {
+            tracing::error!(%e, "could not acquire instance lock");
+            eprintln!("trlui: {e}");
+            std::process::exit(1);
+        }
+        Ok(LockOutcome::AlreadyRunning) => {
+            match smol::block_on(IpcClient::send(&paths, &IpcRequest::Focus)) {
+                Ok(resp) => tracing::info!(?resp, "asked running instance to focus"),
+                Err(e) => tracing::warn!(%e, "could not reach running instance"),
+            }
+            std::process::exit(0);
+        }
+        Ok(LockOutcome::Acquired(lock)) => lock,
+    };
+    // Read-only: never writes on error.
+    let load = ConfigStore::load(&paths);
+
+    let app = gpui_platform::application();
+    app.on_reopen(focus_main_window);
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        theme::apply(cx);
+
+        let (config, recovered) = match load {
+            Err(ConfigLoadError::UnsupportedVersion { found, supported }) => {
+                show_fatal(
+                    cx,
+                    "Trlui can't open this configuration",
+                    &format!(
+                        "~/.trlui/config.json is version {found}, but this version of Trlui supports version {supported}. Update Trlui to continue. The file was not changed."
+                    ),
+                );
+                return;
+            }
+            Err(ConfigLoadError::Io { path, source }) => {
+                show_fatal(
+                    cx,
+                    "Trlui can't read its configuration",
+                    &format!("{}: {source}", path.display()),
+                );
+                return;
+            }
+            Ok(LoadOutcome::Loaded(c)) => (c, None),
+            Ok(LoadOutcome::RecoveredFromCorruption {
+                config,
+                backup_path,
+            }) => (config, Some(backup_path)),
+        };
+        let saved_bounds = config.ui.window_bounds;
+
+        let app_state = cx.new(|cx| AppState::new(paths.clone(), config, cx));
+        if let Some(backup) = recovered {
+            app_state.update(cx, |s, cx| {
+                s.push_toast(
+                    ToastKind::Error,
+                    format!(
+                        "config.json was corrupt and was moved to {}. Trlui started with an empty configuration.",
+                        backup.display()
+                    ),
+                    cx,
+                )
+            });
+        }
+
+        let (tx, rx) = smol::channel::unbounded::<RequestEnvelope>();
+        let server = match IpcServer::start(&paths, tx) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::error!(%e, "IPC server failed to start");
+                app_state.update(cx, |s, cx| {
+                    s.push_toast(
+                        ToastKind::Error,
+                        format!("The trlui command can't reach this window: {e}"),
+                        cx,
+                    )
+                });
+                None
+            }
+        };
+        cx.set_global(ProcessGuards {
+            _lock: lock,
+            server,
+        });
+
+        let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
+        let primary = cx.primary_display();
+        let bounds = restore_bounds(saved_bounds, &displays).unwrap_or_else(|| {
+            let primary_size = primary
+                .as_ref()
+                .map(|d| d.bounds().size)
+                .unwrap_or_else(|| size(px(DEFAULT_WINDOW.0), px(DEFAULT_WINDOW.1)));
+            Bounds::centered(
+                primary.as_ref().map(|d| d.id()),
+                default_size(primary_size),
+                cx,
+            )
+        });
+        let options = WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Trlui".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            show: true,
+            ..Default::default()
+        };
+        let state_for_window = app_state.clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            let ws = cx.new(|cx| WorkspaceView::new(state_for_window, window, cx));
+            cx.new(|cx| gpui_component::Root::new(ws, window, cx))
+        });
+        cx.spawn(async move |cx| match opening.await {
+            Ok(handle) => {
+                cx.update(|cx| {
+                    cx.set_global(MainWindow(handle.into()));
+                    cx.activate(true);
+                });
+            }
+            Err(e) => {
+                tracing::error!(%e, "could not open main window");
+                eprintln!("trlui: could not open window: {e}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+
+        let ipc_state = app_state.clone();
+        cx.spawn(async move |cx| {
+            while let Ok((req, reply)) = rx.recv().await {
+                let resp = match req {
+                    IpcRequest::Focus => {
+                        cx.update(focus_main_window);
+                        IpcResponse::ok()
+                    }
+                    IpcRequest::OpenPath { path } => {
+                        let task = cx.update(|cx| {
+                            ipc_state.update(cx, |s, cx| s.handle_open_path(path, cx))
+                        });
+                        let r = task.await;
+                        cx.update(focus_main_window);
+                        r
+                    }
+                };
+                let _ = reply.send(resp).await;
+            }
+        })
+        .detach();
+
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let quit_state = app_state.clone();
+        cx.on_app_quit(move |cx| {
+            let flush = quit_state.update(cx, |s, cx| s.flush_now(cx));
+            if cx.has_global::<ProcessGuards>() {
+                // Dropping the server removes the socket.
+                cx.global_mut::<ProcessGuards>().server.take();
+            }
+            async move {
+                let _ = flush.await;
+            }
+        })
+        .detach();
+    });
+}
+
+fn focus_main_window(cx: &mut App) {
+    if let Some(MainWindow(handle)) = cx.try_global::<MainWindow>() {
+        let handle = *handle;
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+    }
+    cx.activate(true);
+}
+
+struct FatalView {
+    title: String,
+    detail: String,
+}
+
+impl Render for FatalView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .bg(color(tokens::SURFACE))
+            .text_color(color(tokens::TEXT))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(self.title.clone()))
+            .child(div().text_color(color(tokens::TEXT_MUTED)).child(self.detail.clone()))
+    }
+}
+
+/// Startup failure before any `AppState` exists; exits `1` once dismissed.
+fn show_fatal(cx: &mut App, title: &str, detail: &str) {
+    tracing::error!(title, detail, "fatal startup error");
+    cx.on_window_closed(|_, _| std::process::exit(1)).detach();
+    let (t, d) = (title.to_string(), detail.to_string());
+    let bounds = Bounds::centered(None, size(px(480.), px(200.)), cx);
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            is_resizable: false,
+            titlebar: Some(TitlebarOptions {
+                title: Some("Trlui".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            show: true,
+            ..Default::default()
+        },
+        move |_, cx| cx.new(|_| FatalView { title: t, detail: d }),
+    );
+    let (t, d) = (title.to_string(), detail.to_string());
+    cx.spawn(async move |cx| {
+        let Ok(handle) = opened.await else {
+            eprintln!("trlui: {t}: {d}");
+            std::process::exit(1);
+        };
+        let rx = cx.update(|cx| {
+            cx.activate(true);
+            handle
+                .update(cx, |_, window, cx| {
+                    window.prompt(PromptLevel::Critical, &t, Some(&d), &["Quit"], cx)
+                })
+                .ok()
+        });
+        if let Some(rx) = rx {
+            let _ = rx.await;
+        }
+        std::process::exit(1);
+    })
+    .detach();
+}

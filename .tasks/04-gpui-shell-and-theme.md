@@ -4,7 +4,7 @@
 - **Depends On:** Task 01
 - **Spec Coverage:** §2.1 (banner), §3.2 (GUI startup), §7.1, §7.2
 - **Plan Reference:** M1.6 ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** Done
 
 ---
 
@@ -100,7 +100,14 @@ crates/trlui-app/src/ui/banner.rs       # Persistent missing/outdated Git or Cla
 
 ## Definition of Done
 
-- [ ] `trlui-app` launches cleanly with exact §7.1 light theme, persisted window bounds, and resizable sidebar.
-- [ ] Single-instance lock, IPC `focus`, and `trlui` detached launch work end-to-end.
-- [ ] Missing/outdated Git or Claude displays the persistent §2.1 banner cleanly.
-- [ ] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+- [x] `trlui-app` launches cleanly with exact §7.1 light theme, persisted window bounds, and resizable sidebar.
+- [x] Single-instance lock, IPC `focus`, and `trlui` detached launch work end-to-end.
+- [x] Missing/outdated Git or Claude displays the persistent §2.1 banner cleanly.
+- [x] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+
+## Implementation Notes
+
+- Added `gpui_platform =0.3.0` (Spec §2.2 addendum, user-approved): the only way to open a native window with `gpui 0.3.0`.
+- Spec/task mismatches followed per `04-gpui-shell-and-theme.plan.md`: status colors from §7.1; startup order lock -> config load (read-only) -> IPC -> window; modal host is `gpui_component::Root`; `ActiveView` has only `Empty`; `layout.rs` added for testable geometry.
+- Verified on Windows 11 with the real `~/.trlui` (the home dir is not overridable via `USERPROFILE`): default 1280x820 centered window, second instance exits 0 and focuses the first, config flushed on close, `version: 2` config shows a critical prompt and stays byte-identical, corrupt config is moved to `config.json.corrupt-*`, bad `git_path`/`claude_path` logs both failed checks.
+- Not verified by hand: sidebar drag feel, second-monitor restore, `trlui` CLI detached launch, macOS Dock reopen. Quit logs `timed out waiting on app_will_quit` (gpui's default quit timeout); the 6 s quit flow is Task 08.

@@ -1,0 +1,164 @@
+//! Window frame: tool banner, resizable sidebar and main panel.
+
+use gpui::{
+    AppContext as _,
+    Context, DragMoveEvent, Empty, Entity, InteractiveElement, IntoElement, MouseButton,
+    MouseUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px,
+};
+use gpui_component::notification::Notification;
+use gpui_component::{WindowExt, h_flex, v_flex};
+
+use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};
+use crate::state::{ActiveView, AppState, ToastKind, ToolchainState};
+use crate::theme::{UI_FONT_SIZE, color, tokens};
+use crate::ui::banner::{ToolBanner, banner_messages};
+
+const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
+
+struct DraggedSidebar;
+
+impl Render for DraggedSidebar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+pub struct WorkspaceView {
+    app_state: Entity<AppState>,
+    live_width: Option<f32>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WorkspaceView {
+    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe_in(&app_state, window, |this, _state, window, cx| {
+            this.drain_toasts(window, cx);
+            cx.notify();
+        });
+        let bounds = cx.observe_window_bounds(window, |this, window, cx| {
+            let saved = to_saved(window.window_bounds().get_bounds());
+            this.app_state
+                .update(cx, |state, cx| state.set_window_bounds(saved, cx));
+        });
+        let mut this = Self {
+            app_state,
+            live_width: None,
+            _subscriptions: vec![observe, bounds],
+        };
+        this.drain_toasts(window, cx);
+        this
+    }
+
+    fn drain_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let toasts = self.app_state.update(cx, |state, _| state.take_toasts());
+        for toast in toasts {
+            let note = match toast.kind {
+                ToastKind::Error => Notification::error(toast.message).autohide(false),
+                ToastKind::Info => Notification::info(toast.message),
+            };
+            window.push_notification(note, cx);
+        }
+    }
+
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.live_width.take() {
+            self.app_state
+                .update(cx, |state, cx| state.set_sidebar_width(w, cx));
+            cx.notify();
+        }
+    }
+
+    fn render_sidebar_placeholder(&self) -> impl IntoElement {
+        div()
+    }
+
+    fn render_main_panel(&self, view: &ActiveView) -> impl IntoElement {
+        let panel = div()
+            .flex_1()
+            .min_w(px(MAIN_MIN))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color(tokens::SURFACE));
+        match view {
+            ActiveView::Empty => panel
+                .text_color(color(tokens::TEXT_MUTED))
+                .child(EMPTY_STATE_COPY),
+        }
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.app_state.read(cx);
+        let config = state.config();
+        let sidebar_visible = config.ui.sidebar_visible;
+        let stored_width = config.ui.sidebar_width;
+        let banner = match state.toolchain() {
+            ToolchainState::Ready(status) => Some(ToolBanner::new(banner_messages(status))),
+            ToolchainState::Resolving => None,
+        };
+        let active_view = state.active_view().clone();
+        let viewport_w = f32::from(window.viewport_size().width);
+        let width = clamp_sidebar_width(self.live_width.unwrap_or(stored_width), viewport_w);
+
+        let mut body = h_flex().flex_1().min_h_0();
+        if sidebar_visible {
+            body = body
+                .child(
+                    div()
+                        .w(px(width))
+                        .h_full()
+                        .flex_none()
+                        .bg(color(tokens::CHROME))
+                        .child(self.render_sidebar_placeholder()),
+                )
+                .child(
+                    div()
+                        .id("sidebar-handle")
+                        .w(px(HANDLE_VISIBLE))
+                        .h_full()
+                        .flex_none()
+                        .bg(color(tokens::BORDER))
+                        .relative()
+                        .child(
+                            div()
+                                .id("sidebar-handle-hit")
+                                .absolute()
+                                .top_0()
+                                .left(px(-(HANDLE_HIT - HANDLE_VISIBLE) / 2.0))
+                                .w(px(HANDLE_HIT))
+                                .h_full()
+                                .cursor_col_resize()
+                                .on_drag(DraggedSidebar, |_, _, _, cx| cx.new(|_| DraggedSidebar)),
+                        ),
+                );
+        }
+        body = body.child(self.render_main_panel(&active_view));
+
+        v_flex()
+            .size_full()
+            .bg(color(tokens::SURFACE))
+            .text_color(color(tokens::TEXT))
+            .text_size(px(UI_FONT_SIZE))
+            .on_drag_move(cx.listener(
+                |this, e: &DragMoveEvent<DraggedSidebar>, window, cx| {
+                    let w = clamp_sidebar_width(
+                        f32::from(e.event.position.x),
+                        f32::from(window.viewport_size().width),
+                    );
+                    this.live_width = Some(w);
+                    cx.notify();
+                },
+            ))
+            .on_drop(cx.listener(|this, _: &DraggedSidebar, _, cx| this.finish_drag(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
+            )
+            .children(banner)
+            .child(body)
+    }
+}

@@ -12,12 +12,17 @@ path = "src/main.rs"
 [dependencies]
 trlui-core.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
 gpui-component.workspace = true
 alacritty_terminal.workspace = true
 nucleo-matcher.workspace = true
 notify.workspace = true
 smol.workspace = true
 anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [package.metadata.bundle]
 name = "Trlui"
