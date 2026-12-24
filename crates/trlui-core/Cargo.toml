@@ -26,3 +26,9 @@ nix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bin]]
+name = "fake_claude"
+path = "tests/bin/fake_claude.rs"
+test = false
+doc = false

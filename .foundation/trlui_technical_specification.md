@@ -369,6 +369,7 @@ claude -p \
   - Unix: `process_group(0)`, so Stop and Kill reach every tool subprocess.
 - **No `--bare`:** the CLI uses the user's subscription login, `~/.claude` settings, MCP servers, hooks, and `CLAUDE.md`.
 - **`--permission-prompts host`:** permission requests and user questions come to Trlui over the control protocol (§8.4) instead of being denied silently.
+- **`--permission-prompt-tool stdio`:** required in `-p` mode (verified on 2.1.353). Without it the CLI leaves `AskUserQuestion` and the plan-mode tools out of the session, so questions can never reach Trlui.
 - **`defaults.permission_mode`:** one of `bypassPermissions` (default), `acceptEdits`, `auto`, `manual`, `dontAsk`, or `plan`.
 - **Handshake:** right after spawn, Trlui sends `{"type":"control_request","request_id":"trlui-<n>","request":{"subtype":"initialize"}}` and waits for the matching `control_response`, with a 10 s timeout that counts as a spawn failure.
 - **Prompts** go to stdin as a single line, never as a command-line argument:
@@ -383,7 +384,7 @@ claude -p \
 
 ### 8.3 Output Parsing & State Mapping
 Read stdout line by line on a background task. Unparseable lines are logged and skipped. Event handling:
-- **`system` / `init`:** record `model` and the session ID (§8.2).
+- **`system` / `init`:** record `model` and the session ID (§8.2). The CLI emits `init` at the start of every turn, not only the first, so handle it idempotently.
 - **`stream_event`:**
   - `message_start` opens a temporary assistant message.
   - `content_block_delta` with `text_delta` appends to the temporary text block.
@@ -395,7 +396,7 @@ Read stdout line by line on a background task. Unparseable lines are logged and 
 - **`control_cancel_request`:** remove the pending card with that `request_id` and go back to `Running`.
 - **`result`** ends the turn:
   - Read `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`), `duration_ms`, and `total_cost_usd`.
-  - Add them to `stats` (values are per turn, §15) and write a `turn_end` record.
+  - Add them to `stats` and write a `turn_end` record. `usage` is per turn, but `total_cost_usd` is cumulative for the life of the process (§15 #4): add only the difference from the previous `result` of the same process (the baseline starts at 0 on every spawn).
   - Set the status to `Idle`, or `Error` when `is_error` is true; then refresh the branch.
 - **Process exit:**
   - Exit while a turn is running, not caused by Stop: `Error`, with an error card that includes the stderr tail.
@@ -634,3 +635,12 @@ These shapes follow the Claude Agent SDK control protocol. Verify each one again
 3. The `interrupt` control request ends the turn with a `result` event, and `control_cancel_request` is sent for prompts that are pending when interrupted.
 4. `usage` and `total_cost_usd` on `result` are **per turn**, not cumulative for the life of the process. If they turn out to be cumulative, store the last value seen per process and add only the difference to `stats`.
 5. `--session-id <uuid>` on the first spawn followed by `--resume <uuid>` keeps the same `session_id` in `system/init`.
+
+### 15.1 Verified results (claude 2.1.353, `scripts/verify-claude-protocol.sh`)
+All five checks pass. Differences from the first draft of §8:
+1. `initialize` is answered by a `control_response` with `request_id: "trlui-1"` (its payload lists slash commands; ignored). `can_use_tool` arrives for a gated tool in `manual` mode (`Write` was used; read-only `Bash` such as `echo` is auto-allowed). **`AskUserQuestion` is only offered when `--permission-prompt-tool stdio` is passed** in addition to `--permission-prompts host`; it was added to §8.1. Its `input` is `{"questions":[{"question","header","multiSelect","options":[{"label","description"}]}]}`.
+2. `updatedInput = input + {"answers": {"<question text>": "<label>"}}` is accepted and Claude reports the answer.
+3. `interrupt` ends the turn with a `result` that has `is_error: true` and `subtype: "error_during_execution"`; Trlui must treat that `result` as `interrupted`, not as an error, when a Stop is in flight. A prompt left pending at interrupt time gets a `control_cancel_request` with its `request_id`. Denying pending prompts first (§8.5 step 1) also ends the turn cleanly.
+4. `usage` is **per turn**. `total_cost_usd` is **cumulative for the process** (it equals `modelUsage.<model>.costUSD`, which sums all turns so far, and resets after a respawn). `TurnStatsAccumulator::default()` encodes this.
+5. `--session-id <uuid>` and then `--resume <uuid>` keep the same `session_id` in `system/init`.
+Other observations: `system/init` repeats every turn; stdout also carries `system` (`hook_*`, `status`, `session_state_changed`, `commands_changed`, `thinking_tokens`) and `rate_limit_event` lines, which Trlui ignores.

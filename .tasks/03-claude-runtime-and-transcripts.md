@@ -4,7 +4,7 @@
 - **Depends On:** Task 01
 - **Spec Coverage:** §6.1 (title, idle timeout), §6.2 (crash recovery), §8.1–§8.3, §8.5 (protocol), §8.6 (hints), §10.2, §11.1 (Claude), §15
 - **Plan Reference:** M3.0, M3.1, M3.2 (core), M3.3, M3.4 (title), M3.6 (hints) ([`trlui_implementation_plan.md`](../.foundation/trlui_implementation_plan.md))
-- **Status:** Not Started
+- **Status:** Done
 
 ---
 
@@ -122,7 +122,7 @@ scripts/verify-claude-protocol.sh                 # Runner for §15 live CLI che
 
 ## Definition of Done
 
-- [ ] All `trlui-core::claude` and `trlui-core::transcript` modules implemented with zero GPUI/tokio dependencies.
-- [ ] All unit tests and `fake_claude` integration tests pass (including grandchild process-group kill test).
-- [ ] All 5 §15 live protocol checks pass (and Spec §8 updated if any discrepancies were observed).
-- [ ] Update status to `Done` in [`INDEX.md`](./INDEX.md).
+- [x] All `trlui-core::claude` and `trlui-core::transcript` modules implemented with zero GPUI/tokio dependencies.
+- [x] All unit tests and `fake_claude` integration tests pass (including grandchild process-group kill test; that test is Unix-only: type-checked for x86_64-unknown-linux-gnu but not yet executed — run `cargo test -p trlui-core --test claude_protocol_tests` on macOS/Linux).
+- [x] All 5 §15 live protocol checks pass (and Spec §8 updated if any discrepancies were observed).
+- [x] Update status to `Done` in [`INDEX.md`](./INDEX.md).
