@@ -140,7 +140,7 @@ impl WorkspaceView {
                     None => panel.into_any_element(),
                 }
             }
-            ActiveView::Empty => panel
+            ActiveView::Empty | ActiveView::Terminal(_) => panel
                 .text_color(color(tokens::TEXT_MUTED))
                 .child(EMPTY_STATE_COPY)
                 .into_any_element(),

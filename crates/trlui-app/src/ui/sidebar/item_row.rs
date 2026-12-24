@@ -231,7 +231,7 @@ impl SidebarView {
         let Some(t) = self
             .app_state
             .read(cx)
-            .terminals_for(wid)
+            .terminals_for(wid, cx)
             .into_iter()
             .find(|t| t.id == tid)
         else {

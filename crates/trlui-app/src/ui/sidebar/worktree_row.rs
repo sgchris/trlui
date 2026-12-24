@@ -34,6 +34,9 @@ impl SidebarView {
             let is_target = st.target_worktree() == Some(&(pid.clone(), wid.clone()));
             let in_session = match st.active_view() {
                 ActiveView::Session(id) => wt.sessions.iter().any(|s| &s.id == id),
+                ActiveView::Terminal(tid) => {
+                    st.terminal_location(*tid).is_some_and(|(_, w)| &w == wid)
+                }
                 ActiveView::Empty => false,
             };
             (

@@ -166,7 +166,7 @@ impl SidebarView {
             st.config(),
             |p| st.is_expanded(p),
             |p| st.is_project_missing(p),
-            |w| st.terminals_for(w),
+            |w| st.terminals_for(w, cx),
         )
     }
 
@@ -197,7 +197,7 @@ impl SidebarView {
             RowKey::Worktree(pid, wid) => s.set_target_worktree(Some((pid, wid)), cx),
             RowKey::Session(id) | RowKey::ArchivedSession(id) => s.select_session(id, cx),
             RowKey::Archived(pid, wid) => s.toggle_show_archived(&pid, &wid, cx),
-            RowKey::Terminal(..) => {}
+            RowKey::Terminal(_, tid) => s.select_terminal(tid, cx),
         });
     }
 

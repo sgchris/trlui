@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +12,9 @@ use trlui_core::TrluiPaths;
 use trlui_core::claude::StopBudgets;
 use trlui_core::claude::hints::claude_tool_message;
 use trlui_core::config::{Config, ConfigSaveError, ConfigStore, WindowBounds};
-use trlui_core::env::{ToolCheck, ToolchainStatus, check_toolchain, resolve_login_env};
+use trlui_core::env::{
+    EnvMap, ToolCheck, ToolchainStatus, check_toolchain, fallback_env, resolve_login_env,
+};
 use trlui_core::git::{CmdKind, CreatedWorktree, DeleteRequest, GitEngine, LiveBranch};
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 use trlui_core::ipc::IpcResponse;
@@ -21,6 +23,11 @@ use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
 use super::registry::{self, ProjectHealth};
 use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
 use super::session_model::apply_turn_stats;
+use super::terminal_entity::{TerminalEntity, TerminalEvent};
+use super::terminal_model::{
+    TermStopBudget, next_terminal_index, shell_command, shell_name, terminal_env, terminal_title,
+};
+use super::terminal_pty::SpawnSpec;
 use crate::layout::{COMPOSER_MIN, SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::theme::Status;
 use crate::ui::banner::is_available;
@@ -103,6 +110,7 @@ impl SaveSequencer {
 pub enum ActiveView {
     Empty,
     Session(SessionId),
+    Terminal(TerminalRowId),
 }
 
 /// What to stop before removing a project or worktree (filled in by Tasks 06/07).
@@ -146,6 +154,24 @@ pub struct Toast {
     pub message: SharedString,
 }
 
+/// In-memory only; terminals are never written to the config.
+struct TerminalRecord {
+    id: TerminalRowId,
+    pid: ProjectId,
+    wid: WorktreeId,
+    entity: Entity<TerminalEntity>,
+    _sub: Subscription,
+}
+
+impl TerminalRecord {
+    fn in_scope(&self, scope: &ProcessScope) -> bool {
+        match scope {
+            ProcessScope::Project(p) => &self.pid == p,
+            ProcessScope::Worktree(p, w) => &self.pid == p && &self.wid == w,
+        }
+    }
+}
+
 pub struct AppState {
     paths: TrluiPaths,
     config: Config,
@@ -164,6 +190,8 @@ pub struct AppState {
     pending_composer_focus: Option<SessionId>,
     sessions: HashMap<SessionId, (Entity<SessionEntity>, Subscription)>,
     statuses: HashMap<SessionId, Status>,
+    terminals: Vec<TerminalRecord>,
+    next_terminal_id: u64,
     _head_task: Task<()>,
 }
 
@@ -226,6 +254,8 @@ impl AppState {
             pending_composer_focus: None,
             sessions: HashMap::new(),
             statuses: HashMap::new(),
+            terminals: Vec::new(),
+            next_terminal_id: 1,
             _head_task: head_task,
         }
     }
@@ -446,6 +476,7 @@ impl AppState {
             .cloned()
             .collect();
         self.drop_session_entities(&gone);
+        self.reconcile_terminals(cx);
         cx.notify();
     }
 
@@ -617,7 +648,8 @@ impl AppState {
     }
 
     pub fn live_processes_in(&self, scope: &ProcessScope, cx: &App) -> Vec<LiveProcess> {
-        self.session_ids_in(scope)
+        let mut live: Vec<LiveProcess> = self
+            .session_ids_in(scope)
             .into_iter()
             .filter(|id| {
                 self.sessions
@@ -628,7 +660,17 @@ impl AppState {
                 kind: LiveKind::Session,
                 title: self.session_title(&id).into(),
             })
-            .collect()
+            .collect();
+        live.extend(
+            self.terminals
+                .iter()
+                .filter(|t| t.in_scope(scope) && t.entity.read(cx).status().is_running())
+                .map(|t| LiveProcess {
+                    kind: LiveKind::Terminal,
+                    title: t.entity.read(cx).title(),
+                }),
+        );
+        live
     }
 
     fn session_title(&self, id: &SessionId) -> String {
@@ -648,9 +690,145 @@ impl AppState {
             .iter()
             .filter_map(|id| self.sessions.get(id).map(|(e, _)| e.clone()))
             .collect();
-        let tasks: Vec<Task<()>> = entities
+        let mut tasks: Vec<Task<()>> = entities
             .into_iter()
             .map(|e| e.update(cx, |e, cx| e.shutdown(StopBudgets::single(), cx)))
+            .collect();
+        tasks.extend(self.remove_terminals_where(|t| t.in_scope(scope), cx));
+        cx.spawn(async move |_, _| {
+            for t in tasks {
+                t.await;
+            }
+        })
+    }
+
+    // ---- Terminals (Task 07) ----
+
+    pub fn terminals_for(&self, wid: &WorktreeId, cx: &App) -> Vec<TerminalSummary> {
+        self.terminals
+            .iter()
+            .filter(|t| &t.wid == wid)
+            .map(|t| {
+                let e = t.entity.read(cx);
+                TerminalSummary {
+                    id: t.id,
+                    title: e.title(),
+                    exited: !e.status().is_running(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn terminal_entity(&self, id: TerminalRowId) -> Option<Entity<TerminalEntity>> {
+        self.terminals
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.entity.clone())
+    }
+
+    pub fn terminal_location(&self, id: TerminalRowId) -> Option<(ProjectId, WorktreeId)> {
+        self.terminals
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (t.pid.clone(), t.wid.clone()))
+    }
+
+    pub fn terminal_is_running(&self, id: TerminalRowId, cx: &App) -> bool {
+        self.terminal_entity(id)
+            .is_some_and(|e| e.read(cx).status().is_running())
+    }
+
+    fn terminal_spawn_spec(&self, cwd: &Path) -> SpawnSpec {
+        let env: EnvMap = match &self.toolchain.state {
+            ToolchainState::Ready(status) => status.env.clone(),
+            ToolchainState::Resolving => {
+                fallback_env(std::env::vars().collect(), dirs::home_dir().as_deref())
+            }
+        };
+        let (program, args) = shell_command(&env);
+        SpawnSpec {
+            program,
+            args,
+            cwd: cwd.to_path_buf(),
+            env: terminal_env(&env),
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        }
+    }
+
+    /// Open a shell in the worktree and show it. Works before the toolchain resolves.
+    pub fn new_terminal(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
+            self.push_toast(ToastKind::Error, "This worktree is missing on disk.", cx);
+            return;
+        }
+        let Some(cwd) = registry::find_worktree(&self.config, pid, wid).map(|w| w.path.clone())
+        else {
+            return;
+        };
+        let spec = self.terminal_spawn_spec(&cwd);
+        let used: Vec<u32> = self
+            .terminals
+            .iter()
+            .filter(|t| &t.wid == wid)
+            .map(|t| t.entity.read(cx).index())
+            .collect();
+        let index = next_terminal_index(used);
+        let title = terminal_title(&shell_name(&spec.program), index);
+        let id = TerminalRowId(self.next_terminal_id);
+        self.next_terminal_id += 1;
+        let entity = cx.new(|cx| TerminalEntity::new(id, title, index, spec, cx));
+        let sub = cx.subscribe(&entity, |_, _, _: &TerminalEvent, cx| cx.notify());
+        self.terminals.push(TerminalRecord {
+            id,
+            pid: pid.clone(),
+            wid: wid.clone(),
+            entity,
+            _sub: sub,
+        });
+        self.select_terminal(id, cx);
+    }
+
+    pub fn select_terminal(&mut self, id: TerminalRowId, cx: &mut Context<Self>) {
+        let Some(loc) = self.terminal_location(id) else {
+            return;
+        };
+        self.target_worktree = Some(loc);
+        self.active_view = ActiveView::Terminal(id);
+        cx.notify();
+    }
+
+    /// In-memory rename; blank input keeps the old title.
+    pub fn rename_terminal(&mut self, id: TerminalRowId, raw: &str, cx: &mut Context<Self>) -> bool {
+        let (Some(title), Some(entity)) =
+            (registry::normalize_project_name(raw), self.terminal_entity(id))
+        else {
+            return false;
+        };
+        entity.update(cx, |e, cx| e.set_title(title, cx));
+        cx.notify();
+        true
+    }
+
+    /// Removes the row now; the shell is stopped in the background.
+    pub fn close_terminal(&mut self, id: TerminalRowId, cx: &mut Context<Self>) -> Task<()> {
+        let tasks = self.remove_terminals_where(|t| t.id == id, cx);
+        cx.spawn(async move |_, _| {
+            for t in tasks {
+                t.await;
+            }
+        })
+    }
+
+    /// Stops every terminal (app quit); rows stay until the process ends.
+    pub fn stop_all_terminals(&mut self, budget: TermStopBudget, cx: &mut Context<Self>) -> Task<()> {
+        let entities: Vec<Entity<TerminalEntity>> =
+            self.terminals.iter().map(|t| t.entity.clone()).collect();
+        let tasks: Vec<Task<()>> = entities
+            .into_iter()
+            .map(|e| e.update(cx, |e, cx| e.shutdown(budget, cx)))
             .collect();
         cx.spawn(async move |_, _| {
             for t in tasks {
@@ -659,17 +837,51 @@ impl AppState {
         })
     }
 
-    pub fn terminals_for(&self, _wid: &WorktreeId) -> Vec<TerminalSummary> {
-        Vec::new()
+    fn remove_terminals_where(
+        &mut self,
+        pred: impl Fn(&TerminalRecord) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<()>> {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.terminals)
+            .into_iter()
+            .partition(|t| pred(t));
+        self.terminals = kept;
+        if let ActiveView::Terminal(id) = &self.active_view
+            && gone.iter().any(|t| &t.id == id)
+        {
+            self.active_view = ActiveView::Empty;
+        }
+        if !gone.is_empty() {
+            cx.notify();
+        }
+        gone.into_iter()
+            .map(|t| {
+                t.entity
+                    .update(cx, |e, cx| e.shutdown(TermStopBudget::single(), cx))
+            })
+            .collect()
+    }
+
+    /// Drops terminals whose worktree left the config, and a stale active view.
+    fn reconcile_terminals(&mut self, cx: &mut Context<Self>) {
+        let orphans: Vec<TerminalRowId> = self
+            .terminals
+            .iter()
+            .filter(|t| registry::find_worktree(&self.config, &t.pid, &t.wid).is_none())
+            .map(|t| t.id)
+            .collect();
+        for t in self.remove_terminals_where(|t| orphans.contains(&t.id), cx) {
+            t.detach();
+        }
+        if let ActiveView::Terminal(id) = &self.active_view
+            && self.terminal_entity(*id).is_none()
+        {
+            self.active_view = ActiveView::Empty;
+        }
     }
 
     pub fn session_status(&self, id: &SessionId) -> Status {
         self.statuses.get(id).copied().unwrap_or(Status::Idle)
-    }
-
-    /// Task 07 creates the terminal; for now this only retargets the worktree.
-    pub fn new_terminal(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
-        self.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
     }
 
     // ---- Validation, branches, watchers ----------------------------------------
