@@ -197,6 +197,10 @@ impl TerminalView {
     }
 
     fn mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.reporting.is_some() && ev.pressed_button.is_none() {
+            // The release happened outside the grid.
+            self.reporting = None;
+        }
         if let Some(btn) = self.reporting {
             let (col, row, ..) = self.cell_at(ev.position, cx);
             if self.last_report_cell != Some((col, row)) {
@@ -366,6 +370,14 @@ impl Render for TerminalView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Left, ev, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Middle, ev, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Right, ev, cx)),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.mouse_move(ev, cx)))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.on_scroll(ev, cx)))

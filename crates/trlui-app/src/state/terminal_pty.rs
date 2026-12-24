@@ -125,7 +125,7 @@ pub struct PtyHandle {
     term: TermHandle,
     notifier: Notifier,
     pid: Option<u32>,
-    join: Option<LoopJoin>,
+    join: Arc<Mutex<Option<LoopJoin>>>,
     wake: Arc<AtomicBool>,
     size: Arc<Mutex<WindowSize>>,
 }
@@ -150,6 +150,7 @@ impl PtyHandle {
         };
         let wake = Arc::new(AtomicBool::new(false));
         let size = Arc::new(Mutex::new(window));
+        let exit_tx = tx.clone();
         let proxy = EventProxy {
             gen_,
             tx,
@@ -182,12 +183,16 @@ impl PtyHandle {
         )));
         let event_loop = EventLoop::new(term.clone(), proxy, pty, false, false)?;
         let notifier = Notifier(event_loop.channel());
-        let join = event_loop.spawn();
+        let join = Arc::new(Mutex::new(Some(event_loop.spawn())));
+        // The loop can end without a child-exit event (I/O error); report it as an exit.
+        watch_finished(join.clone(), WATCH_INTERVAL, move || {
+            let _ = exit_tx.try_send((gen_, TermSignal::Exited(-1)));
+        });
         Ok(Self {
             term,
             notifier,
             pid,
-            join: Some(join),
+            join,
             wake,
             size,
         })
@@ -227,7 +232,7 @@ impl PtyHandle {
     /// Ask the loop to stop, then SIGKILL the shell if it outlives `budget`.
     pub fn shutdown(mut self, budget: TermStopBudget) -> impl Future<Output = ()> + Send + 'static {
         let _ = self.notifier.0.send(Msg::Shutdown);
-        let join = self.join.take();
+        let join = take_join(&self.join);
         let pid = self.pid;
         async move {
             if let Some(join) = join {
@@ -240,7 +245,7 @@ impl PtyHandle {
 impl Drop for PtyHandle {
     /// A handle dropped without `shutdown` still ends its shell, off the caller's thread.
     fn drop(&mut self) {
-        if let Some(join) = self.join.take() {
+        if let Some(join) = take_join(&self.join) {
             let _ = self.notifier.0.send(Msg::Shutdown);
             let pid = self.pid;
             std::thread::spawn(move || {
@@ -248,6 +253,34 @@ impl Drop for PtyHandle {
             });
         }
     }
+}
+
+fn take_join(slot: &Mutex<Option<LoopJoin>>) -> Option<LoopJoin> {
+    slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Calls `on_finish` once the thread in `slot` has ended. Stops quietly when
+/// the handle is taken (shutdown or drop).
+fn watch_finished<T: Send + 'static>(
+    slot: Arc<Mutex<Option<JoinHandle<T>>>>,
+    interval: Duration,
+    on_finish: impl FnOnce() + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(interval);
+            let finished = match slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                None => return,
+                Some(j) => j.is_finished(),
+            };
+            if finished {
+                on_finish();
+                return;
+            }
+        }
+    });
 }
 
 /// Joins the loop thread and drops its PTY (SIGHUP + wait on Unix), which can
@@ -333,6 +366,36 @@ mod tests {
     }
 
     #[test]
+    fn watcher_reports_a_finished_thread_once() {
+        let slot = Arc::new(Mutex::new(Some(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+        }))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        watch_finished(slot, Duration::from_millis(10), move || {
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+    }
+
+    #[test]
+    fn watcher_stays_quiet_when_handle_is_taken() {
+        let slot = Arc::new(Mutex::new(Some(std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+        }))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let taken = take_join_generic(&slot);
+        watch_finished(slot, Duration::from_millis(10), move || {
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(taken);
+    }
+
+    fn take_join_generic<T>(slot: &Mutex<Option<JoinHandle<T>>>) -> Option<JoinHandle<T>> {
+        slot.lock().unwrap().take()
+    }
+
+    #[test]
     fn wake_flag_coalesces() {
         let (tx, rx) = smol::channel::unbounded();
         let p = EventProxy::new(1, tx);
@@ -409,5 +472,29 @@ mod tests {
         let t = Instant::now();
         smol::block_on(h.shutdown(TermStopBudget(Duration::from_secs(2))));
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn shell_output_reaches_the_grid() {
+        #[cfg(unix)]
+        let spec = sh_spec("echo trlui-hello");
+        #[cfg(windows)]
+        let spec = SpawnSpec {
+            args: vec!["/C".to_string(), "echo trlui-hello".to_string()],
+            ..exit_spec(0)
+        };
+        let (tx, rx) = smol::channel::unbounded();
+        let h = PtyHandle::spawn(&spec, 1, tx).unwrap();
+        assert!(recv_exit(&rx, Duration::from_secs(10)).is_some());
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snap = crate::ui::terminal::layout::snapshot(&h.term().lock());
+            let text: String = snap.rows.iter().flatten().map(|c| c.ch).collect();
+            if text.contains("trlui-hello") {
+                break;
+            }
+            assert!(Instant::now() < end, "output never reached the grid");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
