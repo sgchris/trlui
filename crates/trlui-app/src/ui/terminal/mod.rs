@@ -1,5 +1,411 @@
-//! Embedded terminal view (Spec §7.5).
+//! Embedded terminal view (Spec §7.5): grid canvas, input, exit overlay and status bar.
 
+pub mod canvas;
+pub mod input;
 pub mod layout;
 pub mod palette;
-pub mod input;
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::selection::SelectionType;
+use gpui::{
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{Sizable as _, h_flex, v_flex};
+
+use self::canvas::{CellMetrics, measure, terminal_canvas};
+use self::input::{
+    KeyAction, MouseBtn, MouseKind, WheelAccum, alt_scroll_bytes, key_action, mouse_report,
+    paste_bytes, should_report_mouse,
+};
+use self::layout::pixel_to_point;
+use crate::state::terminal_model::grid_size;
+use crate::state::{AppState, TerminalEntity, registry};
+use crate::theme::{MONO_FONT_SIZE, color, pick_mono_font, tokens};
+use crate::ui::sidebar::branch_label;
+
+pub const STATUS_BAR_HEIGHT: f32 = 28.0;
+const GRID_PADDING: f32 = 6.0;
+const COPIED_FOR: Duration = Duration::from_millis(1500);
+
+pub struct TerminalView {
+    app_state: Entity<AppState>,
+    entity: Entity<TerminalEntity>,
+    focus: FocusHandle,
+    metrics: Option<CellMetrics>,
+    font: Font,
+    grid_bounds: Rc<Cell<Bounds<Pixels>>>,
+    wheel: WheelAccum,
+    /// Button held while the app receives mouse reports.
+    reporting: Option<MouseBtn>,
+    selecting: bool,
+    drag_moved: bool,
+    last_report_cell: Option<(usize, usize)>,
+    copied_until: Option<Instant>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalView {
+    pub fn new(
+        app_state: Entity<AppState>,
+        entity: Entity<TerminalEntity>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let family = pick_mono_font(&cx.text_system().all_font_names());
+        let font = gpui::font(family);
+        let metrics = Some(measure(window, &font));
+        let focus = cx.focus_handle();
+        let subs = vec![
+            cx.observe(&entity, |_, _, cx| cx.notify()),
+            cx.observe(&app_state, |_, _, cx| cx.notify()),
+            cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
+        ];
+        Self {
+            app_state,
+            entity,
+            focus,
+            metrics,
+            font,
+            grid_bounds: Rc::new(Cell::new(Bounds::default())),
+            wheel: WheelAccum::default(),
+            reporting: None,
+            selecting: false,
+            drag_moved: false,
+            last_report_cell: None,
+            copied_until: None,
+            _subs: subs,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn metrics(&self) -> CellMetrics {
+        self.metrics.unwrap_or(CellMetrics {
+            cell_width: px(MONO_FONT_SIZE * 0.6),
+            line_height: px(MONO_FONT_SIZE * 1.4),
+            ascent: px(MONO_FONT_SIZE),
+        })
+    }
+
+    /// Viewport `(col, row)`, grid point and side for a window position.
+    fn cell_at(
+        &self,
+        pos: gpui::Point<Pixels>,
+        cx: &App,
+    ) -> (usize, usize, alacritty_terminal::index::Point, alacritty_terminal::index::Side) {
+        let b = self.grid_bounds.get();
+        let m = self.metrics();
+        let (cols, rows) = grid_size(
+            f32::from(b.size.width),
+            f32::from(b.size.height),
+            f32::from(m.cell_width),
+            f32::from(m.line_height),
+        );
+        let (x, y) = (f32::from(pos.x - b.origin.x), f32::from(pos.y - b.origin.y));
+        let offset = self
+            .entity
+            .read(cx)
+            .term()
+            .map(|t| t.lock().grid().display_offset())
+            .unwrap_or(0);
+        let (cw, lh) = (f32::from(m.cell_width), f32::from(m.line_height));
+        let (vp, _) = pixel_to_point(x, y, cw, lh, cols as usize, rows as usize, 0);
+        let (point, side) = pixel_to_point(x, y, cw, lh, cols as usize, rows as usize, offset);
+        (vp.column.0, vp.line.0.max(0) as usize, point, side)
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let mode = self.entity.read(cx).mode();
+        let running = self.entity.read(cx).status().is_running();
+        match key_action(&ev.keystroke, mode) {
+            KeyAction::Send(bytes) => {
+                if running {
+                    self.entity.update(cx, |e, _| e.write(bytes));
+                }
+                cx.stop_propagation();
+            }
+            KeyAction::Copy => {
+                if let Some(text) = self.entity.read(cx).selection_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                cx.stop_propagation();
+            }
+            KeyAction::Paste => {
+                if running
+                    && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+                {
+                    let bytes = paste_bytes(&text, mode);
+                    self.entity.update(cx, |e, _| e.write(bytes));
+                }
+                cx.stop_propagation();
+            }
+            KeyAction::Propagate => {}
+            KeyAction::Ignore => cx.stop_propagation(),
+        }
+    }
+
+    fn report(&mut self, btn: MouseBtn, kind: MouseKind, ev_mods: gpui::Modifiers, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let mode = self.entity.read(cx).mode();
+        let (col, row, ..) = self.cell_at(pos, cx);
+        match mouse_report(btn, kind, col, row, ev_mods, mode) {
+            Some(bytes) => {
+                self.entity.update(cx, |e, _| e.write(bytes));
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn mouse_down(&mut self, btn: MouseBtn, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let mode = self.entity.read(cx).mode();
+        if should_report_mouse(mode, ev.modifiers.shift) {
+            self.reporting = Some(btn);
+            self.last_report_cell = None;
+            self.report(btn, MouseKind::Press, ev.modifiers, ev.position, cx);
+            return;
+        }
+        if btn != MouseBtn::Left {
+            return;
+        }
+        let ty = match ev.click_count {
+            1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        let (_, _, point, side) = self.cell_at(ev.position, cx);
+        self.entity.update(cx, |e, cx| e.start_selection(ty, point, side, cx));
+        self.selecting = true;
+        self.drag_moved = false;
+    }
+
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some(btn) = self.reporting {
+            let (col, row, ..) = self.cell_at(ev.position, cx);
+            if self.last_report_cell != Some((col, row)) {
+                self.last_report_cell = Some((col, row));
+                self.report(btn, MouseKind::Drag, ev.modifiers, ev.position, cx);
+            }
+            return;
+        }
+        if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        self.drag_moved = true;
+        let b = self.grid_bounds.get();
+        if ev.position.y < b.origin.y {
+            self.entity.update(cx, |e, cx| e.scroll(Scroll::Delta(1), cx));
+        } else if ev.position.y > b.bottom() {
+            self.entity.update(cx, |e, cx| e.scroll(Scroll::Delta(-1), cx));
+        }
+        let (_, _, point, side) = self.cell_at(ev.position, cx);
+        self.entity.update(cx, |e, cx| e.update_selection(point, side, cx));
+    }
+
+    fn mouse_up(&mut self, btn: MouseBtn, ev: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.reporting == Some(btn) {
+            self.reporting = None;
+            self.report(btn, MouseKind::Release, ev.modifiers, ev.position, cx);
+            return;
+        }
+        if btn == MouseBtn::Left && self.selecting {
+            self.selecting = false;
+            if ev.click_count == 1 && !self.drag_moved {
+                self.entity.update(cx, |e, cx| e.clear_selection(cx));
+            }
+        }
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let m = self.metrics();
+        let lh = f32::from(m.line_height);
+        let dy = match ev.delta {
+            ScrollDelta::Pixels(p) => f32::from(p.y),
+            ScrollDelta::Lines(p) => p.y * lh,
+        };
+        let lines = self.wheel.lines(dy, lh);
+        if lines == 0 {
+            return;
+        }
+        let mode = self.entity.read(cx).mode();
+        if should_report_mouse(mode, ev.modifiers.shift) {
+            let btn = if lines > 0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+            for _ in 0..lines.unsigned_abs() {
+                self.report(btn, MouseKind::Press, ev.modifiers, ev.position, cx);
+            }
+        } else if let Some(bytes) = alt_scroll_bytes(lines, mode) {
+            self.entity.update(cx, |e, _| e.write(bytes));
+        } else {
+            self.entity.update(cx, |e, cx| e.scroll(Scroll::Delta(lines), cx));
+        }
+        cx.stop_propagation();
+    }
+
+    fn render_status_bar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let st = self.app_state.read(cx);
+        let id = self.entity.read(cx).id();
+        let location = st.terminal_location(id).and_then(|(pid, wid)| {
+            let path = registry::find_worktree(st.config(), &pid, &wid)?.path.clone();
+            Some((wid, path))
+        });
+        let (path_text, full_path, branch) = match &location {
+            Some((wid, path)) => (
+                st.paths().shorten_tilde(path),
+                Some(path.clone()),
+                branch_label(st.branch(wid)),
+            ),
+            None => (String::new(), None, String::new()),
+        };
+        let label = self.entity.read(cx).status().status_label();
+        let copied = self.copied_until.is_some_and(|t| t > Instant::now());
+        let path_item = div()
+            .id("term-sb-path")
+            .cursor_pointer()
+            .child(if copied { "Copied".to_string() } else { format!("📁 {path_text}") })
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                let Some(path) = full_path.clone() else { return };
+                if ev.modifiers().platform {
+                    cx.reveal_path(&path);
+                    return;
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                this.copied_until = Some(Instant::now() + COPIED_FOR);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    smol::Timer::after(COPIED_FOR).await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+            }));
+        div()
+            .w_full()
+            .h(px(STATUS_BAR_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .px(px(12.0))
+            .bg(color(tokens::CHROME))
+            .border_t_1()
+            .border_color(color(tokens::BORDER))
+            .text_size(px(12.0))
+            .text_color(color(tokens::TEXT_MUTED))
+            .child(path_item)
+            .child(format!("⎇ {branch}"))
+            .child(label)
+            .into_any_element()
+    }
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.metrics.is_none() {
+            self.metrics = Some(measure(window, &self.font));
+        }
+        let metrics = self.metrics();
+        let focused = self.focus.is_focused(window);
+        let banner = self.entity.read(cx).status().banner();
+        let grid = terminal_canvas(
+            self.entity.clone(),
+            metrics,
+            self.font.clone(),
+            focused,
+            self.grid_bounds.clone(),
+        );
+        let mut area = div()
+            .id("term-grid")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .bg(color(palette::DEFAULT_BG))
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, w, cx| this.mouse_down(MouseBtn::Left, ev, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, w, cx| this.mouse_down(MouseBtn::Middle, ev, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, w, cx| this.mouse_down(MouseBtn::Right, ev, w, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Left, ev, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Middle, ev, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Right, ev, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_up(MouseBtn::Left, ev, cx)),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.mouse_move(ev, cx)))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.on_scroll(ev, cx)))
+            .child(
+                div()
+                    .size_full()
+                    .p(px(GRID_PADDING))
+                    .child(grid),
+            );
+        if let Some(text) = banner {
+            let entity = self.entity.clone();
+            area = area.child(
+                h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .bg(color(tokens::CHROME))
+                    .border_t_1()
+                    .border_color(color(tokens::BORDER))
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .child(
+                        Button::new("term-restart")
+                            .small()
+                            .primary()
+                            .label("Restart")
+                            .on_click(move |_, _, cx| entity.update(cx, |e, cx| e.restart(cx))),
+                    ),
+            );
+        }
+        let status_bar = self.render_status_bar(cx);
+        v_flex()
+            .size_full()
+            .bg(color(tokens::SURFACE))
+            .child(area)
+            .child(status_bar)
+    }
+}

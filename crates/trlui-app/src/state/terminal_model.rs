@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use trlui_core::env::{EnvMap, resolve_shell};
+use trlui_core::env::EnvMap;
 
 pub const TERM_SCROLLBACK: usize = 10_000;
 
@@ -32,7 +32,7 @@ pub fn shell_command(env: &EnvMap) -> (PathBuf, Vec<String>) {
     }
     #[cfg(not(windows))]
     {
-        (resolve_shell(env), vec!["-l".to_string()])
+        (trlui_core::env::resolve_shell(env), vec!["-l".to_string()])
     }
 }
 
