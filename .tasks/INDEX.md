@@ -16,7 +16,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **04** | [GPUI App Shell, Theme & Layout Frame](./04-gpui-shell-and-theme.md) | 2 | 01 | 02, 03 | Done |
 | [x] | **05** | [Projects, Worktrees UI, `HEAD` Watcher & Sidebar](./05-projects-worktrees-sidebar-ui.md) | 3 | 02, 04 | — | Done |
 | [ ] | **06** | [Claude Session Entity & Chat View UI](./06-claude-chat-ui.md) | 4 | 03, 05 | 07 | In Progress |
-| [ ] | **07** | [Embedded Terminal Engine & Terminal View](./07-embedded-terminal.md) | 4 | 05 | 06 | Not Started |
+| [ ] | **07** | [Embedded Terminal Engine & Terminal View](./07-embedded-terminal.md) | 4 | 05 | 06 | In Progress |
 | [ ] | **08** | [Shortcuts, Menu, 6 s Quit, macOS Bundle & CLI Installer](./08-shortcuts-quit-macos-packaging.md) | 5 | 06, 07 | — | Not Started |
 
 ---
