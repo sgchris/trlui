@@ -21,6 +21,7 @@
 - Value panel: min 240 px, default 25%, max 60% of the results width; grid min 320 px. Stripe `STRIPE` (`#F8F8FB`) in both views. JSON view at most 5 MB.
 - Results are read-only. Quit stays within the existing 6 s.
 - Add `lsp-types = "0.97"` (the version `gpui-component` uses) to `trlui-app`, and the feature `tree-sitter-json` to `gpui-component`. No other new dependencies.
+- Everything here stays inside `trlui-db` and `trlui-app/src/database/`. If `shell/` or AI Sessions code seems to need a change, the design is wrong; stop and check. `screens_do_not_know_each_other` must keep passing.
 - Follow `.claude/rules/ui-style.md`. Commit after each task; bump the version once, in Task 8.
 
 ## Files
@@ -28,14 +29,14 @@
 | File | Responsibility |
 | :--- | :--- |
 | `trlui-db/src/sql/complete.rs` | Context detection, ranking, quoting |
-| `ui/database/completion.rs` | `CompletionProvider` adapter |
-| `ui/database/selection.rs` | Pure `GridSelection` model |
-| `ui/database/grid.rs` | Drawing the selection, mouse, keys, context menu |
-| `ui/database/value_panel.rs` | Value panel |
-| `ui/database/json_view.rs` | JSON text, record map, stripes |
-| `ui/database/results.rs` | Table/JSON switch, Download, value panel layout |
-| `state/db_session.rs` | `export` |
-| `state/app_state.rs`, `state/quit.rs`, `ui/quit.rs`, `state/db_state.rs` | Quit |
+| `database/completion.rs` | `CompletionProvider` adapter |
+| `database/selection.rs` | Pure `GridSelection` model |
+| `database/grid.rs` | Drawing the selection, mouse, keys, context menu |
+| `database/value_panel.rs` | Value panel |
+| `database/json_view.rs` | JSON text, record map, stripes |
+| `database/results.rs` | Table/JSON switch, Download, value panel layout |
+| `database/session.rs` | `export` |
+| `database/screen.rs`, `database/state.rs` | Unfinished work and shutdown |
 
 ## Library facts (verified in the 1.1.0 source)
 
@@ -111,7 +112,7 @@ Method:
 
 ### Task 2: Suggestions in the editor
 
-**Files:** Create `ui/database/completion.rs`. Modify `ui/database/editor.rs`.
+**Files:** Create `database/completion.rs`. Modify `database/editor.rs`.
 
 - `SqlCompletion { session: WeakEntity<DbSession>, dialect }` implements `CompletionProvider`. It reads `DbSession::schema()`, runs `suggest` in the background with the text as a `String`, and returns a `CompletionResponse::Array` with `text_edit` set and `detail`, `kind` filled in.
 - The schema arriving later needs no work: the next keystroke uses it.
@@ -123,7 +124,7 @@ Method:
 
 ### Task 3: Selecting and copying
 
-**Files:** Create `ui/database/selection.rs`. Modify `ui/database/grid.rs`.
+**Files:** Create `database/selection.rs`. Modify `database/grid.rs`.
 
 **Interfaces — Produces:**
 ```rust
@@ -151,7 +152,7 @@ pub fn copy_text(r: &ResultSet, s: &GridSelection, how: CopyAs) -> Option<String
 
 ### Task 4: Value panel
 
-**Files:** Create `ui/database/value_panel.rs`. Modify `ui/database/results.rs`.
+**Files:** Create `database/value_panel.rs`. Modify `database/results.rs`.
 
 **Interfaces — Produces:**
 ```rust
@@ -170,7 +171,7 @@ pub struct ValuePanel;
 
 ### Task 5: JSON view
 
-**Files:** Create `ui/database/json_view.rs`. Modify `ui/database/results.rs`.
+**Files:** Create `database/json_view.rs`. Modify `database/results.rs`.
 
 **Interfaces — Produces:**
 ```rust
@@ -189,7 +190,7 @@ pub fn is_striped(first_lines: &[usize], line: usize) -> bool;  // binary search
 
 ### Task 6: Download
 
-**Files:** Modify `state/db_session.rs`, `ui/database/results.rs`.
+**Files:** Modify `database/session.rs`, `database/results.rs`.
 
 **Interfaces — Consumes:** `write_result`, `CsvSink`, `JsonSink`, `PartFile`, `Database::export`. **Produces:**
 ```rust
@@ -215,21 +216,20 @@ impl DbSession {
 
 ### Task 7: Quit
 
-**Files:** Modify `state/quit.rs`, `ui/quit.rs`, `state/app_state.rs`, `state/db_state.rs`.
+**Files:** Modify `database/screen.rs`, `database/state.rs`. The quit flow itself is `Shell`'s (Task 12) and doesn't change.
 
-**Interfaces — Produces:**
+**Interfaces — Consumes:** `Screen`, `UnfinishedWork`. **Produces:**
 ```rust
-pub struct QuitWork { pub sessions: usize, pub queries: usize, pub exports: usize, pub transactions: usize }
-pub fn quit_decision(work: &QuitWork, prompt_open: bool, stopping: bool) -> QuitDecision; // replaces the `working: usize` parameter
-impl DbState { pub fn quit_work(&self, cx: &App) -> (usize, usize, usize); pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()>; }
+pub fn unfinished(queries: usize, exports: usize, transactions: usize) -> Vec<UnfinishedWork>; // pure
+impl DbState { pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()>; pub fn kill_all(&mut self, cx: &mut Context<Self>); }
 ```
-- Only sessions working: the text stays exactly as today. Otherwise join the parts: "1 query is still running and 1 transaction is open. Uncommitted changes will be lost. Quit anyway?" The sentence about uncommitted changes appears only when a transaction is open.
-- `begin_quit` adds `DbState::shutdown` to its tasks: cancel queries and exports, wait up to 2 s each, close connections. `emergency_stop` drops them without waiting. Dropping an export removes its `.part` file.
-- `flush_sync` and `clean_tmp` run in `save_and_release`.
+- Texts: "1 query is still running" / "2 queries are still running"; "1 download is not finished" / "2 downloads are not finished"; "1 transaction is open" / "2 transactions are open", with the warning "Uncommitted changes will be lost."
+- `shutdown`: refuse new work, cancel queries and downloads, wait up to 2 s for each, close connections. `kill_all` drops everything without waiting. Dropping a download removes its `.part` file.
+- `flush` saves the files and then runs `clean_tmp`.
 
-- [ ] **Step 1: Failing tests:** update the existing `quit_decision` tests to `QuitWork` with unchanged texts; `quit_texts_for_databases` (each part alone, and all together); `#[gpui::test] quit_cancels_export_and_removes_part_file`; `quit_with_an_endless_query_finishes_in_time` (under 6 s); `quit_deletes_spool_files`.
+- [ ] **Step 1: Failing tests:** `unfinished_texts`; with a `Shell` holding only `DatabaseScreen`: `quit_cancels_export_and_removes_part_file`, `quit_with_an_endless_query_finishes_in_time` (under 6 s), `quit_deletes_spool_files`, `emergency_stop_keeps_the_text`.
 - [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(app): stop database work on quit`.
+- [ ] **Step 5:** Commit `feat(database): stop database work on quit`.
 
 ### Task 8: Final checks
 

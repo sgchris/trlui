@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan step by step. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A working Database tab: connections, a highlighted SQL editor per connection, Run and Stop, and a results table. At the end Trlui is a usable SQLite client.
+**Goal:** A window made of independent screens, and the second one, a working Database tab: connections, a highlighted SQL editor per connection, Run and Stop, and a results table. At the end Trlui is a usable SQLite client.
 
-**Architecture:** `DbState` (one entity) owns the saved connections and is the only writer of their files. `DbSession` (one entity per connection used) owns the open database, the running query and the last result. `DatabaseView` renders the selected session. Each session has its own `EditorState`, so text, caret, scroll and undo survive switching with no copying.
+**Architecture:** `Shell` is the window frame: title bar, tabs and quitting. It knows its screens only through the `Screen` trait. Each screen owns its state, files, shortcuts, notifications and shutdown, and never refers to another screen. `DbState` (one entity) owns the saved connections and is the only writer of their files. `DbSession` (one entity per connection used) owns the open database, the running query and the last result. `DatabaseView` renders the selected session. Each session has its own `EditorState`, so text, caret, scroll and undo survive switching with no copying.
 
 **Tech Stack:** `gpui` 0.3.0, `gpui-component` 1.1.0, `trlui-db`.
 
@@ -14,6 +14,7 @@
 
 ## Global Constraints
 
+- **Screens are independent.** `src/database/` never uses `AppState` or anything from the AI Sessions code, and the reverse. `src/shell/` uses neither. Only `main.rs` knows all of them. Shared code is `shell`, `theme` and the helpers in `ui/mod.rs`. Task 1's `screens_do_not_know_each_other` test enforces this.
 - Only `trlui-app` changes, plus `UiConfig` in `trlui-core`. Don't edit `crates/trlui-db/src/driver/` (Task 13 owns it).
 - Nothing on the main thread waits for a database, a file or a sleep. Database work runs in `cx.background_spawn`.
 - `Ctrl+Enter` (`Cmd+Enter` on macOS) runs; `Enter` is always a new line; `Ctrl+.` / `Cmd+.` stops; `Ctrl+1`/`Ctrl+2` (`Cmd+1`/`Cmd+2`) switch tabs.
@@ -27,19 +28,27 @@
 
 | File | Responsibility |
 | :--- | :--- |
-| `crates/trlui-core/src/config/mod.rs` | `ActiveTab`, `UiConfig::active_tab` |
-| `state/db_state.rs` | `DbState`: connections, selection, saving |
-| `state/db_session.rs` | `DbSession`: connect, run, stop, transaction, schema |
-| `state/db_run.rs` | Pure helpers: messages, elapsed text, form validation inputs |
-| `ui/database/mod.rs` | `DatabaseView`: layout, empty state, actions |
-| `ui/database/top_bar.rs` | Selector, refresh, transaction label, Run/Stop |
-| `ui/database/connection_form.rs` | Dialog: fields, validation, URL paste, test |
-| `ui/database/form_model.rs` | Pure: form values ↔ `ConnectionConfig`, validation, URL parsing |
-| `ui/database/login_dialog.rs` | Username and password after a rejected login |
-| `ui/database/editor.rs` | `EditorState` setup, highlighter, target bar, key bindings |
-| `ui/database/grid.rs` | `GridDelegate`, column widths, cell text |
-| `ui/database/results.rs` | Results bar, messages, errors, table |
-| `ui/workspace.rs`, `actions.rs`, `theme.rs`, `state/app_state.rs`, `main.rs`, `ui/mod.rs`, `state/mod.rs` | Wiring |
+| `crates/trlui-core/src/config/mod.rs` | `UiConfig::active_tab` (a screen's id) |
+| `shell/mod.rs` | `Shell`: window frame, tabs, active screen, focus |
+| `shell/screen.rs` | `Screen` trait, `UnfinishedWork` |
+| `shell/quit.rs` | Quit flow over all screens (moved from `state/quit.rs`, `ui/quit.rs`, `AppState`) |
+| `shell/confirm.rs`, `shell/save.rs`, `shell/toast.rs` | Shared `open_confirm`, `SaveSequencer`, `Toast` (moved, re-exported from the old places) |
+| `ui/sessions_screen.rs` | `SessionsScreen`: the AI Sessions side of `Screen` |
+| `database/screen.rs` | `DatabaseScreen`: the Database side of `Screen` |
+| `database/state.rs` | `DbState`: connections, selection, saving |
+| `database/session.rs` | `DbSession`: connect, run, stop, transaction, schema |
+| `database/run.rs` | Pure helpers: messages, elapsed text, form validation inputs |
+| `database/view.rs` | `DatabaseView`: layout, empty state, actions |
+| `database/top_bar.rs` | Selector, refresh, transaction label, Run/Stop |
+| `database/connection_form.rs` | Dialog: fields, validation, URL paste, test |
+| `database/form_model.rs` | Pure: form values ↔ `ConnectionConfig`, validation, URL parsing |
+| `database/login_dialog.rs` | Username and password after a rejected login |
+| `database/editor.rs` | `EditorState` setup, highlighter, target bar, key bindings |
+| `database/grid.rs` | `GridDelegate`, column widths, cell text |
+| `database/results.rs` | Results bar, messages, errors, table |
+| `ui/workspace.rs`, `actions.rs`, `theme.rs`, `state/app_state.rs`, `main.rs` | The split, and the list of screens |
+
+All paths are under `crates/trlui-app/src/` unless they start with `crates/`. The existing AI Sessions files stay where they are.
 
 ## Library facts (verified in the 1.1.0 source)
 
@@ -62,36 +71,83 @@
 
 ---
 
-### Task 1: Window tabs
+### Task 1: Window frame and independent screens
 
-**Files:** Modify `trlui-core/src/config/mod.rs`, `ui/workspace.rs`, `actions.rs`, `state/app_state.rs`. Create `ui/database/mod.rs`.
+A refactor with no visible change: one screen, so no tab bar yet.
+
+**Files:** Create `shell/{mod,screen,quit,confirm,save,toast}.rs`, `ui/sessions_screen.rs`. Modify `trlui-core/src/config/mod.rs`, `ui/workspace.rs`, `ui/quit.rs`, `state/quit.rs`, `state/app_state.rs`, `ui/modals/confirm.rs`, `actions.rs`, `main.rs`.
 
 **Interfaces — Produces:**
 ```rust
+// shell/screen.rs
+/// "1 Claude session is still working", and an optional "Uncommitted changes will be lost."
+pub struct UnfinishedWork { pub text: String, pub warning: Option<String> }
+/// One tab. Implementations are cheap handles around entities. Every method must work while the screen is hidden.
+pub trait Screen: 'static {
+    fn id(&self) -> &'static str;                 // saved in config; never change it
+    fn title(&self) -> SharedString;
+    fn icon(&self) -> IconName;
+    fn view(&self) -> AnyView;                    // draws everything below the title bar, including its own sidebar and banners
+    fn title_bar(&self, _w: &mut Window, _cx: &mut App) -> Option<AnyElement> { None } // e.g. the sidebar toggle
+    fn focus(&self, w: &mut Window, cx: &mut App);        // when there is no earlier focus to restore
+    fn shown(&self, _w: &mut Window, _cx: &mut App) {}    // each time it becomes the active tab
+    fn unfinished_work(&self, _cx: &App) -> Vec<UnfinishedWork> { vec![] }
+    fn shutdown(&self, cx: &mut App) -> Task<()>;         // refuse new work, stop gracefully
+    fn kill(&self, cx: &mut App);                         // immediate, never blocks
+    fn flush(&self, cx: &mut App);                        // save everything now, synchronously
+}
+// shell/mod.rs
+pub trait ShellPrefs: 'static {                           // implemented for Entity<AppState>, the only writer of config.json
+    fn active_tab(&self, cx: &App) -> String;
+    fn set_active_tab(&self, id: &str, cx: &mut App);
+    fn set_window_bounds(&self, b: WindowBounds, cx: &mut App);
+}
+pub struct Shell { /* screens: Vec<Rc<dyn Screen>>, active: usize, last_focus: HashMap<&'static str, FocusHandle>, prefs, quit state */ }
+impl Shell {
+    pub fn new(screens: Vec<Rc<dyn Screen>>, prefs: Rc<dyn ShellPrefs>, window: &mut Window, cx: &mut Context<Self>) -> Self; // needs at least one
+    pub fn activate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>); // unknown id: nothing
+    pub fn active_id(&self) -> &'static str;
+    pub fn is_quitting(&self) -> bool; pub fn quit_finished(&self) -> bool;
+    pub fn begin_quit(&mut self, cx: &mut Context<Self>); pub fn emergency_stop(&mut self, cx: &mut Context<Self>);
+}
+#[derive(Action)] pub struct ActivateTab(pub usize);      // position in the list, from 0
+// shell/quit.rs
+pub fn quit_question(work: &[UnfinishedWork]) -> Option<String>;
+pub fn request_quit(shell: &Entity<Shell>, window: &mut Window, cx: &mut App);
 // trlui-core::config
-#[serde(rename_all = "snake_case")] pub enum ActiveTab { #[default] Sessions, Database } // unknown value → Sessions
-pub struct UiConfig { /* + */ pub active_tab: ActiveTab }
-// actions
-ShowSessions, ShowDatabase, RunQuery                      // RunQuery is handled in Task 5
-// AppState
-pub fn active_tab(&self) -> ActiveTab;
-pub fn set_active_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>);
-// ui::database
-pub struct DatabaseView; impl DatabaseView { pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self; }
+pub struct UiConfig { /* + */ pub active_tab: String }    // default "sessions"
+// AppState: begin_quit / emergency_stop / save_and_release become
+pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()>; pub fn kill_all(&mut self, cx: &mut Context<Self>); pub fn flush_sync(&mut self, cx: &mut Context<Self>);
 ```
-- The title bar gets `TabBar::new("window-tabs").segmented()` with "AI Sessions" and "Database", inside `occlude()` like the sidebar button.
-- `WorkspaceView` keeps both views alive and renders one body. On the Database tab: no sidebar, toggle, tool banner, and no handlers for `NewSession`, `NewTerminal`, `ToggleSidebar`, `AddProject`, `StopTurn` (this greys out their menu items, as today).
-- Before switching, remember `window.focused(cx)` for the tab being left; restore it on return, else focus the view.
-- `open_path` sets the tab to `Sessions`.
-- Shortcuts: `cmd-1`/`ctrl-1` and `cmd-2`/`ctrl-2` in `shortcuts()`. The terminal already receives every non-`Cmd` key first; check it still does.
+What moves:
+- **To `Shell`:** the title bar with its close handler and its place above dialogs, window bounds saving, the "Quitting…" cover, the quit prompt token, `drain_with_deadline`, releasing `ProcessGuards`, `cx.quit()`.
+- **Stays in `WorkspaceView`:** sidebar, tool banner, main panel, its actions, its focus handle, and showing its own notifications. Its subscriptions keep working while it is hidden, so an error in AI Sessions still appears while another tab is open. Every screen shows its own notifications this way, with `window.push_notification`.
+- **Quit order:** ask if any screen has unfinished work → all `shutdown`s at the same time → `kill` on every screen at `QUIT_KILL_AT`, giving up at `QUIT_DRAIN_CAP` → `flush` every screen → release guards → quit. `on_app_quit` calls `emergency_stop`: `kill` all, `flush` all, release.
+- **Quit question:** texts joined with commas and a final "and", then the different warnings, then "Quit anyway?". For Claude sessions alone it must equal today's text exactly.
 
-- [ ] **Step 1: Failing tests:** `old_config_opens_on_sessions` and `active_tab_round_trips` in core (also `"active_tab": "future"` loads as `Sessions` without marking the file corrupt); `#[gpui::test] open_path_shows_sessions`; `shortcuts_include_tabs` for both platforms.
-- [ ] **Step 2–4:** Fails; implement; `cargo test -p trlui-core -p trlui-app` passes.
-- [ ] **Step 5:** Commit `feat(app): add AI Sessions and Database tabs`.
+Tabs and shortcuts:
+- `TabBar::new("window-tabs").segmented()` with each screen's icon and title, inside `occlude()`, and only when there are at least two screens.
+- `cmd-1`…`cmd-9` (`ctrl-1`…`ctrl-9` off macOS) are bound to `ActivateTab(0)`…`ActivateTab(8)`, following the list order. A position without a screen does nothing. The terminal still receives non-`Cmd` keys first.
+- Only the active screen is in the element tree, so a hidden screen's action handlers don't exist and its menu items are greyed out. No code is needed for this.
+- On leaving a tab, remember `window.focused(cx)`; on return, restore it if it still exists, else call `focus`.
+- An unknown saved id opens the first screen, and the saved value changes only when the user switches.
+- In `main.rs`, `IpcRequest::OpenPath` activates `"sessions"` after it is handled. A screen never activates another one.
 
-### Task 2: `DbState`
+Adding a tab later: create its folder, implement `Screen`, add one line to the list in `main.rs`. Write this in `shell/screen.rs`'s module comment.
 
-**Files:** Create `state/db_state.rs`. Modify `state/mod.rs`, `state/app_state.rs`, `main.rs`.
+- [ ] **Step 1: Failing tests** with a `FakeScreen` that records its calls:
+  - `quit_question_texts`: none → `None`; `["1 Claude session is still working"]` → "1 Claude session is still working. Quit anyway?"; three texts and one warning → "A, B and C. Uncommitted changes will be lost. Quit anyway?"; the same warning twice appears once.
+  - `#[gpui::test]`s: `switching_keeps_screens_alive_and_restores_focus`; `unknown_saved_tab_opens_the_first`; `one_screen_has_no_tab_bar`; `hidden_screen_gets_no_actions`; `quit_shuts_down_flushes_and_only_then_finishes` (order of calls over two screens); `a_hanging_screen_is_killed_and_others_still_flush`; `emergency_stop_flushes_every_screen`.
+  - `screens_do_not_know_each_other`: reads the `.rs` files under `CARGO_MANIFEST_DIR/src`. Files in `database/` don't contain `AppState`, `crate::state` or `crate::ui::` other than `crate::ui::{icon, icon_button, status_bar_shell, status_item}`; files in `shell/` contain none of `AppState`, `crate::state`, `crate::database`; no file outside `database/` except `main.rs` contains `crate::database`. Until Task 2 creates `database/`, a missing folder passes.
+  - Core: `active_tab_defaults_and_round_trips`.
+- [ ] **Step 2:** They fail. **Step 3:** Implement: first move the shared pieces with re-exports, then the frame, then quitting. Run the tests after each.
+- [ ] **Step 4:** `cargo test --workspace` passes, **with no existing test's expectations changed** except for moved paths and names.
+- [ ] **Step 5: By hand,** compare with the version before this task: sidebar toggle and drag, dialogs with the title bar still usable, terminal keys, `trlui <path>` from a shell, quitting while idle, while a session works, and by the close button, window position after a restart.
+- [ ] **Step 6:** Add to `.claude/rules/architecture.md`: "Each tab is a `Screen` in its own module. Screens never refer to each other or to `Shell`'s internals; `Shell` never refers to a screen's types; only `main.rs` lists them." Commit `refactor(app): split the window frame from the AI Sessions screen`.
+
+### Task 2: `DbState` and the Database screen
+
+**Files:** Create `database/{mod,state,screen,view}.rs`. Modify `main.rs` (one more screen in the list).
 
 **Interfaces — Consumes:** `trlui_db::store::*`. **Produces:**
 ```rust
@@ -112,21 +168,25 @@ impl DbState {
     pub fn flush_sync(&mut self);
     pub fn take_notices(&mut self) -> Vec<Toast>;
 }
-// AppState
-pub fn set_database(&mut self, db: Entity<DbState>); pub fn database(&self) -> Option<Entity<DbState>>;
+// database/screen.rs — id "database", title "Database", icon IconName::Database
+pub struct DatabaseScreen; impl DatabaseScreen { pub fn new(paths: TrluiPaths, window: &mut Window, cx: &mut App) -> Self; } // impl Screen
+// database/view.rs — an empty state for now; filled in Task 6
+pub struct DatabaseView; impl DatabaseView { pub fn new(db: Entity<DbState>, window: &mut Window, cx: &mut Context<Self>) -> Self; }
 ```
-- Saving copies `AppState`'s pattern: 500 ms debounce, `SaveSequencer` so an older write never wins, one toast until a save works again. Query files and `databases.json` have separate dirty flags, so typing doesn't rewrite the connections file. A failed query save stays dirty and is retried on the next change.
+- `DatabaseScreen` needs only `TrluiPaths`. Creating it reads its two small files and connects to nothing; the first `shown` does that (Task 6).
+- `DatabaseScreen` for now: `shutdown` drops the sessions, `kill` the same, `flush` calls `flush_sync`. Task 14 adds unfinished work and graceful stopping.
+- `DatabaseView` shows `take_notices` with `window.push_notification`.
+- Saving follows the pattern in `AppState`: 500 ms debounce, `shell::save::SaveSequencer` so an older write never wins, one toast until a save works again. Query files and `databases.json` have separate dirty flags, so typing doesn't rewrite the connections file. A failed query save stays dirty and is retried on the next change.
 - `select` flushes the text of the connection being left at once.
-- `AppState::save_and_release` calls `flush_sync`, which covers both normal and emergency quit.
 - While `locked`, every mutator does nothing.
 
-- [ ] **Step 1: Failing `#[gpui::test]`s:** `each_connection_keeps_its_text` (two PostgreSQL and two SQLite configs; set four texts, select in turn, read back; a new `DbState` on the same folder gives the same texts, caret and scroll line); `quit_flushes_unsaved_text` (set, `flush_sync` with no timer, read the file); `delete_removes_config_and_text`; `newer_file_locks_the_tab` (version 2: `locked().is_some()`, mutate, bytes unchanged); `corrupt_file_gives_a_notice_and_keeps_queries`.
+- [ ] **Step 1: Failing `#[gpui::test]`s:** `each_connection_keeps_its_text` (two PostgreSQL and two SQLite configs; set four texts, select in turn, read back; a new `DbState` on the same folder gives the same texts, caret and scroll line); `quit_flushes_unsaved_text` (set, `flush_sync` with no timer, read the file); `delete_removes_config_and_text`; `newer_file_locks_the_tab` (version 2: `locked().is_some()`, mutate, bytes unchanged); `corrupt_file_gives_a_notice_and_keeps_queries`; `database_works_without_ai_sessions` (a `Shell` with only `DatabaseScreen` opens, switches nothing, and quits cleanly).
 - [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(app): keep database connections and query text`.
+- [ ] **Step 5:** Commit `feat(app): add the Database screen and its storage`.
 
 ### Task 3: `DbSession`
 
-**Files:** Create `state/db_session.rs`, `state/db_run.rs`.
+**Files:** Create `database/session.rs`, `database/run.rs`.
 
 **Interfaces — Consumes:** `Database`, `Canceller`, `at_caret`, `classify`. **Produces:**
 ```rust
@@ -147,7 +207,7 @@ impl DbSession {
     pub fn reload_schema(&mut self, cx: &mut Context<Self>);
     pub fn set_login(&mut self, username: Option<String>, password: Option<Password>, cx: &mut Context<Self>); // then connects
 }
-// db_run.rs
+// run.rs
 pub const BETWEEN_TWO: &str = "The caret is between two queries. Move it into the one you want to run.";
 pub const NO_QUERY: &str = "No query at the caret.";
 pub fn elapsed_text(d: Duration) -> String;             // "42 ms", "3.2 s", "2m 05s"
@@ -164,13 +224,13 @@ pub fn outcome_text(r: &RunReport) -> String;           // Spec §6.7, exactly
   - `run_connects_and_returns_rows`; `refusal_keeps_the_last_result`; `destructive_query_asks_first` (nothing has changed in the table until `run_now`).
   - `stop_ends_an_endless_query`; `sessions_run_independently`; `late_result_of_a_closed_session_is_ignored`.
   - `schema_reloads_after_create_table`; `failed_connect_runs_nothing`.
-  - In `db_run.rs`: `outcome_texts` → "42 rows · 12 ms", "1 row · 12 ms", "First 500 rows · 42 ms", "First 500 of 8,120 rows · 42 ms", "No rows · 3 ms", "3 rows affected · 12 ms", "Done · 5 ms".
+  - In `run.rs`: `outcome_texts` → "42 rows · 12 ms", "1 row · 12 ms", "First 500 rows · 42 ms", "First 500 of 8,120 rows · 42 ms", "No rows · 3 ms", "3 rows affected · 12 ms", "Done · 5 ms".
 - [ ] **Step 2–4:** Fails; implement; passes.
 - [ ] **Step 5:** Commit `feat(app): run and stop database queries`.
 
 ### Task 4: Connection form
 
-**Files:** Create `ui/database/form_model.rs`, `ui/database/connection_form.rs`, `ui/database/login_dialog.rs`.
+**Files:** Create `database/form_model.rs`, `database/connection_form.rs`, `database/login_dialog.rs`.
 
 **Interfaces — Produces:**
 ```rust
@@ -216,7 +276,7 @@ pub fn open_login(session: Entity<DbSession>, db: Entity<DbState>, window: &mut 
 
 ### Task 5: Editor
 
-**Files:** Create `ui/database/editor.rs`.
+**Files:** Create `database/editor.rs`.
 
 **Interfaces — Consumes:** `trlui_db::sql::{highlight, lexer::blocks, statements}`. **Produces:**
 ```rust
@@ -244,12 +304,12 @@ pub struct SqlHighlighter; impl InputHighlighter for SqlHighlighter { /* … */ 
 
 ### Task 6: Top bar and layout
 
-**Files:** Create `ui/database/top_bar.rs`; fill in `ui/database/mod.rs`.
+**Files:** Create `database/top_bar.rs`; fill in `database/view.rs`.
 
 - Layout and states: Spec §4.1. Selector: `DropdownMenu` with rows (state dot, name, type and `short_target`), **Edit**, **Duplicate**, **Delete** on hover or focus, then **Disconnect** and **New connection…**.
 - Run button: primary, `IconName::Play`, "Run query"; while running, danger outline, `IconName::Square`, "Stop", with the elapsed time beside it refreshed every 100 ms by a timer that exists only while running.
-- `StopTurn` (`Ctrl+.`/`Cmd+.`) on this tab stops the query. The handler exists only while one runs.
-- A destructive query opens `open_confirm` with the question, "Run anyway" (destructive) and Cancel focused. Add `focus_cancel: bool` to `ConfirmSpec`; existing callers pass `false`.
+- The screen's own actions `RunQuery` and `StopQuery` are declared and bound in `database/`. `StopQuery` is `ctrl-.`/`cmd-.` in key contexts `Database` and `SqlEditor > Input`, which are deeper than the app-wide `StopTurn` binding, so the two never meet. Its handler exists only while a query runs.
+- A destructive query opens `open_confirm` with the question, "Run anyway" (destructive) and Cancel focused. Add `focus_cancel: bool` to `ConfirmSpec` (in `shell/confirm.rs`); existing callers pass `false`.
 - **Delete** confirmation: "Delete “shop-dev”?" and "This removes the connection, its saved password and its query text. The database is not touched."
 - An amber "Transaction open" label, or "Transaction failed. Run ROLLBACK". Disconnect, edit and delete ask first while one is open.
 - Editor over results in `v_resizable`, with the sizes above. Save the fraction on resize; apply it to the current height when the window changes.
@@ -261,7 +321,7 @@ pub struct SqlHighlighter; impl InputHighlighter for SqlHighlighter { /* … */ 
 
 ### Task 7: Results table
 
-**Files:** Create `ui/database/grid.rs`, `ui/database/results.rs`. Modify `theme.rs`.
+**Files:** Create `database/grid.rs`, `database/results.rs`. Modify `theme.rs`.
 
 **Interfaces — Produces** (extended by Task 14):
 ```rust
@@ -282,7 +342,7 @@ pub struct ResultsView; // bar + body for one DbSession
 
 ### Task 8: Finish
 
-- [ ] **Step 1:** Update Main §1, §7 (tabs, `STRIPE`, shortcuts), §10.4 (`ui.active_tab`), `.claude/rules/ui-style.md` (`STRIPE`).
+- [ ] **Step 1:** Update Main §1, §2.3, §7 (independent screens, tabs, `STRIPE`, shortcuts), §11.2 (quit over all screens), §10.4 (`ui.active_tab`), `.claude/rules/ui-style.md` (`STRIPE`).
 - [ ] **Step 2:** `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
 - [ ] **Step 3: By hand** on a sample SQLite file: create a connection; run, stop and fail a query; switch between two connections; the example in Spec §5.2 is coloured correctly; restart and find text, caret and selection back. Compare a screenshot with the AI Sessions tab, and check that the stripe is visible but quiet.
 - [ ] **Step 4:** Bump `Y` in the root `Cargo.toml` (`.claude/rules/versioning.md`), `cargo check`, reinstall (`.claude/rules/local-install.md`), mark the task `Done` in `INDEX.md`, commit `feat: add the Database tab with SQLite`.
@@ -290,5 +350,5 @@ pub struct ResultsView; // bar + body for one DbSession
 ## Definition of Done
 - [ ] Every test named above exists and passes; clippy is clean.
 - [ ] The hand check in Task 8 is done, with a screenshot.
-- [ ] The AI Sessions tab behaves as before.
+- [ ] The AI Sessions tab behaves as before (hand check in Task 1), and `screens_do_not_know_each_other` passes.
 - [ ] Specs, rules, version and index updated; app reinstalled; committed.

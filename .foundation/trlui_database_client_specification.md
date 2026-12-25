@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 4 · 2026-12-25 · Status: **approved, not yet implemented**
+Spec revision 5 · 2026-12-25 · Status: **approved, not yet implemented**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -69,9 +69,9 @@ crates/trlui-db/src/
 ├── spool.rs         # temporary file for rows past the display limit (§6.5)
 └── export.rs        # CSV, JSON, TSV writers
 crates/trlui-app/src/
-├── state/db_state.rs    # DbState: connections, selection, single writer of §11 files
-├── state/db_session.rs  # DbSession: one per opened connection
-└── ui/database/{mod,top_bar,connection_form,editor,results,grid,value_panel}.rs
+├── shell/      # window frame, tabs, quitting, the Screen trait (§3)
+├── database/   # the whole Database screen: state, sessions, views, shortcuts
+└── state/, ui/ # the AI Sessions screen, as today
 ```
 
 ### 2.4 Threading and ownership
@@ -81,11 +81,24 @@ crates/trlui-app/src/
 - Each session has **one** database connection, so `BEGIN`, temporary tables and `SET` behave as in any SQL console.
 
 ## 3. Window tabs
+
+### 3.1 Independent screens
+Each tab is a **screen** that stands on its own, so more can be added later without touching the others.
+- **The window frame** (`Shell`) owns the title bar, the tabs, the window position and the order of quitting. It knows a screen only through the `Screen` trait: id, title, icon, view, focus, unfinished work, shutdown, kill and flush.
+- **A screen owns everything else it needs:** its state, its files, sidebar, banners, shortcuts, notifications and running work. It keeps running while hidden.
+- **Screens never refer to each other**, and the frame never refers to a screen's types. Only `main.rs` lists the screens. An automated test checks this.
+- A problem in one screen, such as an unreadable `databases.json` or a query that won't stop, doesn't keep the others from working, saving or quitting.
+- `config.json` still has one writer, `AppState`. The frame stores the active tab and window position through a small interface.
+- **Adding a tab:** write its module, implement `Screen`, and add one line to the list.
+
+This is a structure inside the app, not a plugin system. Tabs can't be added, removed or reordered by the user.
+
+### 3.2 Behaviour
 - The title bar shows **AI Sessions** and **Database** after the app name. The active tab has the selection background and accent text. Tabs don't start a window drag.
-- `Cmd+1` / `Cmd+2` switch tabs (`Ctrl+1` / `Ctrl+2` off macOS). As in Main §7.6, off macOS these don't fire while a terminal has focus.
-- The active tab is saved as `config.ui.active_tab` (`"sessions"` or `"database"`, default `"sessions"`).
+- `Cmd+1` / `Cmd+2` switch tabs (`Ctrl+1` / `Ctrl+2` off macOS), and so on up to 9, in the order shown. As in Main §7.6, off macOS these don't fire while a terminal has focus.
+- The active tab's id is saved as `config.ui.active_tab` (`"sessions"` or `"database"`, default `"sessions"`). An unknown id opens the first tab.
 - Switching tabs hides a view and doesn't destroy it. Sessions, terminals and queries keep running, and focus returns to where it was.
-- On the Database tab, the sidebar, its toggle, the tool banners and the session shortcuts are absent.
+- The sidebar, its toggle, the tool banners and the session shortcuts belong to AI Sessions and appear only there.
 - An `open_path` request (Main §3.5) switches to AI Sessions.
 
 ## 4. Connections
@@ -472,18 +485,18 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 - On Unix, `databases.json`, its temporary and `.corrupt-` copies, and the query files have mode `0600`, set when the file is created. On Windows they rely on the home folder's permissions.
 
 ## 12. Quit
-Main §11.2 gains:
-1. The confirmation also counts running queries, exports and open transactions.
-2. Stop queries and exports in parallel with the Claude processes, within the same 6 s, then close connections.
-3. Flush `databases.json` and query files along with `config.json`, and delete spool files.
+The frame runs Main §11.2 over all screens:
+1. Collect unfinished work from every screen and ask once. The Database screen reports running queries, unfinished downloads and open transactions.
+2. Shut all screens down at the same time, within the same 6 s. A screen that doesn't finish is killed, and the others are not held up. The Database screen stops its queries and downloads, then closes its connections.
+3. Every screen saves its own files. The Database screen writes `databases.json` and the query files, and deletes spool files.
 
 ## 13. Changes to the main spec and rules
 Made in the same commits as the code:
 - **Main §1, §2.2, §2.3:** mention the Database tab, the crates and `trlui-db`.
-- **Main §7:** the `STRIPE` token (§8.6), also added to `theme.rs` and `.claude/rules/ui-style.md`; window tabs; the resizable panels in §10; the shortcuts in §3 and §5.1.
+- **Main §7:** the `STRIPE` token (§8.6), also added to `theme.rs` and `.claude/rules/ui-style.md`; independent screens and window tabs (§3); the resizable panels in §10; the shortcuts in §3 and §5.1.
 - **Main §10, §11.2:** the new files, `ui.active_tab`, and quit steps.
 - **Main §14:** "No code editor" becomes "No code editor for project files". "No settings UI" stays; the connection form isn't app settings.
-- **`.claude/rules/architecture.md`:** `trlui-db` is headless and has the same dependency bans; `DbState` is the only writer of the §11 files.
+- **`.claude/rules/architecture.md`:** `trlui-db` is headless and has the same dependency bans; `DbState` is the only writer of the §11 files; the rules for screens in §3.1.
 - **`.claude/rules/safety-and-mvp.md`:** the reworded non-goal; never log passwords, query text or results.
 - **`CLAUDE.md`:** the new crate and this spec.
 
@@ -554,3 +567,4 @@ Four tasks in `.tasks/`, each with its own plan and tests:
 | 12 | Table list | None; a **Refresh** button for the schema (§1.3, §4.1) | Default |
 | 13 | Value panel | View and copy only (§9, §1.3) | Default |
 | 14 | Connections | Shared by all projects (§11) | Default |
+| 15 | Tabs | Every tab is an independent screen; more will follow (§3.1) | Confirmed |
