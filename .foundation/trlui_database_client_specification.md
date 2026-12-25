@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 2 · 2026-12-25 · Status: **draft, awaiting approval**
+Spec revision 3 · 2026-12-25 · Status: **draft, awaiting approval**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -32,7 +32,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 - Running a different query from the one the user meant.
 - Losing query text.
 - A download that silently misses rows.
-- Writing a password to a file or log.
+- Showing a password in a log or error, or storing it anywhere but `databases.json`.
 - Freezing the window during a slow query or a large result.
 
 ## 2. Architecture
@@ -51,7 +51,6 @@ New crate **`crates/trlui-db`**: headless, depends on `trlui-core`, and never on
 | :--- | :--- | :--- |
 | `sqlx` **0.9.1**, `default-features = false`, features `runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres` | `trlui-db` | Drivers. SQLite is bundled. |
 | `futures-util` **0.3** | `trlui-db` | Reading row streams. |
-| `keyring` **4.2.0** | `trlui-db` | Passwords in the OS credential store. |
 | `url` **2** | `trlui-db` | Parsing a pasted `postgres://` URL. |
 | `gpui-component` feature `tree-sitter-json` | `trlui-app` | JSON highlighting. SQL uses Trlui's own lexer (§5.2). |
 
@@ -60,7 +59,6 @@ New crate **`crates/trlui-db`**: headless, depends on `trlui-core`, and never on
 crates/trlui-db/src/
 ├── model.rs         # ConnectionId, ConnectionConfig, Column, Cell, ResultSet, DbError
 ├── store.rs         # databases.json, query text files (§11)
-├── secrets.rs       # SecretStore trait, OS implementation, in-memory one for tests
 ├── sql/lexer.rs     # tokens with byte ranges; dialect-aware
 ├── sql/statements.rs# splitting, query at caret (§6.1, §6.2)
 ├── sql/highlight.rs # token kinds for colouring (§5.2)
@@ -78,7 +76,7 @@ crates/trlui-app/src/
 ### 2.4 Threading and ownership
 - `DbState` is one GPUI entity. It is the only writer of the files in §11, as `AppState` is for `config.json`.
 - `DbSession` is one entity per connection used since launch. It owns the connection state, schema, running query and last result. Switching connections keeps the others' results and running queries.
-- All driver, keychain and file work runs on GPUI's background executor. The main thread never waits for it.
+- All driver and file work runs on GPUI's background executor. The main thread never waits for it.
 - Each session has **one** database connection, so `BEGIN`, temporary tables and `SET` behave as in any SQL console.
 
 ## 3. Window tabs
@@ -135,16 +133,16 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | Host | `localhost` | Required |
 | Port | `5432` | 1–65535 |
 | Database | empty | Required |
-| Username | empty | Required |
-| Password | empty | Masked, with a show button. May be empty |
-| Save password | on | Off: asked for once per app run |
+| Username | empty | Optional. Empty: the name of the user logged in to this computer is sent, as `psql` does, and is shown as the field's hint |
+| Password | empty | Optional. Masked, with a show button |
+| Save password | on | Off: kept in memory only, until the app quits |
 | SSL mode | Prefer | See below |
 | CA certificate | empty | File. Shown for Require, Verify CA and Verify full |
 | Client certificate, Client key | empty | Files, both or neither. Shown for every mode but Disable |
 | Connection timeout | 10 s | 1–300 |
 | Read-only | off | §6.4 |
 
-**Paste URL** fills the fields from `postgres://user:pass@host:port/db?sslmode=…`. It reads `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, and names any parameter it ignores.
+**Paste URL** fills the fields from `postgres://user:pass@host:port/db?sslmode=…`; the user and password parts are optional. It reads `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, and names any parameter it ignores.
 
 | SSL mode | Meaning, shown as help text |
 | :--- | :--- |
@@ -170,16 +168,17 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 - `Enter` saves, `Escape` cancels, and the first empty required field gets focus.
 - Editing an open connection reconnects it. If a query is running or a transaction is open, Trlui asks first.
 
-### 4.3 Passwords **[Default]**
-- Saved passwords go to the Windows Credential Manager, macOS Keychain or Linux Secret Service, with service `dev.trlui.Trlui.db` and the connection ID as the account.
-- If the store fails, Trlui says so, keeps the password in memory for this run and never falls back to a file.
-- The edit form shows a placeholder, "Saved", instead of loading the password. Leaving it untouched keeps the password.
-- When a password is needed and missing, a small dialog asks for it. A rejected password asks again.
-- Passwords and full connection URLs never appear in logs, errors, `Debug` output or `databases.json`. Query text and results are never logged.
+### 4.3 Usernames and passwords
+- **Passwords are stored as plain text** in `~/.trlui/databases.json`, with the rest of the connection. This is the owner's choice for now. Anyone who can read that file, or a copy or backup of it, can read the passwords. On Unix only the user can read the file (§11). Moving them to the system's credential store later would change only this section and §11.
+- **Both are optional.** Trlui connects with what it has and never asks beforehand. This suits servers that trust local connections or use client certificates. SQLite has no login.
+- PostgreSQL's protocol always carries a username, so an empty one means the computer's username (§4.2).
+- If the server rejects the login, a small dialog shows the error and asks for a username and password, with **Save password**. **Cancel** leaves the connection in the Failed state. This is also how an unsaved password is asked for after a restart.
+- Only the connection's own settings decide the login. Username and password are always set explicitly on the driver, as empty text when there is no password, so `PGUSER`, `PGPASSWORD` and `~/.pgpass` have no effect.
+- Passwords and full connection URLs never appear in logs, errors or `Debug` output. Query text and results are never logged.
 
 ### 4.4 Delete and duplicate
 - **Delete** asks for confirmation and names what is removed: the connection, its saved password and its query text. The database is untouched.
-- **Duplicate** opens the form with copied values and the name "`<name>` copy". The password must be typed again. Query text isn't copied.
+- **Duplicate** opens the form with copied values and the name "`<name>` copy". A saved password is copied too. Query text isn't.
 
 ## 5. Query editor
 - `gpui-component`'s `Editor` in SQL mode: monospace 13 px, line numbers, undo and redo, find, no line wrapping, scroll bars on both axes when needed.
@@ -447,6 +446,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
       "id": "db_01JG...", "name": "shop-dev", "caret": 42, "scroll_line": 0,
       "kind": "postgres",
       "host": "localhost", "port": 5432, "database": "shop", "username": "gregory",
+      "password": "s3cret",
       "save_password": true, "ssl_mode": "prefer",
       "ssl_root_cert": null, "ssl_client_cert": null, "ssl_client_key": null,
       "connect_timeout_secs": 10, "read_only": false
@@ -461,12 +461,13 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
   ]
 }
 ```
+- `username` and `password` are `null` when not given. `password` is also `null` when `save_password` is false.
 - `ssl_mode` is `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. IDs are `db_` plus a ULID.
 - Connections are global, not tied to a project. **[Default]**
 - Writes are atomic and debounced as in Main §10.3, and flushed at quit. A corrupt file is moved to `databases.json.corrupt-<timestamp>` with a toast; query files stay. For a **newer version**, the Database tab says to update Trlui and writes nothing, while AI Sessions keeps working.
 - `queries/` files whose connection is unknown are left in place, so recovering from a corrupt file never deletes text.
 - If a query file can't be saved, a toast that stays open says so and saving is retried on the next change.
-- On Unix, both files are created with mode `0600`.
+- On Unix, `databases.json`, its temporary and `.corrupt-` copies, and the query files have mode `0600`, set when the file is created. On Windows they rely on the home folder's permissions.
 
 ## 12. Quit
 Main §11.2 gains:
@@ -496,16 +497,17 @@ Made in the same commits as the code:
 - **Full downloads:** a 2,000-row result saves 2,000 rows in both formats, for a `SELECT` and for `INSERT … RETURNING`; the second must insert only once.
 - **JSON:** nested `jsonb`, nested SQLite text, text that only looks like a number, invalid JSON text.
 - **Export:** quoting, `NULL` versus empty, big numbers, repeated names, and cancel leaving an existing file intact.
-- **Store:** round trip, corrupt file, newer version untouched, and no password in the saved file or `Debug` output.
+- **Store:** round trip, corrupt file, newer version untouched, file mode on Unix, `save_password` off leaves no password in the file, and no password in `Debug` output, errors or logs.
+- **Login:** no username and no password; username only; a rejected login; and `PGPASSWORD` set in the environment being ignored.
 - **UI (`gpui` tests):** `Tab` accepts and `Enter` doesn't; switching among two PostgreSQL and two SQLite connections restores each text; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
 
-Tests use `TrluiPaths::from_base` and the in-memory `SecretStore`. They never touch `~/.trlui/` or the real keychain.
+Tests use `TrluiPaths::from_base` and never touch `~/.trlui/`.
 
 ### 14.2 Checks to run before building on them
 Checked on 2026-12-25 with `sqlx` 0.9.1:
 | # | Assumption | Result |
 | :--- | :--- | :--- |
-| 1 | The chosen `sqlx` features, and `keyring`, bring in no `tokio` | Confirmed. `sqlx` on Windows; `keyring` for Windows, macOS and Linux |
+| 1 | The chosen `sqlx` features bring in no `tokio` | Confirmed on Windows |
 | 2 | SQLite: a progress handler stops an endless query | Confirmed |
 | 3 | SQLite: dropping a stream early leaves the connection usable | Confirmed |
 | 4 | SQLite: `prepare` gives columns for an empty result; expressions have no declared type, so use the value's type | Confirmed |
@@ -525,7 +527,7 @@ On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/ru
 ## 15. Milestones
 Each one is a task in `.tasks/`, leaves the app working and has its own tests.
 1. **SQL core** (`trlui-db`: lexer, splitting, caret, highlighting, classes). No UI.
-2. **Storage and SQLite driver:** §11, secrets, connect, run, stop, limit, schema.
+2. **Storage and SQLite driver:** §11, connect, run, stop, limit, schema.
 3. **PostgreSQL driver:** checks 5–8 first, then the same features plus TLS and transactions.
 4. **Tabs, top bar and connection form:** §3, §4.
 5. **Editor and running:** §5, §6, with a plain result list.
@@ -546,7 +548,7 @@ Each one is a task in `.tasks/`, leaves the app working and has its own tests.
 | 6 | Highlighting | Each query on its own; `--` comments supported (§5.2, §6.1) | Confirmed |
 | 7 | JSON view | One object per row, nested JSON, zebra by record (§8.4) | Confirmed |
 | 8 | Zebra | Subtle light grey, `#F8F8FB` (§8.6) | Look confirmed; exact shade proposed |
-| 9 | Passwords | OS credential store, with a "Save password" option (§4.3) | Default |
+| 9 | Login | Passwords in plain text in `databases.json`, for now; username and password both optional (§4.3) | Confirmed |
 | 10 | Copying | Cells, blocks and rows, tab-separated (§8.3) | Default |
 | 11 | Connection form | Dialog, with the fields in §4.2 | Default |
 | 12 | Table list | None; a **Refresh** button for the schema (§1.3, §4.1) | Default |
