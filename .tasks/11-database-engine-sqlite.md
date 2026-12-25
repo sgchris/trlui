@@ -81,7 +81,7 @@ pub mod sql;   // more modules are added by their tasks
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum Dialect { Postgres, Sqlite }
 ```
 
-- [ ] **Step 1: Failing tests** in `ids.rs` and `paths.rs`:
+- [x] **Step 1: Failing tests** in `ids.rs` and `paths.rs`:
 ```rust
 #[test] fn connection_id_round_trips() {
     let id = ConnectionId::new();
@@ -96,10 +96,10 @@ pub mod sql;   // more modules are added by their tasks
     assert_eq!(p.db_tmp_dir(), Path::new("/x/.trlui/tmp"));
 }
 ```
-- [ ] **Step 2:** `cargo test -p trlui-core` fails to compile.
-- [ ] **Step 3:** Implement. Add the crate to `members`, the three new dependencies and `trlui-db = { path = "crates/trlui-db" }` to `[workspace.dependencies]`. `trlui-db` also uses `smol`, `serde`, `serde_json`, `thiserror`, `tracing`, `ulid`, `chrono`, and `tempfile` for tests.
-- [ ] **Step 4:** `cargo test -p trlui-core` passes. `cargo tree -p trlui-db -e normal | grep -i tokio` prints nothing.
-- [ ] **Step 5:** Commit `feat(db): add the trlui-db crate, connection ids and paths`.
+- [x] **Step 2:** `cargo test -p trlui-core` fails to compile.
+- [x] **Step 3:** Implement. Add the crate to `members`, the three new dependencies and `trlui-db = { path = "crates/trlui-db" }` to `[workspace.dependencies]`. `trlui-db` also uses `smol`, `serde`, `serde_json`, `thiserror`, `tracing`, `ulid`, `chrono`, and `tempfile` for tests.
+- [x] **Step 4:** `cargo test -p trlui-core` passes. `cargo tree -p trlui-db -e normal | grep -i tokio` prints nothing.
+- [x] **Step 5:** Commit `feat(db): add the trlui-db crate, connection ids and paths`.
 
 ### Task 2: Lexer
 
@@ -129,7 +129,7 @@ Lexing rules:
 - Words start with a letter, `_` or any non-ASCII character.
 - An unclosed string, name or comment runs to the end of the block, never past it.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 ```rust
 fn kinds(s: &str, d: Dialect) -> Vec<(TokenKind, String)> { /* lex every block; collect (kind, text) */ }
 #[test] fn blocks_split_on_blank_lines_only() {
@@ -161,10 +161,10 @@ fn kinds(s: &str, d: Dialect) -> Vec<(TokenKind, String)> { /* lex every block; 
     assert_eq!(kinds(":id ?", Dialect::Sqlite), [(Param, ":id".into()), (Param, "?".into())]);
 }
 ```
-- [ ] **Step 2:** `cargo test -p trlui-db lexer` fails.
-- [ ] **Step 3:** Implement. Keyword lists: the [SQLite keyword list](https://www.sqlite.org/lang_keywords.html) and the reserved and non-reserved PostgreSQL 17 keywords. Function lists: about 60 common ones per dialect (aggregates, string, date, math, JSON, window).
-- [ ] **Step 4:** Tests pass. Also add a test that both lists are sorted and upper case.
-- [ ] **Step 5:** Commit `feat(db): add the SQL lexer`.
+- [x] **Step 2:** `cargo test -p trlui-db lexer` fails.
+- [x] **Step 3:** Implement. Keyword lists: the [SQLite keyword list](https://www.sqlite.org/lang_keywords.html) and the reserved and non-reserved PostgreSQL 17 keywords. Function lists: about 60 common ones per dialect (aggregates, string, date, math, JSON, window).
+- [x] **Step 4:** Tests pass. Also add a test that both lists are sorted and upper case.
+- [x] **Step 5:** Commit `feat(db): add the SQL lexer`.
 
 ### Task 3: Statements and the query at the caret
 
@@ -187,7 +187,7 @@ Rules are Spec §6.1 and §6.2, exactly. Points that are easy to miss:
 - A comment starting on the line where a statement ended belongs to that statement's `span`. Other comments belong to the next statement in the block. A block or tail with only comments produces no statement.
 - Lone semicolons produce no statement.
 
-- [ ] **Step 1: Failing tests.** `run` places the caret at `|`, removes it, and returns the SQL text or `None`:
+- [x] **Step 1: Failing tests.** `run` places the caret at `|`, removes it, and returns the SQL text or `None`:
 ```rust
 #[test] fn caret_table() {
     let cases: &[(&str, Option<&str>)] = &[
@@ -229,8 +229,8 @@ Rules are Spec §6.1 and §6.2, exactly. Points that are easy to miss:
     assert_eq!(run("SELECT 'שלום 🎉';\r\n\r\nSELECT |2").as_deref(), Some("SELECT 2"));
 }
 ```
-- [ ] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db statements` passes.
-- [ ] **Step 5:** Commit `feat(db): split text into queries and find the one at the caret`.
+- [x] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db statements` passes.
+- [x] **Step 5:** Commit `feat(db): split text into queries and find the one at the caret`.
 
 ### Task 4: Classification and highlighting
 
@@ -259,7 +259,7 @@ pub fn highlight(text: &str, range: Range<usize>, d: Dialect) -> Vec<(Range<usiz
 - `TxCommand::Begin`: `BEGIN`, `START TRANSACTION`. `End`: `COMMIT`, `END`, `ABORT`, `ROLLBACK`, but not `ROLLBACK TO`.
 - A `Word` followed by `(` is a `Function` unless it is a keyword such as `IN` or `VALUES`; names in `functions(d)` count even without the parenthesis only if they aren't after a dot.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 ```rust
 #[test] fn replayable_table() {
     for (sql, want) in [("select 1", true), ("-- c\nSELECT 1", true), ("with a as (select 1) select * from a", true),
@@ -305,8 +305,8 @@ pub fn highlight(text: &str, range: Range<usize>, d: Dialect) -> Vec<(Range<usiz
     }
 }
 ```
-- [ ] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db` passes.
-- [ ] **Step 5:** Commit `feat(db): classify and highlight SQL`.
+- [x] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db` passes.
+- [x] **Step 5:** Commit `feat(db): classify and highlight SQL`.
 
 ### Task 5: Model types
 
@@ -354,9 +354,9 @@ pub struct ServerInfo { pub version: String, pub elapsed: Duration } // "Postgre
 ```
 `SpoolFile` is defined in Task 7; until then declare it here as an opaque struct and move it.
 
-- [ ] **Step 1: Failing tests:** the two connections in the Spec §11 JSON sample deserialise, and serialising gives the same `serde_json::Value`; `format!("{:?}", config)` for a password `s3cret` doesn't contain `s3cret`; a PostgreSQL entry with only `id`, `name`, `kind`, `host`, `database` loads with port 5432, `Prefer`, 10 s, `save_password: true`.
-- [ ] **Step 2–4:** Fails; implement with `#[serde(default)]` on the config structs; passes.
-- [ ] **Step 5:** Commit `feat(db): add connection, result and schema types`.
+- [x] **Step 1: Failing tests:** the two connections in the Spec §11 JSON sample deserialise, and serialising gives the same `serde_json::Value`; `format!("{:?}", config)` for a password `s3cret` doesn't contain `s3cret`; a PostgreSQL entry with only `id`, `name`, `kind`, `host`, `database` loads with port 5432, `Prefer`, 10 s, `save_password: true`.
+- [x] **Step 2–4:** Fails; implement with `#[serde(default)]` on the config structs; passes.
+- [x] **Step 5:** Commit `feat(db): add connection, result and schema types`.
 
 ### Task 6: Store
 
@@ -381,9 +381,9 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()>;
 - `write_private` creates the temporary file with mode `0600` on Unix (`OpenOptionsExt::mode`), so the password is never readable by others, even briefly.
 - `save` writes `password: null` for a connection whose `save_password` is false, without changing the caller's value.
 
-- [ ] **Step 1: Failing tests:** `round_trip`; `corrupt_file_is_moved_aside` (backup exists, query files untouched); `newer_version_is_refused_and_untouched` (bytes identical afterwards, and `save` with version 2 refuses); `unsaved_password_is_not_written` (raw file text lacks it, the in-memory value keeps it); `query_text_round_trips` with `"שלום\r\n\n"` byte for byte; `#[cfg(unix)] files_are_private` (mode & 0o777 == 0o600 for both files); `clean_tmp_removes_only_rows_files`.
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): store connections and query text`.
+- [x] **Step 1: Failing tests:** `round_trip`; `corrupt_file_is_moved_aside` (backup exists, query files untouched); `newer_version_is_refused_and_untouched` (bytes identical afterwards, and `save` with version 2 refuses); `unsaved_password_is_not_written` (raw file text lacks it, the in-memory value keeps it); `query_text_round_trips` with `"שלום\r\n\n"` byte for byte; `#[cfg(unix)] files_are_private` (mode & 0o777 == 0o600 for both files); `clean_tmp_removes_only_rows_files`.
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): store connections and query text`.
 
 ### Task 7: Row collector and spool file
 
@@ -408,9 +408,9 @@ impl RowCollector {
 - When kept values would pass the byte limit, keep no more rows from then on, set `size_limited`, and treat it as reaching the row limit. The first row is always kept.
 - If creating or writing the spool fails, keep counting and finish with `Rest::Lost`; delete the partial file.
 
-- [ ] **Step 1: Failing tests:** `replayable_stops_after_limit` (limit 3: the 4th push returns `Stop`, 3 rows, `More`); `exact_limit_is_not_cut` (3 rows, `None`); `other_queries_spool_the_rest` (10 rows, limit 3: `total == 10`, `read()` gives rows 4–10 equal to the input, including `Null`, `Binary` and text with line breaks); `size_limit_cuts_early`; `spool_failure_is_reported_not_fatal` (`tmp_dir` is a path to an existing file: all pushes return `Continue`, `Rest::Lost { total: 10, .. }`); `spool_is_deleted_on_drop`.
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): limit displayed rows and spool the rest`.
+- [x] **Step 1: Failing tests:** `replayable_stops_after_limit` (limit 3: the 4th push returns `Stop`, 3 rows, `More`); `exact_limit_is_not_cut` (3 rows, `None`); `other_queries_spool_the_rest` (10 rows, limit 3: `total == 10`, `read()` gives rows 4–10 equal to the input, including `Null`, `Binary` and text with line breaks); `size_limit_cuts_early`; `spool_failure_is_reported_not_fatal` (`tmp_dir` is a path to an existing file: all pushes return `Continue`, `Rest::Lost { total: 10, .. }`); `spool_is_deleted_on_drop`.
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): limit displayed rows and spool the rest`.
 
 ### Task 8: JSON and CSV writers
 
@@ -437,7 +437,7 @@ pub fn plain(cell: &Cell) -> String;                                // Null "", 
 - `CsvSink`: header, CRLF, quotes only when needed (`,` `"` CR LF, or leading/trailing space). `Null` writes nothing; an empty string writes `""`. `JsonSink`: `[`, records separated by `,`, `]`; no rows gives `[]`.
 - `tsv`: LF line ends; values with a tab, quote or line break are quoted.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 ```rust
 #[test] fn record_nests_json_and_keeps_digits() {
     let keys = ["id", "name", "address", "big", "nan", "note"].map(String::from);
@@ -466,8 +466,8 @@ pub fn plain(cell: &Cell) -> String;                                // Null "", 
 #[test] fn dropped_part_file_keeps_existing() { /* target has "old"; create, write, drop → "old", no .part */ }
 #[test] fn cut_results_cannot_be_written_from_memory() { /* Rest::More and Rest::Lost → Err */ }
 ```
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): add CSV, JSON and clipboard writers`.
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): add CSV, JSON and clipboard writers`.
 
 ### Task 9: SQLite driver
 
@@ -500,7 +500,7 @@ Decisions:
 - **Errors:** code 9 → `Cancelled`; I/O and worker errors → `ConnectionLost`; the rest → `Query` with SQLite's message and code. `position` is `None`.
 - **Schema:** `pragma_database_list`; per database `sqlite_schema` (tables and views, names not starting with `sqlite_`), `pragma_table_xinfo` (skip `hidden = 1`), `pragma_foreign_key_list` grouped by `id`. `visible` is true for `main` and `temp`. Limits 5,000 tables and 100,000 columns set `truncated`. Quote names as `"…"` with doubled quotes; never paste them raw.
 
-- [ ] **Step 1: Failing tests** in `tests/sqlite_tests.rs`, each with a temporary file and `smol::block_on`:
+- [x] **Step 1: Failing tests** in `tests/sqlite_tests.rs`, each with a temporary file and `smol::block_on`:
   - `all_value_types`: one row with integer, real `2.0`, text, blob `x'00ff'`, null → `Number("…")`, `Number("2.0")`, `Text`, `Binary`, `Null`.
   - `empty_result_has_columns`: `select id, a from t where 0` → 2 columns, 0 rows, `Rest::None`.
   - `limit_is_500`: 501 rows → 500 rows and `Rest::More`; exactly 500 → `Rest::None`.
@@ -514,17 +514,17 @@ Decisions:
   - `test_never_creates_a_file`.
   - `invalid_utf8_text_becomes_binary`: `select cast(x'ff' as text)` → `Binary([0xff])`.
   - `schema_lists_tables_views_columns_and_keys`: includes a table named `we"ird`.
-- [ ] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db` passes.
-- [ ] **Step 5:** Commit `feat(db): add the SQLite driver`.
+- [x] **Step 2:** Fails. **Step 3:** Implement. **Step 4:** `cargo test -p trlui-db` passes.
+- [x] **Step 5:** Commit `feat(db): add the SQLite driver`.
 
 ### Task 10: Rules and docs
 
-- [ ] **Step 1:** `.claude/rules/architecture.md`: add `trlui-db` to the crates that never depend on `gpui`, `gpui-component`, `alacritty_terminal` or `tokio`; add "Only `DbState` writes `databases.json` and `queries/`". `.claude/rules/safety-and-mvp.md`: add "Never log database passwords, query text or results", and change "no editor" to "no editor for project files". `CLAUDE.md`: the crate in the layout, the database spec under "Source of truth". Main spec §2.2, §2.3, §10.1, §14: as in Spec §13.
-- [ ] **Step 2:** `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
-- [ ] **Step 3:** Mark this task `Done` in `INDEX.md`. Commit `docs: record the database crate and rules`.
+- [x] **Step 1:** `.claude/rules/architecture.md`: add `trlui-db` to the crates that never depend on `gpui`, `gpui-component`, `alacritty_terminal` or `tokio`; add "Only `DbState` writes `databases.json` and `queries/`". `.claude/rules/safety-and-mvp.md`: add "Never log database passwords, query text or results", and change "no editor" to "no editor for project files". `CLAUDE.md`: the crate in the layout, the database spec under "Source of truth". Main spec §2.2, §2.3, §10.1, §14: as in Spec §13.
+- [x] **Step 2:** `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
+- [x] **Step 3:** Mark this task `Done` in `INDEX.md`. Commit `docs: record the database crate and rules`.
 
 ## Definition of Done
-- [ ] Every test named above exists and passes; clippy is clean.
-- [ ] `cargo tree -p trlui-db -e normal` has no `tokio`; `cargo tree -p trlui-cli` has no `sqlx`.
-- [ ] No password, query text or result can reach the log (`rg "tracing::" crates/trlui-db` reviewed).
-- [ ] Rules and specs updated; index updated; committed.
+- [x] Every test named above exists and passes; clippy is clean.
+- [x] `cargo tree -p trlui-db -e normal` has no `tokio`; `cargo tree -p trlui-cli` has no `sqlx`.
+- [x] No password, query text or result can reach the log (`rg "tracing::" crates/trlui-db` reviewed).
+- [x] Rules and specs updated; index updated; committed.

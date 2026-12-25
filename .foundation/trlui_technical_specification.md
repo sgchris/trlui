@@ -3,7 +3,7 @@
 Spec revision 2 · 2026-12-22
 
 ## 1. Overview & Design Philosophy
-**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**.
+**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**. A **Database** tab adds a small SQL client for SQLite and PostgreSQL ([database specification](./trlui_database_client_specification.md)).
 
 - **Minimal Wrapper Principle:** Trlui owns the layout, Git worktree orchestration, process lifecycle, and session metadata. All AI agent logic, subscription authentication, `CLAUDE.md` memory, MCP servers, hooks, and tool execution are delegated to the local `claude` CLI. All shell sessions are delegated to the user's login shell via a PTY.
 - **Zero Proprietary Workspace:** Trlui never moves repositories. Users register existing local Git repositories. Trlui's own configuration and display transcripts live only in `~/.trlui/`. The only things Trlui creates outside `~/.trlui/` are worktrees and branches the user explicitly asks for (§5.3).
@@ -30,6 +30,8 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | UI Components | `gpui-component` **1.1.0** (pins `gpui =0.3.0`) | Resizable panels, modals, inputs, lists, menus, tooltips, icons, markdown `TextView`. |
 | Icons | `gpui-kit-assets` **1.1.0** | Lucide SVG assets and `IconName`. |
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
+| Database Drivers | `sqlx` **0.9.1** (`runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres`) | `trlui-db` only. SQLite is bundled. |
+| Database Helpers | `futures-util` **0.3**, `url` **2** | Row streams; pasted `postgres://` URLs. |
 | Terminal Engine | `alacritty_terminal` **0.26.0** | PTY spawn (`alacritty_terminal::tty`), PTY I/O event loop, VT parser, and cell grid. Same approach as Zed. |
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
 | Fuzzy Matching | `nucleo-matcher` **0.3.1** | Fuzzy filter in the "Attach Existing Worktree" modal. |
@@ -49,6 +51,7 @@ trlui/
 ├── crates/
 │   ├── trlui-core/   # config model, git ops, path resolution, IPC protocol (no gpui)
 │   ├── trlui-app/    # GUI binary (gpui), depends on trlui-core
+│   ├── trlui-db/     # headless database client, depends on trlui-core (no gpui, no tokio)
 │   └── trlui-cli/    # `trlui` CLI binary, depends on trlui-core only (fast startup, no gpui)
 └── scripts/bundle-macos.sh
 ```
@@ -480,6 +483,9 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 ├── config.json            # projects, worktrees, session metadata & stats, UI state
 ├── trlui.lock             # single-instance lock (held while the GUI runs)
 ├── trlui.sock             # IPC socket (runtime only)
+├── databases.json         # database connections and Database tab state
+├── queries/<db_id>.sql    # query text, one file per connection
+├── tmp/<ulid>.rows        # rows of large results, never kept across runs
 ├── logs/trlui.log         # tracing output
 └── sessions/
     └── <session_id>.jsonl # display transcript, one record per line
@@ -662,7 +668,7 @@ The CLI finds the bundle by canonicalizing `current_exe()`, so it works through 
 ---
 
 ## 14. Explicit MVP Non-Goals
-- No code editor, file tree, or Git diff viewer.
+- No code editor for project files, file tree, or Git diff viewer.
 - No dark mode or theming engine.
 - No providers other than Claude; no API-key billing flows. Trlui relies on the existing `claude` login.
 - No bare repositories (§4.1).
