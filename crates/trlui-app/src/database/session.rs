@@ -21,6 +21,7 @@ use super::export::{is_open_database, sink};
 use super::run::{BETWEEN_TWO, NO_QUERY, elapsed_text};
 
 const BUSY: &str = "A query is already running.";
+const QUITTING: &str = "Trlui is quitting.";
 /// Between checks whether a stopped query has ended.
 const STOP_CHECK: Duration = Duration::from_millis(100);
 /// A query that hasn't ended after this many checks loses its connection.
@@ -124,6 +125,8 @@ pub struct DbSession {
     /// The query to run once the database is free.
     waiting: Option<Query>,
     schema_due: bool,
+    /// Quitting: nothing new starts.
+    closing: bool,
     /// Results of an older connection are discarded.
     generation: u64,
     /// Counts the queries started.
@@ -153,6 +156,7 @@ impl DbSession {
             schema_error: None,
             waiting: None,
             schema_due: false,
+            closing: false,
             generation: 0,
             runs: 0,
             query: None,
@@ -205,7 +209,7 @@ impl DbSession {
     }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.conn, ConnState::Connecting | ConnState::Connected(_)) {
+        if !self.closing && !matches!(self.conn, ConnState::Connecting | ConnState::Connected(_)) {
             self.start_connect(cx);
         }
     }
@@ -224,6 +228,9 @@ impl DbSession {
     /// Run the query at the caret, asking first about one that destroys data.
     pub fn request_run(&mut self, text: &str, caret: usize, cx: &mut Context<Self>) -> RunRequest {
         self.message = None;
+        if self.closing {
+            return self.refuse(QUITTING, cx);
+        }
         if !matches!(self.activity, Activity::Idle) {
             return self.refuse(BUSY, cx);
         }
@@ -248,7 +255,7 @@ impl DbSession {
 
     /// Run `sql`, connecting first if needed.
     pub fn run_now(&mut self, sql: String, start: usize, cx: &mut Context<Self>) {
-        if !matches!(self.activity, Activity::Idle) {
+        if self.closing || !matches!(self.activity, Activity::Idle) {
             return;
         }
         self.message = None;
@@ -317,6 +324,29 @@ impl DbSession {
         .detach();
     }
 
+    /// Refuse new work and cancel what runs.
+    pub fn shutdown(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.schema_due = false;
+        self.stop(cx);
+        self.stop_export(cx);
+        self.cancel_connect(cx);
+    }
+
+    /// Whether no query or download is still ending.
+    pub fn is_quiet(&self) -> bool {
+        matches!(self.activity, Activity::Idle) && self.export.is_none()
+    }
+
+    /// Stop writing at once; the connection is dropped with the session.
+    pub fn kill(&mut self, cx: &mut Context<Self>) {
+        self.closing = true;
+        if let Some(export) = &self.export {
+            export.cancel.store(true, Ordering::Relaxed);
+        }
+        self.abandon(cx);
+    }
+
     pub fn reload_schema(&mut self, cx: &mut Context<Self>) {
         self.schema_due = true;
         self.advance(cx);
@@ -341,6 +371,9 @@ impl DbSession {
         format: ExportFormat,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if self.closing {
+            return Err(QUITTING.into());
+        }
         if self.export.is_some() {
             return Err("A download is already running.".into());
         }

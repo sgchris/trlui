@@ -5,16 +5,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, Task};
 use trlui_core::TrluiPaths;
 use trlui_core::ids::ConnectionId;
-use trlui_db::model::{ConnectionConfig, Password, Target};
+use trlui_db::model::{ConnectionConfig, Password, Target, TxState};
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
-use super::session::DbSession;
+use super::session::{Activity, DbSession};
 use crate::shell::save::SaveSequencer;
 use crate::shell::toast::{Toast, ToastKind};
 
+/// Between checks whether the connections have stopped, and how many: 2 s.
+const SHUTDOWN_CHECK: Duration = Duration::from_millis(10);
+const SHUTDOWN_CHECKS: u32 = 200;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// One file this writes.
@@ -94,6 +97,8 @@ pub struct DbState {
     /// Why nothing may be changed.
     locked: Option<String>,
     sessions: HashMap<ConnectionId, Entity<DbSession>>,
+    /// Sessions made from now on refuse work too.
+    quitting: bool,
     /// Query texts read or typed so far.
     queries: RefCell<HashMap<ConnectionId, QueryText>>,
     file_revision: Revision,
@@ -138,6 +143,7 @@ impl DbState {
             file,
             locked,
             sessions: HashMap::new(),
+            quitting: false,
             queries: RefCell::default(),
             file_revision: Revision::default(),
             moved: false,
@@ -233,6 +239,9 @@ impl DbState {
         let config = self.connection(id)?.clone();
         let tmp = self.paths.db_tmp_dir();
         let session = cx.new(|cx| DbSession::new(config, tmp, cx));
+        if self.quitting {
+            session.update(cx, |s, cx| s.shutdown(cx));
+        }
         self.sessions.insert(id.clone(), session.clone());
         Some(session)
     }
@@ -253,6 +262,46 @@ impl DbState {
         for (_, session) in self.sessions.drain() {
             session.update(cx, |s, cx| s.disconnect(cx));
         }
+    }
+
+    /// Running queries, unfinished downloads and open transactions.
+    pub fn unfinished_counts(&self, cx: &App) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for session in self.sessions.values() {
+            let session = session.read(cx);
+            counts.0 += usize::from(matches!(session.activity(), Activity::Running { .. }));
+            counts.1 += usize::from(session.export_in_flight());
+            counts.2 += usize::from(session.tx() != TxState::None);
+        }
+        counts
+    }
+
+    /// Cancel queries and downloads, give them a while to end, and close the
+    /// connections.
+    pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.quitting = true;
+        let sessions: Vec<_> = self.sessions.values().cloned().collect();
+        for session in &sessions {
+            session.update(cx, |s, cx| s.shutdown(cx));
+        }
+        cx.spawn(async move |this, cx| {
+            for _ in 0..SHUTDOWN_CHECKS {
+                if sessions.iter().all(|s| s.read_with(cx, |s, _| s.is_quiet())) {
+                    break;
+                }
+                cx.background_executor().timer(SHUTDOWN_CHECK).await;
+            }
+            this.update(cx, |db, cx| db.drop_sessions(cx)).ok();
+        })
+    }
+
+    /// Drop everything without waiting.
+    pub fn kill_all(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        for session in self.sessions.values() {
+            session.update(cx, |s, cx| s.kill(cx));
+        }
+        self.drop_sessions(cx);
     }
 
     /// The connection's query text, read from its file once.
@@ -369,6 +418,11 @@ impl DbState {
                 _ => self.saved(&job.key, job.revision),
             }
         }
+    }
+
+    /// Delete the spool files, for quit.
+    pub fn delete_spools(&mut self) {
+        store::clean_tmp(&self.paths);
     }
 
     pub fn take_notices(&mut self) -> Vec<Toast> {
