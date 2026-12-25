@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use gpui::{
     AppContext as _,
     Context, DragMoveEvent, Empty, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
+    MouseUpEvent, ParentElement, prelude::FluentBuilder as _, Render, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
 use gpui_component::notification::Notification;
@@ -251,8 +251,11 @@ impl Render for WorkspaceView {
         let main_panel = self.render_main_panel(&active_view, window, cx);
         body = body.child(main_panel);
 
+        let quitting = self.app_state.read(cx).is_quitting();
+
         v_flex()
             .size_full()
+            .relative()
             .bg(color(tokens::SURFACE))
             .text_color(color(tokens::TEXT))
             .text_size(px(UI_FONT_SIZE))
@@ -273,5 +276,18 @@ impl Render for WorkspaceView {
             )
             .children(banner)
             .child(body)
+            .when(quitting, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(color(tokens::SURFACE))
+                        .child("Quitting…"),
+                )
+            })
     }
 }

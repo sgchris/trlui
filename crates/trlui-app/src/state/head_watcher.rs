@@ -67,6 +67,10 @@ impl HeadWatcherManager {
         self.watchers.retain(|(p, _), _| p != pid);
     }
 
+    pub fn clear(&mut self) {
+        self.watchers.clear();
+    }
+
     pub fn is_watching(&self, key: &WatchKey) -> bool {
         self.watchers.contains_key(key)
     }

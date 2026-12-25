@@ -73,6 +73,12 @@ pub struct SessionEntity {
     started: bool,
     claude_check: Option<ToolCheck>,
     event_task: Option<Task<()>>,
+    /// Dropping it cancels the spawn in progress, which kills the child.
+    spawn_cancel: Option<smol::channel::Sender<()>>,
+    /// Bumped to make the result of an earlier spawn stale.
+    spawn_gen: u64,
+    /// A process whose stop is still being awaited.
+    stopping_process: Option<Rc<ClaudeProcess>>,
     _load_task: Option<Task<()>>,
 }
 
@@ -110,6 +116,9 @@ impl SessionEntity {
             started: false,
             claude_check: None,
             event_task: None,
+            spawn_cancel: None,
+            spawn_gen: 0,
+            stopping_process: None,
             _load_task: Some(task),
         }
     }
@@ -247,25 +256,45 @@ impl SessionEntity {
             session,
         )
         .with_idle_timeout_minutes(ctx.idle_minutes);
+        let (cancel_tx, cancel_rx) = smol::channel::bounded::<()>(1);
+        self.spawn_cancel = Some(cancel_tx);
+        self.spawn_gen += 1;
+        let gen_ = self.spawn_gen;
+        // Off the UI thread, so a cancel takes effect even while it is busy quitting.
+        let spawn = cx.background_spawn(async move {
+            smol::future::or(
+                async {
+                    let _ = cancel_rx.recv().await;
+                    None
+                },
+                async { Some(ClaudeProcess::spawn(opts).await) },
+            )
+            .await
+        });
         cx.spawn(async move |this, cx| {
-            let result = ClaudeProcess::spawn(opts).await;
-            match result {
-                Ok((process, rx)) => {
-                    let process = Rc::new(process);
-                    let p2 = process.clone();
-                    let action = this
-                        .update(cx, |s, cx| s.on_spawned(p2, rx, cx))
-                        .ok();
-                    if action == Some(SpawnedAction::StopProcess) {
-                        process.stop(StopBudgets::single()).await;
+            let Some(result) = spawn.await else { return };
+            this.update(cx, |s, cx| {
+                if s.spawn_gen != gen_ {
+                    if let Ok((process, _)) = result {
+                        process.kill_now();
+                    }
+                    return;
+                }
+                s.spawn_cancel = None;
+                match result {
+                    Ok((process, rx)) => {
+                        let process = Rc::new(process);
+                        if s.on_spawned(process.clone(), rx, cx) == SpawnedAction::StopProcess {
+                            s.stop_process(process, StopBudgets::single(), cx).detach();
+                        }
+                    }
+                    Err(e) => {
+                        let stderr = e.stderr_tail().unwrap_or("").to_string();
+                        s.on_spawn_failed(e.to_string(), stderr, cx);
                     }
                 }
-                Err(e) => {
-                    let stderr = e.stderr_tail().unwrap_or("").to_string();
-                    let text = e.to_string();
-                    this.update(cx, |s, cx| s.on_spawn_failed(text, stderr, cx)).ok();
-                }
-            }
+            })
+            .ok();
         })
         .detach();
     }
@@ -347,6 +376,7 @@ impl SessionEntity {
             ClaudeEvent::Message(msg) => self.on_message(msg, cx),
             ClaudeEvent::Exited(info) => {
                 self.process = None;
+                self.stopping_process = None;
                 self.phase = SpawnPhase::NotRunning;
                 match exit_outcome(&info, self.stopping) {
                     ExitOutcome::StayIdle => {
@@ -598,20 +628,20 @@ impl SessionEntity {
         .detach();
     }
 
-    /// Bounded stop for archive / delete / quit (§11.1).
-    pub fn shutdown(&mut self, budgets: StopBudgets, cx: &mut Context<Self>) -> Task<()> {
-        self.deny_pending_cards(cx);
-        self.stopping = true;
-        self.phase.on_stop();
-        let Some(p) = self.process.take() else {
-            if !matches!(self.phase, SpawnPhase::Spawning { .. }) {
-                self.stopping = false;
-            }
-            return Task::ready(());
-        };
+    /// Stop `process`, keeping it reachable until the stop finishes.
+    fn stop_process(
+        &mut self,
+        process: Rc<ClaudeProcess>,
+        budgets: StopBudgets,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        self.stopping_process = Some(process.clone());
         cx.spawn(async move |this, cx| {
-            let outcome = p.stop(budgets).await;
+            let outcome = process.stop(budgets).await;
             this.update(cx, |s, cx| {
+                if s.stopping_process.as_ref().is_some_and(|p| Rc::ptr_eq(p, &process)) {
+                    s.stopping_process = None;
+                }
                 if outcome.had_turn
                     && !outcome.turn_ended_with_result
                     && matches!(s.status, Status::Running | Status::Waiting)
@@ -624,5 +654,32 @@ impl SessionEntity {
             })
             .ok();
         })
+    }
+
+    /// Kill everything this session owns, without waiting.
+    pub fn kill_now(&mut self) {
+        self.spawn_cancel = None;
+        self.spawn_gen += 1;
+        for p in self.process.iter().chain(self.stopping_process.iter()) {
+            p.kill_now();
+        }
+    }
+
+    /// Bounded stop for archive / delete / quit (§11.1).
+    pub fn shutdown(&mut self, budgets: StopBudgets, cx: &mut Context<Self>) -> Task<()> {
+        self.deny_pending_cards(cx);
+        self.stopping = true;
+        if matches!(self.phase, SpawnPhase::Spawning { .. }) {
+            self.kill_now();
+            self.phase = SpawnPhase::NotRunning;
+            self.finish_interrupted(cx);
+            return Task::ready(());
+        }
+        // Taking over an earlier, slower stop applies the new budgets to it.
+        let Some(process) = self.process.take().or_else(|| self.stopping_process.clone()) else {
+            self.stopping = false;
+            return Task::ready(());
+        };
+        self.stop_process(process, budgets, cx)
     }
 }

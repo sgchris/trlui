@@ -1,5 +1,6 @@
 pub mod app_state;
 pub mod head_watcher;
+pub mod quit;
 pub mod registry;
 pub use app_state::*;
 pub mod session_model;

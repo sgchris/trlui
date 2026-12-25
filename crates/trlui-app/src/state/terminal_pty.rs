@@ -6,7 +6,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -22,6 +22,29 @@ use super::terminal_model::{TERM_SCROLLBACK, TermStopBudget, exit_code};
 
 /// Extra time after SIGKILL for the loop thread to finish.
 const KILL_GRACE: Duration = Duration::from_millis(500);
+
+static STOPS: AtomicUsize = AtomicUsize::new(0);
+
+/// Shell stops still running, including ones nobody is awaiting.
+pub fn stops_in_flight() -> usize {
+    STOPS.load(Ordering::SeqCst)
+}
+
+/// Counts one stop for as long as it lives.
+struct StopGuard;
+
+impl StopGuard {
+    fn new() -> Self {
+        STOPS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        STOPS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 pub enum TermSignal {
     Wakeup,
@@ -232,11 +255,15 @@ impl PtyHandle {
     /// Ask the loop to stop, then SIGKILL the shell if it outlives `budget`.
     pub fn shutdown(mut self, budget: TermStopBudget) -> impl Future<Output = ()> + Send + 'static {
         let _ = self.notifier.0.send(Msg::Shutdown);
-        let join = take_join(&self.join);
+        let stop = take_join(&self.join).map(|join| (join, StopGuard::new()));
         let pid = self.pid;
         async move {
-            if let Some(join) = join {
-                smol::unblock(move || stop_blocking(join, pid, budget.0)).await;
+            if let Some((join, guard)) = stop {
+                smol::unblock(move || {
+                    let _guard = guard;
+                    stop_blocking(join, pid, budget.0);
+                })
+                .await;
             }
         }
     }
@@ -248,7 +275,9 @@ impl Drop for PtyHandle {
         if let Some(join) = take_join(&self.join) {
             let _ = self.notifier.0.send(Msg::Shutdown);
             let pid = self.pid;
+            let guard = StopGuard::new();
             std::thread::spawn(move || {
+                let _guard = guard;
                 stop_blocking(join, pid, TermStopBudget::single().0);
             });
         }
@@ -472,6 +501,28 @@ mod tests {
         let t = Instant::now();
         smol::block_on(h.shutdown(TermStopBudget(Duration::from_secs(2))));
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stops_in_flight_covers_background_stops() {
+        #[cfg(unix)]
+        let spec = sh_spec("trap '' HUP; while :; do sleep 1; done");
+        #[cfg(windows)]
+        let spec = SpawnSpec {
+            args: vec!["/K".to_string()],
+            ..exit_spec(0)
+        };
+        let (tx, _rx) = smol::channel::unbounded();
+        let h = PtyHandle::spawn(&spec, 1, tx).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(h);
+        // Counted on the calling thread, so there is no window where a stop is invisible.
+        assert!(stops_in_flight() >= 1);
+        let end = Instant::now() + Duration::from_secs(10);
+        while stops_in_flight() != 0 {
+            assert!(Instant::now() < end, "stop never finished");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]

@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::rc::Weak;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
@@ -20,6 +21,9 @@ use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 use trlui_core::ipc::IpcResponse;
 
 use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
+use super::quit::{
+    ProcessGuards, QUIT_DRAIN_CAP, QUIT_KILL_AT, drain_with_deadline,
+};
 use super::registry::{self, ProjectHealth};
 use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
 use super::session_model::apply_turn_stats;
@@ -27,7 +31,7 @@ use super::terminal_entity::{TerminalEntity, TerminalEvent};
 use super::terminal_model::{
     TermStopBudget, next_terminal_index, shell_command, shell_name, terminal_env, terminal_title,
 };
-use super::terminal_pty::SpawnSpec;
+use super::terminal_pty::{SpawnSpec, stops_in_flight};
 use crate::layout::{COMPOSER_MIN, SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::theme::Status;
 use crate::ui::banner::is_available;
@@ -192,6 +196,9 @@ pub struct AppState {
     statuses: HashMap<SessionId, Status>,
     terminals: Vec<TerminalRecord>,
     next_terminal_id: u64,
+    quitting: bool,
+    quit_finished: bool,
+    quit_prompt: Weak<()>,
     _head_task: Task<()>,
 }
 
@@ -256,6 +263,9 @@ impl AppState {
             statuses: HashMap::new(),
             terminals: Vec::new(),
             next_terminal_id: 1,
+            quitting: false,
+            quit_finished: false,
+            quit_prompt: Weak::new(),
             _head_task: head_task,
         }
     }
@@ -420,6 +430,108 @@ impl AppState {
             return;
         }
         self.update_config(cx, |c| c.ui.composer_height = h);
+    }
+
+    // ---- Quit ------------------------------------------------------------------
+
+    pub fn is_quitting(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn quit_finished(&self) -> bool {
+        self.quit_finished
+    }
+
+    pub fn quit_prompt_open(&self) -> bool {
+        self.quit_prompt.strong_count() > 0
+    }
+
+    pub fn set_quit_prompt(&mut self, token: Weak<()>) {
+        self.quit_prompt = token;
+    }
+
+    /// Sessions with a Claude turn in progress.
+    pub fn working_sessions(&self) -> usize {
+        self.statuses
+            .values()
+            .filter(|s| matches!(s, Status::Running | Status::Waiting))
+            .count()
+    }
+
+    /// Stop every process within the quit budget, save, release the lock and exit.
+    pub fn begin_quit(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        self.quitting = true;
+        self.pending_save = None;
+        self.watchers.clear();
+        cx.notify();
+
+        let entities: Vec<Entity<SessionEntity>> =
+            self.sessions.values().map(|(e, _)| e.clone()).collect();
+        let mut tasks: Vec<Task<()>> = entities
+            .into_iter()
+            .map(|e| e.update(cx, |e, cx| e.shutdown(StopBudgets::quit(), cx)))
+            .collect();
+        tasks.push(self.stop_all_terminals(TermStopBudget::quit(), cx));
+
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let work = async {
+                for t in tasks {
+                    t.await;
+                }
+                // Shells closed just before quitting are stopped in the background.
+                while stops_in_flight() > 0 {
+                    smol::Timer::after(Duration::from_millis(20)).await;
+                }
+            };
+            let outcome = drain_with_deadline(work, QUIT_KILL_AT, QUIT_DRAIN_CAP, || {
+                this.update(cx, |s, cx| s.kill_sessions(cx)).ok();
+            })
+            .await;
+            this.update(cx, |s, cx| {
+                s.save_and_release(cx);
+                s.quit_finished = true;
+                tracing::info!(?outcome, elapsed_ms = started.elapsed().as_millis() as u64, "quit");
+                cx.quit();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Synchronous fallback for quit paths that cannot wait (Dock menu, logout).
+    pub fn emergency_stop(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        self.pending_save = None;
+        self.kill_sessions(cx);
+        // Cancelled spawns are killed on a background thread; let it run before exit.
+        std::thread::sleep(Duration::from_millis(100));
+        self.save_and_release(cx);
+        tracing::info!("quit without a graceful stop");
+    }
+
+    fn kill_sessions(&mut self, cx: &mut Context<Self>) {
+        for (entity, _) in self.sessions.values() {
+            entity.update(cx, |e, _| e.kill_now());
+        }
+    }
+
+    fn save_and_release(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut seq = self.sequencer.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = seq.next();
+            if seq.should_write(generation)
+                && let Err(err) = ConfigStore::save_atomic(&self.paths, &self.config)
+            {
+                tracing::error!(%err, "config save on quit failed");
+            }
+        }
+        if cx.has_global::<ProcessGuards>() {
+            cx.global_mut::<ProcessGuards>().release();
+        }
     }
 
     // ---- Git engine / projects -------------------------------------------------
@@ -764,6 +876,9 @@ impl AppState {
 
     /// Open a shell in the worktree and show it. Works before the toolchain resolves.
     pub fn new_terminal(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
         if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
             self.push_toast(ToastKind::Error, "This worktree is missing on disk.", cx);
             return;
@@ -962,7 +1077,7 @@ impl AppState {
 
     fn ensure_watcher(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
         let key = (pid.clone(), wid.clone());
-        if self.watchers.is_watching(&key) {
+        if self.quitting || self.watchers.is_watching(&key) {
             return;
         }
         let (Some(git), Some(wt)) = (
@@ -979,7 +1094,9 @@ impl AppState {
             match head {
                 Ok(head) => {
                     this.update(cx, |s, _| {
-                        if let Err(e) = s.watchers.watch(key, &head) {
+                        if !s.quitting
+                            && let Err(e) = s.watchers.watch(key, &head)
+                        {
                             tracing::warn!(%e, "could not watch HEAD");
                         }
                     })
@@ -1046,7 +1163,7 @@ impl AppState {
         wid: &WorktreeId,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
-        if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
+        if self.quitting || self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
             return None;
         }
         self.create_session_record(pid, wid, cx)
@@ -1099,6 +1216,9 @@ impl AppState {
     }
 
     pub fn spawn_context(&self, id: &SessionId) -> Result<SpawnContext, String> {
+        if self.quitting {
+            return Err("Trlui is quitting.".into());
+        }
         let ToolchainState::Ready(status) = &self.toolchain.state else {
             return Err("Checking for claude…".into());
         };

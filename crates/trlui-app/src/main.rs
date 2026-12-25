@@ -15,18 +15,14 @@ use trlui_core::ipc::{
 use trlui_core::logging::init_logging;
 
 use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
+use crate::state::quit::ProcessGuards;
 use crate::state::{AppState, ToastKind};
 use crate::theme::{color, tokens};
+use crate::ui::quit::request_quit;
 use crate::ui::workspace::WorkspaceView;
 
 struct MainWindow(AnyWindowHandle);
 impl Global for MainWindow {}
-
-struct ProcessGuards {
-    _lock: InstanceLock,
-    server: Option<IpcServer>,
-}
-impl Global for ProcessGuards {}
 
 fn main() {
     let paths = match TrluiPaths::from_home() {
@@ -121,10 +117,7 @@ fn main() {
                 None
             }
         };
-        cx.set_global(ProcessGuards {
-            _lock: lock,
-            server,
-        });
+        cx.set_global(ProcessGuards::new(lock, server));
 
         let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
         let primary = cx.primary_display();
@@ -152,6 +145,11 @@ fn main() {
         };
         let state_for_window = app_state.clone();
         let opening = cx.open_window(options, move |window, cx| {
+            let state = state_for_window.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                request_quit(&state, window, cx);
+                false
+            });
             let ws = cx.new(|cx| WorkspaceView::new(state_for_window, window, cx));
             cx.new(|cx| gpui_component::Root::new(ws, window, cx))
         });
@@ -173,6 +171,10 @@ fn main() {
         let ipc_state = app_state.clone();
         cx.spawn(async move |cx| {
             while let Ok((req, reply)) = rx.recv().await {
+                if ipc_state.read_with(cx, |s, _| s.is_quitting()) {
+                    let _ = reply.send(IpcResponse::error("Trlui is quitting")).await;
+                    continue;
+                }
                 let resp = match req {
                     IpcRequest::Focus => {
                         cx.update(focus_main_window);
@@ -201,14 +203,13 @@ fn main() {
 
         let quit_state = app_state.clone();
         cx.on_app_quit(move |cx| {
-            let flush = quit_state.update(cx, |s, cx| s.flush_now(cx));
-            if cx.has_global::<ProcessGuards>() {
-                // Dropping the server removes the socket.
-                cx.global_mut::<ProcessGuards>().server.take();
-            }
-            async move {
-                let _ = flush.await;
-            }
+            // Done here, not in the future, so the 200 ms shutdown limit does not apply.
+            quit_state.update(cx, |s, cx| {
+                if !s.quit_finished() {
+                    s.emergency_stop(cx);
+                }
+            });
+            async {}
         })
         .detach();
     });
