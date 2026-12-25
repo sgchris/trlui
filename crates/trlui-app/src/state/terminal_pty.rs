@@ -180,14 +180,18 @@ impl PtyHandle {
             wake: wake.clone(),
             size: size.clone(),
         };
-        let mut options = Options::default();
-        options.shell = Some(Shell::new(
-            spec.program.to_string_lossy().into_owned(),
-            spec.args.clone(),
-        ));
-        options.working_directory = Some(spec.cwd.clone());
-        options.env = spec.env.clone();
-        options.drain_on_exit = false;
+        // Windows has extra fields, so the struct update syntax stays.
+        #[allow(clippy::needless_update)]
+        let options = Options {
+            shell: Some(Shell::new(
+                spec.program.to_string_lossy().into_owned(),
+                spec.args.clone(),
+            )),
+            working_directory: Some(spec.cwd.clone()),
+            env: spec.env.clone(),
+            drain_on_exit: false,
+            ..Options::default()
+        };
 
         let pty = tty::new(&options, window, 0)?;
         #[cfg(unix)]
@@ -253,7 +257,7 @@ impl PtyHandle {
     }
 
     /// Ask the loop to stop, then SIGKILL the shell if it outlives `budget`.
-    pub fn shutdown(mut self, budget: TermStopBudget) -> impl Future<Output = ()> + Send + 'static {
+    pub fn shutdown(self, budget: TermStopBudget) -> impl Future<Output = ()> + Send + 'static {
         let _ = self.notifier.0.send(Msg::Shutdown);
         let stop = take_join(&self.join).map(|join| (join, StopGuard::new()));
         let pid = self.pid;

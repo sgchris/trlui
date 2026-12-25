@@ -228,15 +228,14 @@ impl TranscriptModel {
         };
         match parent {
             None => {
-                if let Some(&row) = self.msg_rows.get(message_id) {
-                    if let Item::Assistant { text: cur, streaming, .. } = &mut self.items[row] {
+                if let Some(&row) = self.msg_rows.get(message_id)
+                    && let Item::Assistant { text: cur, streaming, .. } = &mut self.items[row] {
                         return if merge(cur, streaming) {
                             ListChange::Updated(row)
                         } else {
                             ListChange::None
                         };
                     }
-                }
                 if text.is_empty() {
                     return ListChange::None;
                 }

@@ -58,17 +58,17 @@ fn run_font(base: &Font, spec: &TextRunSpec) -> Font {
     f
 }
 
-fn shape_and_paint(
+struct PaintRun {
     text: String,
     font: Font,
     fg: u32,
     underline: bool,
     strike: bool,
     origin: gpui::Point<Pixels>,
-    line_height: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
+}
+
+fn shape_and_paint(run: PaintRun, line_height: Pixels, window: &mut Window, cx: &mut App) {
+    let PaintRun { text, font, fg, underline, strike, origin } = run;
     let hsla = color(fg);
     let run = TextRun {
         len: text.len(),
@@ -144,17 +144,15 @@ pub fn terminal_canvas(
             }
             for r in runs {
                 let font = run_font(&font, &r);
-                shape_and_paint(
-                    r.text,
+                let run = PaintRun {
+                    origin: cell_origin(r.row, r.col),
+                    text: r.text,
                     font,
-                    r.fg,
-                    r.underline,
-                    r.strike,
-                    cell_origin(r.row, r.col),
-                    lh,
-                    window,
-                    cx,
-                );
+                    fg: r.fg,
+                    underline: r.underline,
+                    strike: r.strike,
+                };
+                shape_and_paint(run, lh, window, cx);
             }
             if let (true, Some((row, col, shape))) = (prepared.running, snap.cursor) {
                 let wide = snap
@@ -175,17 +173,15 @@ pub fn terminal_canvas(
                         {
                             let mut t = c.ch.to_string();
                             t.extend(c.zerowidth.iter());
-                            shape_and_paint(
-                                t,
-                                font.clone(),
-                                DEFAULT_BG,
-                                false,
-                                false,
-                                cell.origin,
-                                lh,
-                                window,
-                                cx,
-                            );
+                            let run = PaintRun {
+                                text: t,
+                                font: font.clone(),
+                                fg: DEFAULT_BG,
+                                underline: false,
+                                strike: false,
+                                origin: cell.origin,
+                            };
+                            shape_and_paint(run, lh, window, cx);
                         }
                     }
                     CursorShape::Underline => window.paint_quad(fill(

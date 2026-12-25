@@ -103,11 +103,10 @@ pub async fn debounce_keys(raw: Receiver<WatchKey>, out: Sender<WatchKey>, windo
             }
             Some(Err(_)) => closed = true,
             None => {
-                if closed {
-                    if let Some(at) = earliest {
+                if closed
+                    && let Some(at) = earliest {
                         Timer::at(at).await;
                     }
-                }
             }
         }
         let now = Instant::now();

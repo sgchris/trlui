@@ -64,10 +64,6 @@ impl ToolchainGate {
         }
     }
 
-    pub fn state(&self) -> &ToolchainState {
-        &self.state
-    }
-
     pub fn wait(&mut self) -> smol::channel::Receiver<Arc<ToolchainStatus>> {
         let (tx, rx) = smol::channel::bounded(1);
         match &self.state {
@@ -125,15 +121,8 @@ pub enum ProcessScope {
     Worktree(ProjectId, WorktreeId),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LiveKind {
-    Session,
-    Terminal,
-}
-
 #[derive(Debug, Clone)]
 pub struct LiveProcess {
-    pub kind: LiveKind,
     pub title: SharedString,
 }
 
@@ -347,13 +336,6 @@ impl AppState {
         }
     }
 
-    pub fn claude_available(&self) -> bool {
-        match &self.toolchain.state {
-            ToolchainState::Resolving => false,
-            ToolchainState::Ready(s) => is_available(&s.claude),
-        }
-    }
-
     pub fn wait_for_toolchain(
         &mut self,
     ) -> impl Future<Output = Option<Arc<ToolchainStatus>>> + 'static + use<> {
@@ -376,11 +358,6 @@ impl AppState {
 
     pub fn active_view(&self) -> &ActiveView {
         &self.active_view
-    }
-
-    pub fn set_active_view(&mut self, v: ActiveView, cx: &mut Context<Self>) {
-        self.active_view = v;
-        cx.notify();
     }
 
     pub fn push_toast(
@@ -809,7 +786,6 @@ impl AppState {
                     .is_some_and(|(e, _)| e.read(cx).has_live_process())
             })
             .map(|id| LiveProcess {
-                kind: LiveKind::Session,
                 title: self.session_title(&id).into(),
             })
             .collect();
@@ -818,7 +794,6 @@ impl AppState {
                 .iter()
                 .filter(|t| t.in_scope(scope) && t.entity.read(cx).status().is_running())
                 .map(|t| LiveProcess {
-                    kind: LiveKind::Terminal,
                     title: t.entity.read(cx).title(),
                 }),
         );
@@ -1655,7 +1630,7 @@ mod tests {
         let mut g = ToolchainGate::new();
         let early1 = g.wait();
         let early2 = g.wait();
-        assert!(matches!(g.state(), ToolchainState::Resolving));
+        assert!(matches!(g.state, ToolchainState::Resolving));
         g.resolve(status_ok());
         let late = g.wait();
         smol::block_on(async {
@@ -1664,7 +1639,7 @@ mod tests {
                 assert!(rx.recv().await.is_err());
             }
         });
-        assert!(matches!(g.state(), ToolchainState::Ready(_)));
+        assert!(matches!(g.state, ToolchainState::Ready(_)));
     }
 
     #[test]

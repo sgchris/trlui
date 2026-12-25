@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use interprocess::local_socket::{Stream, prelude::*};
@@ -7,6 +8,7 @@ use trlui_core::TrluiPaths;
 use trlui_core::ipc::protocol::{MAX_LINE_BYTES, UNSUPPORTED_MESSAGE};
 use trlui_core::ipc::*;
 
+#[cfg(windows)]
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// Unique endpoint per test (named pipes are global on Windows).

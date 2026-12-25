@@ -32,13 +32,11 @@ impl CellSnap {
 }
 
 pub struct GridSnapshot {
-    pub cols: usize,
     pub rows: Vec<Vec<CellSnap>>,
     pub selection: Option<SelectionRange>,
     /// Viewport `(row, col, shape)`; `None` when hidden or scrolled back.
     pub cursor: Option<(usize, usize, CursorShape)>,
     pub display_offset: usize,
-    pub mode: TermMode,
 }
 
 /// Copies the visible rows. Call under the terminal lock and release it before painting.
@@ -73,12 +71,10 @@ pub fn snapshot<T: EventListener>(term: &Term<T>) -> GridSnapshot {
         })
         .filter(|(r, c, _)| *r < n_rows && *c < cols);
     GridSnapshot {
-        cols,
         rows,
         selection: content.selection,
         cursor,
         display_offset,
-        mode: content.mode,
     }
 }
 
@@ -225,12 +221,10 @@ mod tests {
 
     fn snap(cells: Vec<CellSnap>) -> GridSnapshot {
         GridSnapshot {
-            cols: cells.len(),
             rows: vec![cells],
             selection: None,
             cursor: None,
             display_offset: 0,
-            mode: TermMode::empty(),
         }
     }
 

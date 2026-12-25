@@ -102,10 +102,12 @@ pub fn read_transcript(path: &Path) -> Result<TranscriptLoad, CoreError> {
             Ok(r) => load.records.push(r),
             Err(e) => {
                 load.skipped_lines += 1;
+                // The error's message can quote the line, so only its kind is logged.
+                let (kind, column) = (e.classify(), e.column());
                 if n == last {
-                    tracing::warn!("{}: ignoring malformed final line: {e}", path.display());
+                    tracing::warn!("{}: ignoring malformed final line: {kind:?} error at column {column}", path.display());
                 } else {
-                    tracing::warn!("{}:{}: skipping malformed line: {e}", path.display(), lineno + 1);
+                    tracing::warn!("{}:{}: skipping malformed line: {kind:?} error at column {column}", path.display(), lineno + 1);
                 }
             }
         }
@@ -313,6 +315,34 @@ mod tests {
         })
         .unwrap();
         assert!(read_transcript(&p).unwrap().needs_interrupted_divider);
+    }
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn skipped_lines_are_logged_without_their_content() {
+        let (_dir, path) = tmp();
+        let bad = r#"{"ts":"2026-01-01T00:00:00Z","t":"SECRET-TEXT"}"#;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("{bad}\n{bad}\n")).unwrap();
+        let log = Captured::default();
+        let sink = log.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || sink.clone()).finish();
+        tracing::subscriber::with_default(subscriber, || read_transcript(&path).unwrap());
+        let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("malformed"), "nothing logged: {text}");
+        assert!(!text.contains("SECRET-TEXT"), "content leaked: {text}");
     }
 
     #[test]
