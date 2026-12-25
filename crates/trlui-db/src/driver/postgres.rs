@@ -1,10 +1,28 @@
 use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use sqlx::postgres::{PgConnectOptions, PgDatabaseError, PgSslMode};
-use sqlx::{ConnectOptions, Connection, Executor, PgConnection, Row};
+use futures_util::TryStreamExt;
+use sqlx::postgres::{PgConnectOptions, PgDatabaseError, PgErrorPosition, PgRow, PgSslMode};
+use sqlx::{
+    AssertSqlSafe, Column as _, ConnectOptions, Connection, Either, Executor, PgConnection, Row,
+    Statement, TypeInfo, ValueRef,
+};
 
-use crate::model::{DbError, ErrorKind, PostgresConfig, ServerInfo, SslMode, TxState};
+use crate::Dialect;
+use crate::collect::{Flow, ROW_LIMIT, RowCollector};
+use crate::export::RowSink;
+use crate::model::{
+    Cell, Column, DbError, ErrorKind, Outcome, PostgresConfig, ResultSet, RunReport, ServerInfo,
+    SslMode, TxState,
+};
+use crate::sql::classify::{Class, classify};
+use crate::sql::lexer::{blocks, lex_block};
+
+/// Everything before the user's SQL in the cursor's declaration.
+const DECLARE: &str = "DECLARE trlui_cur NO SCROLL CURSOR FOR ";
+const EXPORT_BATCH: usize = 1_000;
 
 pub(super) struct PostgresDb {
     conn: PgConnection,
@@ -63,7 +81,53 @@ fn certificates(c: &PostgresConfig) -> impl Iterator<Item = (&'static str, &Path
     .filter_map(|(kind, path, used)| Some((kind, path.as_ref().filter(|_| used)?)))
 }
 
-pub(super) fn map_error(e: sqlx::Error) -> DbError {
+pub(super) fn to_cell(text: Option<&str>, type_name: &str) -> Cell {
+    let Some(text) = text else {
+        return Cell::Null;
+    };
+    match type_name {
+        t if is_number(t) => Cell::Number(text.to_string()),
+        "BOOL" => Cell::Bool(text == "t"),
+        "JSON" | "JSONB" => Cell::Json(text.to_string()),
+        "BYTEA" => match text.strip_prefix("\\x").and_then(from_hex) {
+            Some(bytes) => Cell::Binary(bytes),
+            None => Cell::Text(text.to_string()),
+        },
+        _ => Cell::Text(text.to_string()),
+    }
+}
+
+fn is_number(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "INT2" | "INT4" | "INT8" | "OID" | "FLOAT4" | "FLOAT8" | "NUMERIC"
+    )
+}
+
+fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    let pairs = hex.as_bytes().chunks(2);
+    pairs
+        .map(|pair| match pair {
+            [high, low] => u8::try_from(digit(*high)? * 16 + digit(*low)?).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The byte offset in `sql` of PostgreSQL's position, which counts characters
+/// from 1, in a statement that had `offset` characters before `sql`.
+fn byte_position(sql: &str, position: usize, offset: usize) -> Option<usize> {
+    let index = position.checked_sub(1 + offset)?;
+    sql.char_indices()
+        .map(|(at, _)| at)
+        .chain([sql.len()])
+        .nth(index)
+}
+
+/// `sql` is the user's text in the statement that failed, after `offset` other
+/// characters; empty when the statement wasn't made from it.
+pub(super) fn map_error(e: sqlx::Error, sql: &str, offset: usize) -> DbError {
     match e {
         sqlx::Error::Database(e) => {
             let Some(pg) = e.try_downcast_ref::<PgDatabaseError>() else {
@@ -77,10 +141,17 @@ pub(super) fn map_error(e: sqlx::Error) -> DbError {
                 c if c.starts_with("08") => ErrorKind::ConnectionLost,
                 _ => ErrorKind::Query,
             };
+            let position = match pg.position() {
+                Some(PgErrorPosition::Original(at)) if !sql.is_empty() => {
+                    byte_position(sql, at, offset)
+                }
+                _ => None,
+            };
             DbError {
                 code: Some(code.to_string()),
                 detail: pg.detail().map(str::to_string),
                 hint: pg.hint().map(str::to_string),
+                position,
                 ..DbError::new(kind, pg.message())
             }
         }
@@ -91,17 +162,82 @@ pub(super) fn map_error(e: sqlx::Error) -> DbError {
     }
 }
 
+/// An error of a statement that holds none of the user's text.
+fn error(e: sqlx::Error) -> DbError {
+    map_error(e, "", 0)
+}
+
+fn raw(sql: String) -> sqlx::RawSql {
+    // The user's own query, run as typed, or one of Trlui's.
+    sqlx::raw_sql(AssertSqlSafe(sql))
+}
+
+/// The value's text and the column made of it.
+fn value(row: &PgRow, i: usize) -> Result<(Cell, String), sqlx::Error> {
+    let value = row.try_get_raw(i)?;
+    let type_name = value.type_info().name().to_string();
+    if value.is_null() {
+        return Ok((Cell::Null, type_name));
+    }
+    let cell = match value.as_str() {
+        Ok(text) => to_cell(Some(text), &type_name),
+        // A database without an encoding can hold bytes that aren't text.
+        Err(_) => Cell::Binary(value.as_bytes().map_err(sqlx::Error::Decode)?.to_vec()),
+    };
+    Ok((cell, type_name))
+}
+
+fn cells(row: &PgRow) -> Result<Vec<Cell>, DbError> {
+    (0..row.len())
+        .map(|i| value(row, i).map(|(cell, _)| cell))
+        .collect::<Result<_, _>>()
+        .map_err(error)
+}
+
+fn column(name: &str, type_name: &str) -> Column {
+    Column {
+        name: name.to_string(),
+        // `raw_sql` rows don't name custom types.
+        type_name: Some(type_name.to_string()).filter(|t| t != "?"),
+        numeric: is_number(type_name),
+    }
+}
+
+/// `COPY` through the client needs a protocol that isn't spoken here: it would
+/// leave the connection waiting for data.
+fn copies_through_client(sql: &str) -> bool {
+    let mut tokens = blocks(sql)
+        .into_iter()
+        .flat_map(|block| lex_block(sql, block, Dialect::Postgres))
+        .filter(|t| t.kind == crate::sql::lexer::TokenKind::Word);
+    tokens.next().is_some_and(|t| t.is_word(sql, "COPY"))
+        && tokens.any(|t| t.is_word(sql, "STDIN") || t.is_word(sql, "STDOUT"))
+}
+
+fn check(sql: &str) -> Result<(), DbError> {
+    let refused = if sql.contains('\0') {
+        "The query contains a NUL character"
+    } else if copies_through_client(sql) {
+        "COPY with STDIN or STDOUT isn't supported"
+    } else {
+        return Ok(());
+    };
+    Err(DbError::new(ErrorKind::Query, refused))
+}
+
 /// Anything but a rejected login means there is no connection.
 fn connect_error(e: sqlx::Error, c: &PostgresConfig) -> DbError {
     let to = format!("{}:{}", c.host, c.port);
     match e {
-        sqlx::Error::Io(e) => DbError::new(ErrorKind::Connect, format!("Can't connect to {to}: {e}")),
+        sqlx::Error::Io(e) => {
+            DbError::new(ErrorKind::Connect, format!("Can't connect to {to}: {e}"))
+        }
         sqlx::Error::Tls(e) => DbError::new(
             ErrorKind::Connect,
             format!("Can't connect to {to} securely: {e}"),
         ),
         e => {
-            let mut error = map_error(e);
+            let mut error = error(e);
             if error.kind != ErrorKind::Auth {
                 error.kind = ErrorKind::Connect;
             }
@@ -188,6 +324,259 @@ impl PostgresDb {
         Ok((db, info))
     }
 
+    async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
+        self.conn
+            .execute(raw(sql.to_string()))
+            .await
+            .map(drop)
+            .map_err(error)
+    }
+
+    /// Column names and types, known even for an empty result. `None` for a
+    /// statement that can't be prepared.
+    async fn columns(&mut self, sql: &str) -> Result<Option<Vec<Column>>, DbError> {
+        let prepared = (&mut self.conn)
+            .prepare(sqlx::SqlSafeStr::into_sql_str(AssertSqlSafe(
+                sql.to_string(),
+            )))
+            .await
+            .map(|statement| {
+                statement
+                    .columns()
+                    .iter()
+                    .map(|c| column(c.name(), c.type_info().name()))
+                    .collect()
+            });
+        // A cached statement would keep these columns after a schema change.
+        self.conn.clear_cached_statements().await.map_err(error)?;
+        match prepared {
+            Ok(columns) => Ok(Some(columns)),
+            Err(e) => {
+                let e = map_error(e, sql, 0);
+                // In a transaction the failure has aborted it, so running the
+                // statement could only hide this error.
+                if e.code.as_deref() == Some("0A000") && self.tx == TxState::None {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// Ask the server whether a transaction is open.
+    async fn refresh_tx(&mut self) {
+        let probe = raw("select now() <> statement_timestamp()".into());
+        let open = match self.conn.fetch_one(probe).await {
+            Ok(row) => row.try_get_unchecked::<String, _>(0).map(|t| t == "t"),
+            Err(e) => Err(e),
+        };
+        match open {
+            Ok(true) => self.tx = TxState::Open,
+            Ok(false) => self.tx = TxState::None,
+            Err(e) => {
+                let e = error(e);
+                if e.code.as_deref() == Some("25P02") {
+                    self.tx = TxState::Failed;
+                } else {
+                    tracing::warn!("the transaction check failed: {:?}", e.kind);
+                }
+            }
+        }
+    }
+
+    async fn settle<T>(&mut self, result: &Result<T, DbError>) {
+        if !matches!(result, Err(e) if e.kind == ErrorKind::ConnectionLost) {
+            self.refresh_tx().await;
+        }
+    }
+
+    pub(super) async fn run(&mut self, sql: &str) -> Result<RunReport, DbError> {
+        check(sql)?;
+        let class = classify(sql, Dialect::Postgres);
+        let started = Instant::now();
+        let outcome = self.outcome(sql, &class).await;
+        let elapsed = started.elapsed();
+        self.settle(&outcome).await;
+        Ok(RunReport {
+            outcome: outcome?,
+            elapsed,
+            tx: self.tx,
+            changes_schema: class.changes_schema,
+        })
+    }
+
+    async fn outcome(&mut self, sql: &str, class: &Class) -> Result<Outcome, DbError> {
+        let mut columns = self.columns(sql).await?.unwrap_or_default();
+        let mut collector = RowCollector::new(class.replayable, self.tmp_dir.clone());
+        let mut affected = 0;
+        // Only a cursor stops the server early.
+        if class.replayable && self.tx != TxState::Failed {
+            let own = self.begin_cursor(sql).await?;
+            let read = self.fetch_first(&mut collector).await;
+            self.end_cursor(own, read).await?;
+        } else {
+            let mut stream = pin!((&mut self.conn).fetch_many(raw(sql.to_string())));
+            while let Some(step) = stream.try_next().await.map_err(|e| map_error(e, sql, 0))? {
+                let row = match step {
+                    Either::Left(done) => {
+                        affected += done.rows_affected();
+                        continue;
+                    }
+                    Either::Right(row) => row,
+                };
+                if columns.len() != row.len() {
+                    columns = row
+                        .columns()
+                        .iter()
+                        .map(|c| column(c.name(), c.type_info().name()))
+                        .collect();
+                }
+                if collector.push(cells(&row)?) == Flow::Stop {
+                    break;
+                }
+            }
+        }
+        Ok(if !columns.is_empty() {
+            let (rows, rest, size_limited) = collector.finish();
+            Outcome::Rows(ResultSet {
+                columns,
+                rows,
+                rest,
+                size_limited,
+                sql: sql.to_string(),
+                replayable: class.replayable,
+            })
+        } else if class.changes_data {
+            Outcome::Affected(affected)
+        } else {
+            Outcome::Done
+        })
+    }
+
+    /// Declare the cursor, in a transaction of Trlui's own if none is open.
+    /// Returns whether it is.
+    async fn begin_cursor(&mut self, sql: &str) -> Result<bool, DbError> {
+        let own = self.tx == TxState::None;
+        if own {
+            self.execute("BEGIN").await?;
+        }
+        let declared = self
+            .conn
+            .execute(raw(format!("{DECLARE}{sql}")))
+            .await
+            .map(drop)
+            .map_err(|e| map_error(e, sql, DECLARE.len()));
+        match declared {
+            Ok(()) => Ok(own),
+            Err(e) => {
+                self.roll_back(own).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Close the cursor, and end Trlui's own transaction. The user's one is
+    /// never committed or rolled back.
+    async fn end_cursor<T>(&mut self, own: bool, read: Result<T, DbError>) -> Result<T, DbError> {
+        match read {
+            Ok(value) => {
+                self.execute("CLOSE trlui_cur").await?;
+                if own {
+                    self.execute("COMMIT").await?;
+                }
+                Ok(value)
+            }
+            Err(e) => {
+                if own {
+                    self.roll_back(own).await;
+                } else if e.kind != ErrorKind::ConnectionLost {
+                    // Fails in an aborted transaction, which drops the cursor anyway.
+                    let _ = self.execute("CLOSE trlui_cur").await;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn roll_back(&mut self, own: bool) {
+        if own && let Err(e) = self.execute("ROLLBACK").await {
+            tracing::warn!("rollback failed: {:?}", e.kind);
+        }
+    }
+
+    /// One row more than is shown, which tells that more exist.
+    async fn fetch_first(&mut self, collector: &mut RowCollector) -> Result<(), DbError> {
+        let fetch = format!("FETCH FORWARD {} FROM trlui_cur", ROW_LIMIT + 1);
+        let mut stream = pin!((&mut self.conn).fetch(raw(fetch)));
+        while let Some(row) = stream.try_next().await.map_err(error)? {
+            if collector.push(cells(&row)?) == Flow::Stop {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn export(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn RowSink,
+        progress: &AtomicU64,
+    ) -> Result<u64, DbError> {
+        check(sql)?;
+        if !classify(sql, Dialect::Postgres).replayable {
+            return Err(DbError::new(
+                ErrorKind::Query,
+                "This query can't be run again",
+            ));
+        }
+        progress.store(0, Ordering::Relaxed);
+        let written = self.write_all(sql, sink, progress).await;
+        self.settle(&written).await;
+        written
+    }
+
+    async fn write_all(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn RowSink,
+        progress: &AtomicU64,
+    ) -> Result<u64, DbError> {
+        let columns = self.columns(sql).await?.unwrap_or_default();
+        let own = self.begin_cursor(sql).await?;
+        let written = self.fetch_all(&columns, sink, progress).await;
+        self.end_cursor(own, written).await
+    }
+
+    async fn fetch_all(
+        &mut self,
+        columns: &[Column],
+        sink: &mut dyn RowSink,
+        progress: &AtomicU64,
+    ) -> Result<u64, DbError> {
+        let io = |e: std::io::Error| DbError::new(ErrorKind::Io, e.to_string());
+        sink.begin(columns).map_err(io)?;
+        let fetch = format!("FETCH FORWARD {EXPORT_BATCH} FROM trlui_cur");
+        let mut written = 0;
+        loop {
+            let rows = self
+                .conn
+                .fetch_all(raw(fetch.clone()))
+                .await
+                .map_err(error)?;
+            for row in &rows {
+                sink.row(&cells(row)?).map_err(io)?;
+                written += 1;
+                progress.store(written, Ordering::Relaxed);
+            }
+            if rows.len() < EXPORT_BATCH {
+                break;
+            }
+        }
+        sink.end().map_err(io)?;
+        Ok(written)
+    }
+
     pub(super) fn tx_state(&self) -> TxState {
         self.tx
     }
@@ -205,6 +594,45 @@ mod tests {
 
     use super::*;
     use crate::model::SslMode;
+
+    #[test]
+    fn to_cell_table() {
+        use Cell::*;
+        let number = |s: &str| Number(s.into());
+        for type_name in ["INT2", "INT4", "INT8", "OID", "FLOAT4", "FLOAT8", "NUMERIC"] {
+            assert_eq!(to_cell(Some("1"), type_name), number("1"), "{type_name}");
+        }
+        for (text, type_name, want) in [
+            (Some("t"), "BOOL", Bool(true)),
+            (Some("f"), "BOOL", Bool(false)),
+            (Some("{}"), "JSON", Json("{}".into())),
+            (Some("[1]"), "JSONB", Json("[1]".into())),
+            (Some(r"\x00fF"), "BYTEA", Binary(vec![0, 255])),
+            (Some(r"\x"), "BYTEA", Binary(vec![])),
+            // `bytea_output = escape`.
+            (Some("abc"), "BYTEA", Text("abc".into())),
+            (Some(r"\x0"), "BYTEA", Text(r"\x0".into())),
+            (Some("$1.00"), "MONEY", Text("$1.00".into())),
+            (Some("{1,2}"), "INT4[]", Text("{1,2}".into())),
+            (Some("sad"), "?", Text("sad".into())),
+            (Some(""), "TEXT", Text("".into())),
+            (None, "INT4", Null),
+        ] {
+            assert_eq!(to_cell(text, type_name), want, "{text:?} {type_name}");
+        }
+    }
+
+    #[test]
+    fn positions_become_byte_offsets() {
+        let sql = "é nope";
+        assert_eq!(byte_position(sql, 3, 0), Some(3));
+        assert_eq!(byte_position(sql, 13, 10), Some(3));
+        // Just past the end, as for a missing word.
+        assert_eq!(byte_position(sql, 7, 0), Some(sql.len()));
+        assert_eq!(byte_position(sql, 8, 0), None);
+        // Inside what was added before the SQL.
+        assert_eq!(byte_position(sql, 10, 10), None);
+    }
 
     #[test]
     fn os_user_when_username_is_empty() {
@@ -254,7 +682,11 @@ mod tests {
         };
         let options = connect_options(&config, "ada");
         assert_eq!(
-            (options.get_host(), options.get_port(), options.get_database()),
+            (
+                options.get_host(),
+                options.get_port(),
+                options.get_database()
+            ),
             ("db.example.com", 6000, Some("shop"))
         );
         assert_eq!(options.get_application_name(), Some("Trlui"));

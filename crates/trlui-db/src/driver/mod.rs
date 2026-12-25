@@ -94,7 +94,7 @@ impl Database {
     pub async fn run(&mut self, sql: &str) -> Result<RunReport, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.run(sql).await,
-            Inner::Postgres(_) => Err(unavailable()),
+            Inner::Postgres(db) => db.run(sql).await,
         }
     }
 
@@ -108,7 +108,7 @@ impl Database {
     ) -> Result<u64, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.export(sql, sink, progress).await,
-            Inner::Postgres(_) => Err(unavailable()),
+            Inner::Postgres(db) => db.export(sql, sink, progress).await,
         }
     }
 
