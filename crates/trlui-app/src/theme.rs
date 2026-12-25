@@ -17,6 +17,10 @@ pub mod tokens {
     /// Border of a focused input, a tint of the accent.
     pub const ACCENT_SOFT: u32 = 0xB6B2F4;
     pub const USER_MESSAGE_BG: u32 = 0xF5F5F9;
+    /// The sidebar's branch rail.
+    pub const RAIL: u32 = 0xD3D3E0;
+    pub const WARNING_BG: u32 = 0xFEF3C7;
+    pub const WARNING_TEXT: u32 = 0xB45309;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

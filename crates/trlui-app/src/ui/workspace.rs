@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use gpui_kit_assets::IconName;
 use gpui::{
     AppContext as _,
     Context, DragMoveEvent, Empty, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -9,7 +10,7 @@ use gpui::{
     div, px,
 };
 use gpui_component::notification::Notification;
-use gpui_component::{IconName, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_component::{TitleBar, WindowExt, h_flex, v_flex};
 
 use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
 use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};

@@ -4,20 +4,21 @@ mod item_row;
 mod project_row;
 mod worktree_row;
 
+use gpui_kit_assets::IconName;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyBinding,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     actions, div, px,
 };
-use gpui_component::button::{Button};
 use gpui_component::input::InputState;
-use gpui_component::{Disableable as _, Sizable as _, v_flex};
+use gpui_component::{Disableable as _, h_flex, v_flex};
 use trlui_core::config::{Config, Project, Session, Worktree};
 use trlui_core::git::LiveBranch;
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
 use crate::state::{AppState, TerminalRowId, TerminalSummary};
-use crate::theme::{color, tokens};
+use crate::theme::{META_FONT_SIZE, color, tokens};
+use crate::ui::icon_button;
 
 actions!(sidebar, [FocusPrev, FocusNext, ExpandRow, CollapseRow, ActivateRow]);
 
@@ -214,36 +215,60 @@ impl SidebarView {
     }
 }
 
-/// Shared row chrome: indent, selection bar, keyboard-focus tint.
-pub(crate) fn row_shell(
-    id: impl Into<SharedString>,
-    indent: f32,
+/// Full-width hit area of a row; [`row_body`] and [`rail_cell`] go inside.
+pub(crate) fn row_shell(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    div().id(id.clone()).group(id).w_full().flex().items_center().px(px(8.0))
+}
+
+/// The rounded part of a row: selection, hover and keyboard-focus styles.
+pub(crate) fn row_body(
+    group: impl Into<SharedString>,
     selected: bool,
     focused: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let id: SharedString = id.into();
-    let base = div()
-        .id(id.clone())
-        .group(id)
-        .w_full()
+) -> gpui::Div {
+    let body = div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .items_center()
         .gap_1()
-        .pl(px(8.0 + indent))
-        .pr_2()
-        .border_l_2()
-        .border_color(if selected {
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(if focused {
             color(tokens::ACCENT)
         } else {
             gpui::transparent_black()
         });
     if selected {
-        base.bg(color(tokens::SELECTION_BG))
-    } else if focused {
-        base.bg(color(tokens::USER_MESSAGE_BG))
+        body.bg(color(tokens::SELECTION_BG))
     } else {
-        base
+        body.group_hover(group.into(), |s| s.bg(color(tokens::HOVER)))
     }
+}
+
+/// One segment of the branch rail, with the row's node centred on the line.
+pub(crate) fn rail_cell(node: impl IntoElement) -> gpui::Div {
+    div()
+        .w(px(32.0))
+        .h_full()
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().absolute().left(px(15.0)).top_0().bottom_0().w(px(1.0)).bg(color(tokens::RAIL)))
+        .child(
+            div()
+                .relative()
+                .size(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(color(tokens::CHROME))
+                .child(node),
+        )
 }
 
 impl Render for SidebarView {
@@ -251,11 +276,41 @@ impl Render for SidebarView {
         let rows = self.rows(cx);
         let git_ok = self.app_state.read(cx).git_available();
         let state = self.app_state.clone();
-        let mut list = v_flex().w_full();
+        let empty = self.app_state.read(cx).config().projects.is_empty();
+        let mut list = v_flex().w_full().pb_2();
         for key in &rows {
             let el = self.render_row(key, window, cx);
             list = list.child(el);
         }
+        if empty {
+            list = list.child(
+                div()
+                    .px(px(16.0))
+                    .py_2()
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child("No projects yet. Add a Git repository to start."),
+            );
+        }
+        let header = h_flex()
+            .h(px(40.0))
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .pl(px(16.0))
+            .pr(px(9.0))
+            .child(
+                div()
+                    .text_size(px(META_FONT_SIZE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child("Projects"),
+            )
+            .child(
+                icon_button("add-project", IconName::FolderPlus)
+                    .tooltip("Add project")
+                    .disabled(!git_ok)
+                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.add_project_via_picker(cx))),
+            );
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -265,17 +320,7 @@ impl Render for SidebarView {
             .on_action(cx.listener(|this, _: &ExpandRow, _, cx| this.set_project_expanded(true, cx)))
             .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.set_project_expanded(false, cx)))
             .on_action(cx.listener(|this, _: &ActivateRow, _, cx| this.activate(cx)))
-            .child(
-                div().p_2().child(
-                    Button::new("add-project")
-                        .small()
-                        .label("+ Add Project")
-                        .disabled(!git_ok)
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |s, cx| s.add_project_via_picker(cx))
-                        }),
-                ),
-            )
+            .child(header)
             .child(
                 div()
                     .id("sidebar-rows")

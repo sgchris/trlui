@@ -4,9 +4,10 @@ pub mod quit;
 pub mod sidebar;
 pub mod workspace;
 
+use gpui_kit_assets::IconName;
 use gpui::{Styled as _, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Icon, IconName};
+use gpui_component::Icon;
 
 use crate::theme::color;
 

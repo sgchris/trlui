@@ -1,28 +1,44 @@
 use std::time::Duration;
 
+use gpui_kit_assets::IconName;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
     div, px,
 };
 use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::h_flex;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
-use super::{RenameTarget, Renaming, RowKey, SidebarView, archived_label, archived_sessions, row_shell};
+use super::{
+    RenameTarget, Renaming, RowKey, SidebarView, archived_label, archived_sessions, rail_cell,
+    row_body, row_shell,
+};
 use crate::state::{ActiveView, TerminalRowId};
-use crate::theme::{Status, color, tokens};
-use crate::ui::modals;
+use crate::theme::{META_FONT_SIZE, Status, color, tokens};
+use crate::ui::{icon, icon_button, modals};
 
-pub(super) fn status_glyph(s: Status) -> &'static str {
-    match s {
-        Status::Idle => "●",
-        Status::Running => "◉",
-        Status::Waiting => "◐",
-        Status::Error => "✕",
+/// The session's node on the branch rail: its shape and colour are the status.
+fn status_node(id: &SessionId, status: Status) -> AnyElement {
+    let dot = || div().size(px(9.0)).rounded_full();
+    match status {
+        Status::Idle => dot()
+            .border_2()
+            .border_color(color(status.hex()))
+            .bg(color(tokens::CHROME))
+            .into_any_element(),
+        Status::Running => dot()
+            .bg(color(status.hex()))
+            .with_animation(
+                format!("pulse-{id}"),
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                |el, t| el.opacity(0.4 + 0.6 * (1.0 - (2.0 * t - 1.0).abs())),
+            )
+            .into_any_element(),
+        Status::Waiting => dot().bg(color(status.hex())).into_any_element(),
+        Status::Error => icon(IconName::CircleX, status.hex()).size(px(14.0)).into_any_element(),
     }
 }
 
@@ -110,7 +126,7 @@ impl SidebarView {
                 .child(Input::new(&r.input).small())
                 .into_any_element()
         } else {
-            let mut n = div().flex_1().min_w_0().truncate().child(format!("✦ {title}"));
+            let mut n = div().flex_1().min_w_0().truncate().child(title);
             if archived {
                 n = n.text_color(color(tokens::TEXT_MUTED));
             }
@@ -118,66 +134,67 @@ impl SidebarView {
         };
         let actions = if archived {
             h_flex()
-                .gap_0p5()
                 .child(
-                    Button::new(format!("unarch-{id}"))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .label("Unarchive")
+                    icon_button(format!("unarch-{id}"), IconName::ArchiveRestore)
+                        .tooltip("Unarchive")
                         .on_click({
                             let (s, id) = (state.clone(), id.clone());
-                            move |_, _, cx| s.update(cx, |s, cx| s.unarchive_session(&id, cx))
+                            move |_, _, cx| {
+                                cx.stop_propagation();
+                                s.update(cx, |s, cx| s.unarchive_session(&id, cx))
+                            }
                         }),
                 )
                 .child(
-                    Button::new(format!("del-sess-{id}"))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .label("Delete Permanently")
+                    icon_button(format!("del-sess-{id}"), IconName::Trash)
+                        .tooltip("Delete permanently")
                         .on_click({
                             let (s, id) = (state.clone(), id.clone());
                             move |_, window, cx| {
+                                cx.stop_propagation();
                                 modals::confirm::open_delete_session(s.clone(), id.clone(), window, cx)
                             }
                         }),
                 )
-                .into_any_element()
         } else {
-            let btn = Button::new(format!("arch-{id}"))
-                .ghost()
-                .compact()
-                .xsmall()
-                .label("⤓")
-                .tooltip("Archive")
-                .on_click({
-                    let (s, id) = (state.clone(), id.clone());
-                    move |_, _, cx| s.update(cx, |s, cx| s.archive_session(&id, cx))
-                });
-            h_flex()
-                .child(btn)
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
-                .into_any_element()
+            h_flex().child(
+                icon_button(format!("arch-{id}"), IconName::Archive)
+                    .tooltip("Archive")
+                    .on_click({
+                        let (s, id) = (state.clone(), id.clone());
+                        move |_, _, cx| {
+                            cx.stop_propagation();
+                            s.update(cx, |s, cx| s.archive_session(&id, cx))
+                        }
+                    }),
+            )
         };
-        let mut row = row_shell(group, 40.0, selected, focused).h(px(24.0)).child(name);
-        if !archived {
-            let glyph = div()
-                .text_xs()
-                .text_color(color(status.hex()))
-                .child(status_glyph(status));
-            row = if status == Status::Running {
-                row.child(glyph.with_animation(
-                    format!("pulse-{id}"),
-                    Animation::new(Duration::from_millis(1200)).repeat(),
-                    |el, t| el.opacity(0.4 + 0.6 * (1.0 - (2.0 * t - 1.0).abs())),
-                ))
-            } else {
-                row.child(glyph)
-            };
+        let actions = actions.invisible().group_hover(group.clone(), |s| s.visible());
+        let node = if archived {
+            icon(IconName::Archive, tokens::TEXT_MUTED).size(px(14.0)).into_any_element()
+        } else {
+            status_node(id, status)
+        };
+        let mut body = row_body(group.clone(), selected, focused)
+            .h(px(30.0))
+            .pl(px(8.0))
+            .child(name);
+        if !archived && status == Status::Waiting {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .px(px(8.0))
+                    .rounded_full()
+                    .bg(color(tokens::WARNING_BG))
+                    .text_size(px(META_FONT_SIZE))
+                    .text_color(color(tokens::WARNING_TEXT))
+                    .child("Reply"),
+            );
         }
-        row.child(actions)
+        row_shell(group)
+            .h(px(32.0))
+            .child(rail_cell(node))
+            .child(body.child(actions))
             .on_click({
                 let (s, v, id) = (state.clone(), view.clone(), id.clone());
                 move |ev, window, cx| {
@@ -288,17 +305,13 @@ impl SidebarView {
                 .child(Input::new(&r.input).small())
                 .into_any_element()
         } else {
-            let mut n = div().flex_1().min_w_0().truncate().child(format!(">_ {}", t.title));
+            let mut n = div().flex_1().min_w_0().truncate().child(t.title.clone());
             if t.exited {
                 n = n.text_color(color(tokens::TEXT_MUTED));
             }
             n.into_any_element()
         };
-        let close = Button::new(format!("close-term-{wid}-{}", tid.0))
-            .ghost()
-            .compact()
-            .xsmall()
-            .label("×")
+        let close = icon_button(format!("close-term-{wid}-{}", tid.0), IconName::Close)
             .tooltip("Close terminal")
             .on_click({
                 let s = state.clone();
@@ -307,15 +320,20 @@ impl SidebarView {
                     request_close_terminal(s.clone(), tid, window, cx);
                 }
             });
-        row_shell(group.clone(), 40.0, selected, focused)
-            .h(px(24.0))
+        let body = row_body(group.clone(), selected, focused)
+            .h(px(30.0))
+            .pl(px(8.0))
             .child(name)
             .child(
                 h_flex()
                     .child(close)
                     .invisible()
-                    .group_hover(group, |s| s.visible()),
-            )
+                    .group_hover(group.clone(), |s| s.visible()),
+            );
+        row_shell(group)
+            .h(px(32.0))
+            .child(rail_cell(icon(IconName::SquareTerminal, tokens::TEXT_MUTED).size(px(14.0))))
+            .child(body)
             .on_click({
                 let (s, v) = (state.clone(), view.clone());
                 move |ev, window, cx| {
@@ -367,10 +385,17 @@ impl SidebarView {
         let focused =
             self.focused_row.as_ref() == Some(&RowKey::Archived(pid.clone(), wid.clone()));
         let state = self.app_state.clone();
-        row_shell(format!("row-arch-{wid}"), 40.0, false, focused)
-            .h(px(22.0))
+        let group = format!("row-arch-{wid}");
+        let chevron = if shown { IconName::ChevronDown } else { IconName::ChevronRight };
+        let body = row_body(group.clone(), false, focused)
+            .h(px(28.0))
+            .pl(px(8.0))
             .text_color(color(tokens::TEXT_MUTED))
-            .child(format!("{} {label}", if shown { "▾" } else { "▸" }))
+            .child(label);
+        row_shell(group)
+            .h(px(30.0))
+            .child(rail_cell(icon(chevron, tokens::TEXT_MUTED).size(px(14.0))))
+            .child(body)
             .on_click({
                 let (p, w) = (pid.clone(), wid.clone());
                 move |_, _, cx| state.update(cx, |s, cx| s.toggle_show_archived(&p, &w, cx))

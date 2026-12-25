@@ -1,6 +1,7 @@
+use gpui_kit_assets::IconName;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -8,10 +9,10 @@ use gpui_component::h_flex;
 use gpui_component::tooltip::Tooltip;
 use trlui_core::ids::{ProjectId, WorktreeId};
 
-use super::{RowKey, SidebarView, branch_label, row_shell};
+use super::{RowKey, SidebarView, branch_label, row_body, row_shell};
 use crate::state::ActiveView;
-use crate::theme::{color, tokens};
-use crate::ui::modals;
+use crate::theme::{META_FONT_SIZE, color, tokens};
+use crate::ui::{icon, icon_button, modals};
 
 impl SidebarView {
     pub(super) fn render_worktree_row(
@@ -60,7 +61,7 @@ impl SidebarView {
         let mut path_el = div()
             .id(format!("wtpath-{wid}"))
             .truncate()
-            .text_xs()
+            .text_size(px(META_FONT_SIZE))
             .text_color(color(tokens::TEXT_MUTED))
             .child(path)
             .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
@@ -73,7 +74,7 @@ impl SidebarView {
             .min_w_0()
             .flex()
             .flex_col()
-            .py_1()
+            .py(px(3.0))
             .child(name)
             .child(path_el);
 
@@ -82,7 +83,7 @@ impl SidebarView {
                 .gap_0p5()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(META_FONT_SIZE))
                         .text_color(color(tokens::TEXT_MUTED))
                         .child("Missing"),
                 )
@@ -122,11 +123,7 @@ impl SidebarView {
             let mut icons = h_flex()
                 .gap_0p5()
                 .child(
-                    Button::new(format!("ns-{wid}"))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .label("+✦")
+                    icon_button(format!("ns-{wid}"), IconName::MessageSquarePlus)
                         .tooltip("New session")
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
@@ -140,11 +137,7 @@ impl SidebarView {
                         }),
                 )
                 .child(
-                    Button::new(format!("nt-{wid}"))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .label("+>_")
+                    icon_button(format!("nt-{wid}"), IconName::SquareTerminal)
                         .tooltip("New terminal")
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
@@ -153,11 +146,7 @@ impl SidebarView {
                 );
             if !is_main {
                 icons = icons.child(
-                    Button::new(format!("del-{wid}"))
-                        .ghost()
-                        .compact()
-                        .xsmall()
-                        .label("🗑")
+                    icon_button(format!("del-{wid}"), IconName::Trash)
                         .tooltip("Delete worktree")
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
@@ -180,9 +169,20 @@ impl SidebarView {
             }
         };
 
-        row_shell(group, 22.0, selected, focused)
+        let branch = div()
+            .w(px(30.0))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(icon(IconName::GitBranch, tokens::TEXT_MUTED));
+        let body = row_body(group.clone(), selected, focused)
+            .pr(px(2.0))
+            .child(branch)
             .child(text)
-            .child(icons)
+            .child(icons);
+        row_shell(group)
+            .pt(px(4.0))
+            .child(body)
             .on_click({
                 let (s, p, w) = (state, pid.clone(), wid.clone());
                 move |_, _, cx| {

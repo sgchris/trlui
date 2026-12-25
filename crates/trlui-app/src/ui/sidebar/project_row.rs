@@ -1,17 +1,17 @@
+use gpui_kit_assets::IconName;
 use gpui::{
     AppContext as _, Focusable as _,
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::Sizable as _;
 use trlui_core::ids::ProjectId;
 
-use super::{RenameTarget, Renaming, RowKey, SidebarView, row_shell};
+use super::{RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
 use crate::theme::{color, tokens};
-use crate::ui::modals;
+use crate::ui::{icon, icon_button, modals};
 
 impl SidebarView {
     pub(super) fn start_rename(&mut self, pid: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
@@ -90,15 +90,14 @@ impl SidebarView {
 
         let chevron = div()
             .id(format!("chev-{pid}"))
-            .w(px(14.0))
-            .text_color(color(tokens::TEXT_MUTED))
-            .child(if missing {
-                " "
-            } else if expanded {
-                "▾"
-            } else {
-                "▸"
-            })
+            .w(px(30.0))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .children((!missing).then(|| {
+                let name = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+                icon(name, tokens::TEXT_MUTED)
+            }))
             .on_click({
                 let (state, pid) = (state.clone(), pid.clone());
                 move |_, _, cx| {
@@ -145,8 +144,9 @@ impl SidebarView {
             t.into_any_element()
         };
 
-        let mut row = row_shell(format!("row-proj-{pid}"), 0.0, false, focused)
-            .h(px(28.0))
+        let group = format!("row-proj-{pid}");
+        let mut row = row_body(group.clone(), false, focused)
+            .h(px(32.0))
             .child(chevron)
             .child(title);
         if missing {
@@ -158,11 +158,7 @@ impl SidebarView {
             );
         } else {
             row = row.child(
-                Button::new(format!("add-wt-{pid}"))
-                    .ghost()
-                    .compact()
-                    .small()
-                    .label("+")
+                icon_button(format!("add-wt-{pid}"), IconName::Plus)
                     .tooltip("Add worktree")
                     .dropdown_menu({
                         let (state, pid) = (state.clone(), pid.clone());
@@ -183,12 +179,9 @@ impl SidebarView {
                     }),
             );
         }
-        row.child(
-            Button::new(format!("more-proj-{pid}"))
-                .ghost()
-                .compact()
-                .small()
-                .label("⋯")
+        let row = row.child(
+            icon_button(format!("more-proj-{pid}"), IconName::Ellipsis)
+                .tooltip("Project actions")
                 .dropdown_menu({
                     let (state, pid, view) = (state.clone(), pid.clone(), view.clone());
                     move |menu, _, _| {
@@ -214,7 +207,7 @@ impl SidebarView {
                         ))
                     }
                 }),
-        )
-        .into_any_element()
+        );
+        row_shell(group).pt(px(4.0)).child(row).into_any_element()
     }
 }
