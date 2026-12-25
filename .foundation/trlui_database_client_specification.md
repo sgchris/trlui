@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 5 · 2026-12-25 · Status: **approved, not yet implemented**
+Spec revision 6 · 2026-12-26 · Status: **implemented**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -53,7 +53,8 @@ New crate **`crates/trlui-db`**: headless, depends on `trlui-core`, and never on
 | `sqlx` **0.9.1**, `default-features = false`, features `runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres` | `trlui-db` | Drivers. SQLite is bundled. |
 | `futures-util` **0.3** | `trlui-db` | Reading row streams. |
 | `url` **2** | `trlui-db` | Parsing a pasted `postgres://` URL. |
-| `gpui-component` feature `tree-sitter-json` | `trlui-app` | JSON highlighting. SQL uses Trlui's own lexer (§5.2). |
+| `gpui-component` feature `tree-sitter` | `trlui-app` | JSON highlighting. SQL uses Trlui's own lexer (§5.2). |
+| `lsp-types` **0.97** | `trlui-app` | The editor's completion items. |
 
 ### 2.3 Modules
 ```text
@@ -211,6 +212,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | `Up` / `Down` | Move through suggestions while they are open |
 | `Ctrl+Space` | Show suggestions |
 | `Escape` | Close suggestions |
+| Deleting inside a word | The suggestions follow, opening if they were closed |
 | `Ctrl+.` (`Cmd+.`) | Stop the running query |
 
 The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds both keys in a deeper key context for this editor: with the list open, `Tab` passes the component's accept action to `route_overlay_action`, and indents if that reports nothing open; `Enter` calls `dismiss_completion_overlay` and then inserts a line.
@@ -532,7 +534,7 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 | 6 | PostgreSQL: the cursor steps in §6.5 work through `raw_sql` | Confirmed on PostgreSQL 18.2 |
 | 7 | PostgreSQL: `pg_cancel_backend` from a second connection stops the query and leaves the first usable | Confirmed on PostgreSQL 18.2 |
 | 8 | PostgreSQL: the transaction test in §6.6 | Confirmed on PostgreSQL 18.2 |
-| 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Highlighter, gutter marks and keys confirmed in `gpui` tests; per-line backgrounds **not run** (task 14) |
+| 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Highlighter, gutter marks and keys confirmed in `gpui` tests; per-line backgrounds accepted by the component, **not checked on screen** |
 
 `sqlx`'s own `is_in_transaction()` doesn't notice a `BEGIN` sent as SQL, so it must not be used.
 

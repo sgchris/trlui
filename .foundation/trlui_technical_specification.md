@@ -371,6 +371,8 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+.` | Stop the running Claude turn (Database tab: the running query). |
 | `Cmd+1`, `Cmd+2`, … | Switch tabs, in the order shown. |
 | `Cmd+Enter` | Database tab: run the query at the caret. |
+| `Tab`, `Ctrl+Space` | Database editor: accept a suggestion, show suggestions (database spec §5.1, §7). |
+| Arrows, `Shift`+arrows, `Cmd+A`, `Cmd+C`, `Enter`, `Escape` | Database results grid: select, copy, open and close a value (database spec §8.3, §9). |
 | `Cmd+W` / `Cmd+Q` | Close the window / quit. Trlui is single-window, so closing the window quits through §11.2. |
 
 Off macOS these use `Ctrl+Shift+<letter>`, `Ctrl+.`, `Ctrl+1`… and `Ctrl+Enter`, and do not fire while a terminal has focus (§7.5).
@@ -628,7 +630,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
 ### 11.2 Quit
 The window frame runs this over all screens (§7):
 1. If any screen has unfinished work, ask once, naming all of it. For Claude sessions alone: "N Claude sessions are still working. Quit anyway?"
-2. Shut every screen down in parallel (AI Sessions stops each Claude process and terminal, §11.1; Database closes its connections). The total wait is bounded at 6 s; a screen that doesn't finish is killed without holding up the others.
+2. Shut every screen down in parallel (AI Sessions stops each Claude process and terminal, §11.1; Database cancels its queries and downloads, waits up to 2 s for them, and closes its connections; a download removes its `.part` file). The total wait is bounded at 6 s; a screen that doesn't finish is killed without holding up the others.
 3. Every screen saves its own files synchronously (`config.json`; the database files). Then remove the socket file and release the lock.
 
 ---
