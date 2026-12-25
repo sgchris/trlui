@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, Focusable as _, InteractiveElement,
@@ -24,6 +25,9 @@ use gpui_kit_assets::IconName;
 use crate::state::AppState;
 use crate::state::registry::same_dir;
 use crate::theme::{Status, color, tokens};
+
+/// Rows the dropdown offers at once; the search reaches the rest.
+const SHOWN_MAX: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttachCandidate {
@@ -82,6 +86,27 @@ pub fn rank(query: &str, cands: &[AttachCandidate]) -> Vec<usize> {
     scored.into_iter().map(|(i, _)| i).collect()
 }
 
+/// When the worktree's HEAD last moved (commit, checkout, creation).
+fn last_activity(worktree: &Path) -> Option<SystemTime> {
+    let link = std::fs::read_to_string(worktree.join(".git")).ok()?;
+    let git_dir = worktree.join(link.strip_prefix("gitdir:")?.trim());
+    ["logs/HEAD", "HEAD"]
+        .iter()
+        .find_map(|f| std::fs::metadata(git_dir.join(f)).ok()?.modified().ok())
+}
+
+/// Most recently active first; unknown times keep their order at the end.
+fn newest_first(cands: &mut [AttachCandidate], time: impl Fn(&Path) -> Option<SystemTime>) {
+    cands.sort_by_cached_key(|c| std::cmp::Reverse(time(&c.path)));
+}
+
+/// What the dropdown lists for `query`.
+fn dropdown(query: &str, cands: &[AttachCandidate]) -> Vec<usize> {
+    let mut shown = rank(query, cands);
+    shown.truncate(SHOWN_MAX);
+    shown
+}
+
 pub struct AttachWorktreeModal {
     app_state: Entity<AppState>,
     project_id: ProjectId,
@@ -101,52 +126,33 @@ pub fn open(state: Entity<AppState>, pid: ProjectId, window: &mut Window, cx: &m
     };
     let paths = state.read(cx).paths().clone();
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter worktrees"));
-    let handle = input.read(cx).focus_handle(cx);
     let modal = cx.new(|cx| {
-        let mut m = AttachWorktreeModal {
-            app_state: state,
-            project_id: pid,
-            input: input.clone(),
-            loaded: false,
-            all: Vec::new(),
-            shown: Vec::new(),
-            cursor: 0,
-            error: None,
-            _task: None,
-            _sub: None,
-        };
+        let mut m = AttachWorktreeModal::new(state, pid, input.clone());
         m._task = Some(cx.spawn(async move |this: gpui::WeakEntity<AttachWorktreeModal>, cx| {
             let res = cx
                 .background_spawn(async move {
                     let records = git.list_worktrees(&project.root_path).await?;
-                    Ok::<_, trlui_core::git::GitError>(candidates(
-                        &records,
-                        &project,
-                        same_dir,
-                        |p| paths.shorten_tilde(p),
-                    ))
+                    let mut found =
+                        candidates(&records, &project, same_dir, |p| paths.shorten_tilde(p));
+                    newest_first(&mut found, last_activity);
+                    Ok::<_, trlui_core::git::GitError>(found)
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                this.loaded = true;
-                match res {
-                    Ok(c) => {
-                        this.shown = (0..c.len()).collect();
-                        this.all = c;
-                    }
-                    Err(e) => this.error = Some(e.to_string()),
-                }
-                cx.notify();
-            })
+            this.update(cx, |this, cx| this.loaded(res.map_err(|e| e.to_string()), cx))
             .ok();
         }));
         m
     });
+    show(modal, input, window, cx);
+}
+
+fn show(modal: Entity<AttachWorktreeModal>, input: Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let handle = input.read(cx).focus_handle(cx);
     modal.update(cx, |m, cx| {
         let sub = cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::Change => {
-                    this.shown = rank(&input.read(cx).value(), &this.all);
+                    this.shown = dropdown(&input.read(cx).value(), &this.all);
                     this.cursor = 0;
                     cx.notify();
                 }
@@ -166,6 +172,33 @@ pub fn open(state: Entity<AppState>, pid: ProjectId, window: &mut Window, cx: &m
 }
 
 impl AttachWorktreeModal {
+    fn new(app_state: Entity<AppState>, project_id: ProjectId, input: Entity<InputState>) -> Self {
+        Self {
+            app_state,
+            project_id,
+            input,
+            loaded: false,
+            all: Vec::new(),
+            shown: Vec::new(),
+            cursor: 0,
+            error: None,
+            _task: None,
+            _sub: None,
+        }
+    }
+
+    fn loaded(&mut self, res: Result<Vec<AttachCandidate>, String>, cx: &mut Context<Self>) {
+        self.loaded = true;
+        match res {
+            Ok(c) => {
+                self.all = c;
+                self.shown = dropdown(&self.input.read(cx).value(), &self.all);
+            }
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
+    }
+
     fn attach_at(&mut self, pos: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self
             .shown
@@ -229,7 +262,16 @@ impl Render for AttachWorktreeModal {
                 .child(div().text_color(muted).child("No other worktrees to attach."))
                 .into_any_element();
         }
-        let mut list = v_flex().id("attach-list").max_h(px(280.0)).overflow_y_scroll();
+        if self.shown.is_empty() {
+            return col
+                .child(div().text_color(muted).child("No matching worktrees."))
+                .into_any_element();
+        }
+        let mut list = v_flex()
+            .p_1()
+            .border_1()
+            .border_color(color(tokens::BORDER))
+            .rounded(px(6.0));
         for (pos, &i) in self.shown.iter().enumerate() {
             let c = &self.all[i];
             let selected = pos == self.cursor;
@@ -239,6 +281,8 @@ impl Render for AttachWorktreeModal {
                 .gap_2()
                 .px_2()
                 .py_1()
+                .rounded(px(6.0))
+                .cursor_pointer()
                 .justify_between()
                 .child(
                     v_flex()
@@ -246,10 +290,13 @@ impl Render for AttachWorktreeModal {
                         .child(div().font_weight(FontWeight::MEDIUM).truncate().child(c.label.clone()))
                         .child(div().text_size(gpui::px(META_FONT_SIZE)).text_color(muted).truncate().child(c.tilde.clone())),
                 )
+                .debug_selector(move || format!("attach-row-{pos}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.attach_at(pos, window, cx)));
-            if selected {
-                row = row.bg(color(tokens::SELECTION_BG));
-            }
+            row = if selected {
+                row.bg(color(tokens::SELECTION_BG))
+            } else {
+                row.hover(|s| s.bg(color(tokens::HOVER)))
+            };
             if let Some(reason) = &c.locked {
                 let tip = reason.clone().unwrap_or_else(|| "Locked".into());
                 row = row.child(
@@ -262,6 +309,18 @@ impl Render for AttachWorktreeModal {
             list = list.child(row);
         }
         col = col.child(list);
+        if self.all.len() > SHOWN_MAX {
+            col = col.child(
+                div()
+                    .text_size(px(META_FONT_SIZE))
+                    .text_color(muted)
+                    .child(format!(
+                        "Showing {} of {}. Type to search all.",
+                        self.shown.len(),
+                        self.all.len()
+                    )),
+            );
+        }
         col.into_any_element()
     }
 }
@@ -269,6 +328,10 @@ impl Render for AttachWorktreeModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use gpui::{TestAppContext, VisualTestContext};
+    use trlui_core::config::Config;
+    use trlui_core::paths::TrluiPaths;
     use trlui_core::config::Worktree;
     use trlui_core::ids::WorktreeId;
 
@@ -292,6 +355,96 @@ mod tests {
             tilde: tilde.into(),
             locked: None,
         }
+    }
+
+    fn shown_modal<'a>(
+        cx: &'a mut TestAppContext,
+        base: &Path,
+        cands: Vec<AttachCandidate>,
+    ) -> (Entity<AttachWorktreeModal>, &'a mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let paths = TrluiPaths::from_base(base.to_path_buf());
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| gpui::Empty);
+            gpui_component::Root::new(view, window, cx)
+        });
+        let modal = cx.update(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(paths, Config::default(), cx));
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let modal =
+                cx.new(|_| AttachWorktreeModal::new(app_state, ProjectId::new(), input.clone()));
+            show(modal.clone(), input, window, cx);
+            modal
+        });
+        cx.update(|_, cx| modal.update(cx, |m, cx| m.loaded(Ok(cands), cx)));
+        draw(cx);
+        (modal, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn rows_are_visible_under_the_input(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, cx) = shown_modal(cx, tmp.path(), vec![cand("a", "~/a"), cand("b", "~/b")]);
+        for row in ["attach-row-0", "attach-row-1"] {
+            let b = cx.debug_bounds(row).expect("row is painted");
+            assert!(b.size.height >= px(28.0), "{row}: {b:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn dropdown_offers_at_most_five_and_search_reaches_the_rest(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cands = ["a", "b", "c", "d", "e", "f", "zebra"]
+            .map(|n| cand(n, &format!("~/{n}")))
+            .to_vec();
+        let (modal, cx) = shown_modal(cx, tmp.path(), cands);
+        assert!(cx.debug_bounds("attach-row-4").is_some());
+        assert!(cx.debug_bounds("attach-row-5").is_none());
+
+        cx.simulate_input("zebra");
+        draw(cx);
+        let shown = cx.update(|_, cx| modal.read(cx).shown.clone());
+        assert_eq!(shown, vec![6]);
+    }
+
+    #[test]
+    fn newest_first_puts_unknown_times_last() {
+        let at = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let mut c = vec![cand("old", "~/old"), cand("unknown", "~/u"), cand("new", "~/new")];
+        newest_first(&mut c, |p| match p.to_str().unwrap() {
+            "~/old" => Some(at(1)),
+            "~/new" => Some(at(2)),
+            _ => None,
+        });
+        assert_eq!(
+            c.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            ["new", "old", "unknown"]
+        );
+    }
+
+    #[test]
+    fn last_activity_reads_the_git_dir_the_worktree_points_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let admin = tmp.path().join("admin");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(admin.join("logs")).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        assert_eq!(last_activity(&wt), None);
+
+        let log = std::fs::File::create(admin.join("logs/HEAD")).unwrap();
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        log.set_modified(when).unwrap();
+        assert_eq!(last_activity(&wt), Some(when));
     }
 
     #[test]

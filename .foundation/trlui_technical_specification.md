@@ -179,7 +179,7 @@ All commands run with the resolved environment (§3.3), `GIT_TERMINAL_PROMPT=0`,
 ### 5.4 Attaching Existing Worktrees (`+` → Attach Existing Worktree…)
 1. Run `git -C <main> worktree list --porcelain -z`.
 2. Exclude the main worktree, `prunable` and `bare` records, and worktrees already in the project.
-3. Show a fuzzy-searchable list (`nucleo-matcher` over branch and path). Each row shows the branch, or `(detached at <short-sha>)`, the tilde-shortened path, and a 🔒 for locked worktrees.
+3. Show a search input with a dropdown of at most 5 worktrees, most recently active (HEAD last moved) first. Typing fuzzy-searches all of them (`nucleo-matcher` over branch and path). Each row shows the branch, or `(detached at <short-sha>)`, the tilde-shortened path, and a 🔒 for locked worktrees.
 4. Selecting a row attaches the worktree with `created_by_trlui: false` and `owns_branch: false`.
 
 ### 5.5 Deleting a Worktree
