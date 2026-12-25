@@ -96,6 +96,14 @@ pub fn key_action(ks: &Keystroke, mode: TermMode) -> KeyAction {
             _ => KeyAction::Propagate,
         };
     }
+    // Copy and paste as other terminals bind them; `ctrl-c` stays the interrupt.
+    match key {
+        "c" if m.control && m.shift && !m.alt => return KeyAction::Copy,
+        "v" if m.control && m.shift && !m.alt => return KeyAction::Paste,
+        "insert" if m.control && !m.shift => return KeyAction::Copy,
+        "insert" if m.shift && !m.control => return KeyAction::Paste,
+        _ => {}
+    }
     let alt_only = m.alt && !m.control;
     let named: Option<Vec<u8>> = match key {
         "enter" => Some(with_alt_prefix(vec![b'\r'], alt_only)),
@@ -338,6 +346,17 @@ mod tests {
         assert_eq!(key_action(&ks("cmd-v"), n), KeyAction::Paste);
         for k in ["cmd-n", "cmd-t", "cmd-b", "cmd-w", "cmd-q", "cmd-."] {
             assert_eq!(key_action(&ks(k), n), KeyAction::Propagate, "{k}");
+        }
+    }
+
+    #[test]
+    fn terminal_copy_and_paste_chords() {
+        let n = TermMode::empty();
+        for k in ["ctrl-shift-c", "ctrl-insert"] {
+            assert_eq!(key_action(&ks(k), n), KeyAction::Copy, "{k}");
+        }
+        for k in ["ctrl-shift-v", "shift-insert"] {
+            assert_eq!(key_action(&ks(k), n), KeyAction::Paste, "{k}");
         }
     }
 

@@ -352,7 +352,7 @@ The panel has a header with the session title, the session state and the live br
 
 ### 7.5 Main Panel: Terminal View
 - Renders the `alacritty_terminal` grid on a GPUI canvas in the monospace font, with 10,000 lines of scrollback.
-- **Input:** all keys are passed through, including `Ctrl+C`, which sends `ETX`. `Cmd+C` copies the selection, or does nothing if nothing is selected. `Cmd+V` pastes, using bracketed paste if the shell has enabled it. Mouse selection and scroll-wheel scrollback are supported, and mouse events are forwarded when the app enables mouse mode.
+- **Input:** while the terminal has focus, all keys are passed through, ahead of app and widget key bindings (`Tab`, `Shift+Tab`, `Escape`, `Ctrl` chords), including `Ctrl+C`, which sends `ETX`. Only `Cmd` chords stay with the app; click elsewhere to move focus out. `Ctrl+Shift+C` / `Ctrl+Insert` copy and `Ctrl+Shift+V` / `Shift+Insert` paste. `Cmd+C` copies the selection, or does nothing if nothing is selected. `Cmd+V` pastes, using bracketed paste if the shell has enabled it. Mouse selection and scroll-wheel scrollback are supported, and mouse events are forwarded when the app enables mouse mode.
 - **Resize:** whenever the pane size changes, compute rows and columns from the cell size and resize the PTY.
 - **Status bar:** the same 28 px bar as §7.4, with `📁 <worktree path>`, `⎇ <branch>`, and `PID <n>` or `exited <code>`.
 
@@ -364,6 +364,8 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+B` | Toggle the sidebar. |
 | `Cmd+.` | Stop the running Claude turn. |
 | `Cmd+W` / `Cmd+Q` | Close the window / quit. Trlui is single-window, so closing the window quits through §11.2. |
+
+Off macOS these use `Ctrl+Shift+<letter>` and `Ctrl+.`, and do not fire while a terminal has focus (§7.5).
 
 ---
 

@@ -13,7 +13,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::selection::SelectionType;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px,
 };
@@ -71,7 +71,19 @@ impl TerminalView {
         let font = gpui::font(family);
         let metrics = Some(measure(window, &font));
         let focus = cx.focus_handle();
+        // Ahead of key bindings, so a focused terminal gets Tab, Escape and every
+        // other key the app or its widgets have bound.
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |ev, window, cx| {
+            this.update(cx, |this, cx| {
+                if this.focus.is_focused(window) {
+                    this.on_key(&ev.keystroke, cx);
+                }
+            })
+            .ok();
+        });
         let subs = vec![
+            keys,
             cx.observe(&entity, |_, _, cx| cx.notify()),
             cx.observe(&app_state, |_, _, cx| cx.notify()),
             cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
@@ -148,10 +160,11 @@ impl TerminalView {
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Stops the keystroke unless it is left to the app.
+    fn on_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
         let mode = self.entity.read(cx).mode();
         let running = self.entity.read(cx).status().is_running();
-        match key_action(&ev.keystroke, mode) {
+        match key_action(keystroke, mode) {
             KeyAction::Send(bytes) => {
                 if running {
                     self.entity.update(cx, |e, _| e.write(bytes));
@@ -348,7 +361,6 @@ impl Render for TerminalView {
             .bg(color(palette::DEFAULT_BG))
             .key_context("Terminal")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             // The Edit menu. Elsewhere `ctrl-c` is bound to Copy and must reach the shell.
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
                 if cfg!(target_os = "macos") {
@@ -440,5 +452,74 @@ impl Render for TerminalView {
             .bg(color(tokens::SURFACE))
             .child(area)
             .child(status_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::Quit;
+    use crate::state::terminal_pty::SpawnSpec;
+    use gpui::{AppContext as _, KeyBinding, TestAppContext, actions};
+    use trlui_core::config::Config;
+    use trlui_core::paths::TrluiPaths;
+
+    actions!(terminal_test, [Probe]);
+
+    #[gpui::test]
+    fn focused_terminal_takes_keys_before_app_bindings(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = TrluiPaths::from_base(tmp.path().to_path_buf());
+        let hits = Rc::new(Cell::new(0));
+        let quits = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::actions::bind_keys(cx);
+            cx.bind_keys(
+                ["tab", "shift-tab", "escape", "ctrl-shift-t", "ctrl-."]
+                    .map(|k| KeyBinding::new(k, Probe, None)),
+            );
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            let h = hits.clone();
+            cx.on_action(move |_: &Probe, _| h.set(h.get() + 1));
+            let q = quits.clone();
+            cx.on_action(move |_: &Quit, _| q.set(q.get() + 1));
+        });
+        let mut terminal = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(paths, Config::default(), cx));
+            // A shell that can't start: keys are routed the same, without a PTY.
+            let spec = SpawnSpec {
+                program: tmp.path().join("no-shell"),
+                args: Vec::new(),
+                cwd: tmp.path().to_path_buf(),
+                env: Default::default(),
+                cols: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            };
+            let entity = cx.new(|cx| TerminalEntity::new(crate::state::TerminalRowId(1), "t".into(), 1, spec, cx));
+            let view = cx.new(|cx| TerminalView::new(app_state, entity, window, cx));
+            terminal = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let terminal = terminal.unwrap();
+        cx.update(|window, cx| {
+            terminal.update(cx, |t, cx| t.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        cx.simulate_keystrokes("tab shift-tab escape ctrl-shift-t ctrl-.");
+        assert_eq!(hits.get(), 0, "app bindings took keys from the terminal");
+        cx.simulate_keystrokes("cmd-q");
+        assert_eq!(quits.get(), 1, "platform chords stay with the app");
+
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab");
+        assert_eq!(hits.get(), 1, "an unfocused terminal must not take keys");
     }
 }
