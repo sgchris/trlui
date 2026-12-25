@@ -18,6 +18,7 @@ use trlui_db::model::{ErrorKind, TxState};
 use super::connection_form::{self, FormMode};
 use super::editor::{RunQuery, SqlEditor, SqlEditorEvent, StopQuery};
 use super::login_dialog;
+use super::results::{ResultsEvent, ResultsView};
 use super::session::{Activity, ConnState, DbSession, RunRequest};
 use super::state::DbState;
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
@@ -43,6 +44,7 @@ pub struct DatabaseView {
     focus: FocusHandle,
     pub(super) editors: HashMap<ConnectionId, Entity<SqlEditor>>,
     editor_subs: HashMap<ConnectionId, Subscription>,
+    results: HashMap<ConnectionId, (EntityId, Entity<ResultsView>, Subscription)>,
     /// The sessions being watched, by connection.
     watched: HashMap<ConnectionId, (EntityId, Subscription)>,
     /// A login dialog was already opened for this connection's failure.
@@ -69,6 +71,7 @@ impl DatabaseView {
             focus: cx.focus_handle(),
             editors: HashMap::new(),
             editor_subs: HashMap::new(),
+            results: HashMap::new(),
             watched: HashMap::new(),
             asked_login: None,
             split: cx.new(|_| ResizableState::default()),
@@ -291,12 +294,53 @@ impl DatabaseView {
         Some(editor)
     }
 
+    /// The results of the session, created on first use.
+    fn results(
+        &mut self,
+        session: &Entity<DbSession>,
+        editor: &Entity<SqlEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ResultsView> {
+        let id = session.read(cx).config().id.clone();
+        if let Some((of, results, _)) = self.results.get(&id)
+            && *of == session.entity_id()
+        {
+            return results.clone();
+        }
+        let state = editor.read(cx).state().clone();
+        let watched = session.clone();
+        let results = cx.new(|cx| ResultsView::new(watched, window, cx).with_editor(state));
+        let (editor, key) = (editor.clone(), id.clone());
+        let events = cx.subscribe_in(
+            &results,
+            window,
+            move |this, _, event: &ResultsEvent, window, cx| match event {
+                ResultsEvent::GoTo(offset) => {
+                    editor.update(cx, |e, cx| e.go_to(*offset, window, cx));
+                }
+                ResultsEvent::Retry => {
+                    if let Some(session) = this.session(cx) {
+                        session.update(cx, |s, cx| s.connect(cx));
+                    }
+                }
+                ResultsEvent::EditConnection => {
+                    this.edit(FormMode::Edit(key.clone()), window, cx)
+                }
+            },
+        );
+        self.results
+            .insert(id, (session.entity_id(), results.clone(), events));
+        results
+    }
+
     /// Drop what belongs to connections that no longer exist.
     fn prune(&mut self, cx: &App) {
         let db = self.db.read(cx);
         self.editors.retain(|id, _| db.connection(id).is_some());
         self.editor_subs.retain(|id, _| db.connection(id).is_some());
         self.watched.retain(|id, _| db.connection(id).is_some());
+        self.results.retain(|id, _| db.connection(id).is_some());
     }
 
     /// Redraw the elapsed time, only while something runs.
@@ -319,12 +363,14 @@ impl DatabaseView {
     fn body(
         &mut self,
         id: &ConnectionId,
+        session: &Entity<DbSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(editor) = self.editor(id, window, cx) else {
             return div().into_any_element();
         };
+        let results = self.results(session, &editor, window, cx);
         let available = (f32::from(window.viewport_size().height)
             - f32::from(TITLE_BAR_HEIGHT)
             - TOP_BAR_HEIGHT)
@@ -359,7 +405,7 @@ impl DatabaseView {
             .child(
                 resizable_panel()
                     .size_range(px(RESULTS_MIN)..px(available - EDITOR_MIN))
-                    .child(div().size_full()),
+                    .child(results),
             )
             .into_any_element()
     }
@@ -425,12 +471,14 @@ impl Render for DatabaseView {
                 .into_any_element(),
             (None, None) => self.empty_state(cx),
             (None, Some(id)) => {
+                let body = session
+                    .as_ref()
+                    .map(|session| self.body(&id, session, window, cx));
                 let bar = self.top_bar(session, window, cx);
-                let body = self.body(&id, window, cx);
                 v_flex()
                     .size_full()
                     .child(bar)
-                    .child(div().flex_1().min_h_0().child(body))
+                    .child(div().flex_1().min_h_0().children(body))
                     .into_any_element()
             }
         };

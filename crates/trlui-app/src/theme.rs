@@ -17,6 +17,8 @@ pub mod tokens {
     /// Border of a focused input, a tint of the accent.
     pub const ACCENT_SOFT: u32 = 0xB6B2F4;
     pub const USER_MESSAGE_BG: u32 = 0xF5F5F9;
+    /// Every second row of the results table and record of the JSON view.
+    pub const STRIPE: u32 = 0xF8F8FB;
     /// The sidebar's branch rail.
     pub const RAIL: u32 = 0xD3D3E0;
     pub const WARNING_BG: u32 = 0xFEF3C7;
@@ -97,6 +99,10 @@ pub fn apply(cx: &mut App) {
         theme.list_active = color(tokens::SELECTION_BG);
         theme.list_hover = color(tokens::HOVER);
         theme.accent = color(tokens::HOVER);
+        theme.table_even = color(tokens::STRIPE);
+        theme.table_head = color(tokens::CHROME);
+        theme.table_hover = color(tokens::HOVER);
+        theme.table_row_border = gpui::transparent_black();
         theme.accent_foreground = color(tokens::TEXT);
         theme.secondary = color(tokens::CHROME);
         theme.secondary_hover = color(tokens::HOVER);
@@ -138,10 +144,22 @@ mod tests {
         assert_eq!(tokens::SELECTION_BG, 0xECEBFD);
         assert_eq!(tokens::ACCENT, 0x4F46E5);
         assert_eq!(tokens::USER_MESSAGE_BG, 0xF5F5F9);
+        assert_eq!(tokens::STRIPE, 0xF8F8FB);
         assert_eq!(Status::Idle.hex(), 0xA1A1AA);
         assert_eq!(Status::Running.hex(), 0x4F46E5);
         assert_eq!(Status::Waiting.hex(), 0xD97706);
         assert_eq!(Status::Error.hex(), 0xDC2626);
+    }
+
+    #[gpui::test]
+    fn tables_stripe_with_the_token(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            apply(cx);
+            let theme = gpui_component::Theme::global(cx);
+            assert_eq!(theme.tokens.table_even.background, color(tokens::STRIPE).into());
+            assert_eq!(theme.table_row_border.a, 0.0, "no lines between rows");
+        });
     }
 
     fn names(v: &[&str]) -> Vec<String> {

@@ -3,7 +3,9 @@
 pub mod connection_form;
 pub mod editor;
 pub mod form_model;
+pub mod grid;
 pub mod login_dialog;
+pub mod results;
 pub mod run;
 pub mod screen;
 pub mod session;
