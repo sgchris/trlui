@@ -161,10 +161,9 @@ impl NewWorktreeModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match ev {
-            InputEvent::Change => self.on_input_change(window, cx),
-            // Enter arrives as the dialog's confirm, see `show`.
-            _ => {}
+        // Enter arrives as the dialog's confirm, see `show`.
+        if let InputEvent::Change = ev {
+            self.on_input_change(window, cx);
         }
     }
 
