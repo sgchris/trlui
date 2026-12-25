@@ -653,6 +653,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_unreadable_or_cut_schema_is_said(cx: &mut TestAppContext) {
+        use trlui_db::model::{DbError, Schema};
+
+        let mut f = open(cx, "");
+        f.shown();
+        f.wait(connected);
+        let session = f.session();
+        assert!(f.cx.debug_bounds("schema-error").is_none());
+        session.update(f.cx, |s, cx| {
+            let error = DbError::new(ErrorKind::Query, "denied");
+            s.set_schema(Schema::default(), Some(error), cx);
+        });
+        f.draw();
+        assert!(f.cx.debug_bounds("schema-error").is_some());
+        f.click("retry-schema");
+        f.wait(|s| s.schema_error().is_none());
+        f.draw();
+        assert!(f.cx.debug_bounds("schema-error").is_none());
+
+        assert!(f.cx.debug_bounds("schema-cut").is_none());
+        session.update(f.cx, |s, cx| {
+            let schema = Schema {
+                truncated: true,
+                ..Schema::default()
+            };
+            s.set_schema(schema, None, cx);
+        });
+        f.draw();
+        assert!(f.cx.debug_bounds("schema-cut").is_some());
+    }
+
+    #[gpui::test]
     fn delete_asks_then_removes(cx: &mut TestAppContext) {
         let mut f = open(cx, "select 1");
         let (view, id) = (f.view.clone(), f.id.clone());

@@ -230,6 +230,36 @@ impl DatabaseView {
             ),
             _ => None,
         };
+        let schema = session.as_ref().and_then(|s| {
+            let s = s.read(cx);
+            if s.schema_error().is_some() {
+                let retry = Button::new("retry-schema")
+                    .small()
+                    .label("Retry")
+                    .debug_selector(|| "retry-schema".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = this.session(cx) {
+                            session.update(cx, |s, cx| s.reload_schema(cx));
+                        }
+                    }));
+                Some(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .debug_selector(|| "schema-error".into())
+                        .child(muted().child("Couldn't read the schema"))
+                        .child(retry)
+                        .into_any_element(),
+                )
+            } else {
+                s.schema().truncated.then(|| {
+                    muted()
+                        .debug_selector(|| "schema-cut".into())
+                        .child("Suggestions cover only part of this large database")
+                        .into_any_element()
+                })
+            }
+        });
         let transaction = match tx {
             TxState::None => None,
             TxState::Open => Some("Transaction open"),
@@ -298,6 +328,7 @@ impl DatabaseView {
                     .child(text)
             }))
             .children(status)
+            .children(schema)
             .child(div().flex_1())
             .child(run)
             .into_any_element()

@@ -203,9 +203,15 @@ impl DbSession {
         self.schema.clone()
     }
 
-    #[allow(dead_code)]
     pub fn schema_error(&self) -> Option<&DbError> {
         self.schema_error.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn set_schema(&mut self, schema: Schema, error: Option<DbError>, cx: &mut Context<Self>) {
+        self.schema = Arc::new(schema);
+        self.schema_error = error;
+        cx.notify();
     }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
