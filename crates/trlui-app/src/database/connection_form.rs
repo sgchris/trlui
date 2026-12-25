@@ -402,6 +402,7 @@ impl ConnectionForm {
                     items: vec![],
                     confirm_label: "Save".into(),
                     destructive: true,
+                    focus_cancel: false,
                 },
                 move |window, cx| {
                     form.update(cx, |form, cx| form.commit(config.clone(), window, cx));

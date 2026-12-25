@@ -44,8 +44,12 @@ impl Screen for DatabaseScreen {
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        let handle = self.view.read(cx).focus_handle();
+        let handle = self.view.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    fn shown(&self, window: &mut Window, cx: &mut App) {
+        self.view.update(cx, |view, cx| view.shown(window, cx));
     }
 
     fn shutdown(&self, cx: &mut App) -> Task<()> {

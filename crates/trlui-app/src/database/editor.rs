@@ -39,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
     };
     cx.bind_keys([
         KeyBinding::new(run, RunQuery, Some(INPUT_CONTEXT)),
+        KeyBinding::new(run, RunQuery, Some(SCREEN_CONTEXT)),
         KeyBinding::new("enter", NewLine, Some(INPUT_CONTEXT)),
         KeyBinding::new("tab", AcceptOrIndent, Some(INPUT_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(SCREEN_CONTEXT)),

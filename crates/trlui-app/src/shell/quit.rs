@@ -145,6 +145,7 @@ pub fn request_quit(shell: &Entity<Shell>, window: &mut Window, cx: &mut App) {
                     items: vec![],
                     confirm_label: "Quit".into(),
                     destructive: true,
+                    focus_cancel: false,
                 },
                 move |_, cx| {
                     let _open = &token;

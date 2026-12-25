@@ -8,6 +8,7 @@ pub mod run;
 pub mod screen;
 pub mod session;
 pub mod state;
+pub mod top_bar;
 pub mod view;
 
 #[cfg(test)]
