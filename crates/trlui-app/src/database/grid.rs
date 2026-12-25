@@ -1,5 +1,6 @@
 //! The results table's rows, columns and cell texts.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
@@ -20,8 +21,8 @@ const CELL_CHARS: usize = 300;
 const BINARY_BYTES: usize = 32;
 /// Rows looked at for the initial widths.
 const MEASURED_ROWS: usize = 200;
-/// No character is wider than this.
-const MAX_CHAR_WIDTH: f32 = 1.5 * UI_FONT_SIZE;
+/// The texts of a column, widest by estimate, that are measured.
+const MEASURED_TEXTS: usize = 8;
 /// Each side of a cell's text.
 const CELL_PADDING: f32 = 12.0;
 /// The table keeps this much at a header's right for a sort icon, on columns
@@ -80,26 +81,40 @@ pub fn cell_text(cell: &Cell) -> SharedString {
 }
 
 /// The widest of each column's header and first rows, within limits.
+///
+/// Shaping every cell of a wide result would stall the window, so cells are
+/// ranked by the sum of their characters' widths and only the widest are shaped.
 pub fn initial_widths(result: &ResultSet, measure: impl Fn(&str) -> f32) -> Vec<f32> {
+    let limit = MAX_INITIAL_WIDTH - 2.0 * CELL_PADDING;
+    let mut chars: HashMap<char, f32> = HashMap::new();
+    let mut estimate = |text: &str| {
+        let mut width = 0.0;
+        for c in text.chars() {
+            width += *chars
+                .entry(c)
+                .or_insert_with(|| measure(c.encode_utf8(&mut [0; 4])));
+            if width >= limit {
+                break;
+            }
+        }
+        width
+    };
     (0..result.columns.len())
         .map(|column| {
-            let mut texts: Vec<SharedString> = result
+            let mut texts: Vec<(f32, SharedString)> = result
                 .rows
                 .iter()
                 .take(MEASURED_ROWS)
                 .filter_map(|row| row.get(column).map(cell_text))
+                .map(|text| (estimate(&text), text))
                 .collect();
-            texts.sort_by_cached_key(|t| std::cmp::Reverse(t.chars().count()));
-            texts.dedup();
-            let mut widest = measure(&result.columns[column].name) + HEADER_RESERVE;
-            for text in &texts {
-                // Neither this text nor a shorter one can widen the column.
-                let bound = text.chars().count() as f32 * MAX_CHAR_WIDTH;
-                if bound <= widest || widest >= MAX_INITIAL_WIDTH - 2.0 * CELL_PADDING {
-                    break;
-                }
-                widest = widest.max(measure(text));
-            }
+            texts.sort_by(|a, b| b.0.total_cmp(&a.0));
+            texts.truncate(MEASURED_TEXTS);
+            let header = measure(&result.columns[column].name) + HEADER_RESERVE;
+            let widest = texts
+                .iter()
+                .map(|(_, text)| measure(text))
+                .fold(header, f32::max);
             (widest + 2.0 * CELL_PADDING).clamp(MIN_WIDTH, MAX_INITIAL_WIDTH)
         })
         .collect()
@@ -325,6 +340,23 @@ mod tests {
         let result = set(&["total"], vec![vec![Cell::Number("1".into())]]);
         // 40 of name, 24 of padding, 8 the table keeps at the header's right.
         assert_eq!(initial_widths(&result, eight_px), [72.0]);
+    }
+
+    #[test]
+    fn measuring_is_bounded_for_many_similar_texts() {
+        let shaped = std::cell::Cell::new(0);
+        let measure = |text: &str| {
+            if text.chars().count() > 1 {
+                shaped.set(shaped.get() + 1);
+            }
+            eight_px(text)
+        };
+        let rows = (0..200)
+            .map(|i| vec![Cell::Number(format!("{}", 100_000 + i))])
+            .collect();
+        assert_eq!(initial_widths(&set(&["id"], rows), measure), [72.0]);
+        // The header and the widest few.
+        assert!(shaped.get() <= 9, "{}", shaped.get());
     }
 
     #[test]
