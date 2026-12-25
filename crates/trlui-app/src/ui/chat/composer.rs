@@ -4,15 +4,17 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Empty, Entity, FocusHandle, Focusable as _, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
-use gpui_component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
 use trlui_core::ids::SessionId;
 
-use super::ChatView;
+use super::{CONTENT_MAX_W, ChatView};
 use crate::layout::HANDLE_HIT;
 use crate::state::{AppState, SessionEntity};
-use crate::theme::{Status, color, tokens};
+use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, Status, color, tokens};
+use crate::ui::icon_button;
 
 const PLACEHOLDER: &str = "Message Claude…";
 const LOADING_COPY: &str = "Loading transcript…";
@@ -111,7 +113,7 @@ impl ChatView {
     pub(super) fn render_composer(
         &mut self,
         height: f32,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let reason = composer_disabled_reason(
@@ -125,47 +127,60 @@ impl ChatView {
         let running = matches!(status, Status::Running | Status::Waiting);
 
         let button = if running {
-            Button::new("composer-stop")
-                .small()
-                .label("Stop")
+            icon_button("composer-stop", IconName::Square)
+                .outline()
+                .tooltip("Stop")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.session.update(cx, |s, cx| s.stop_turn(cx));
                 }))
         } else {
-            Button::new("composer-send")
-                .small()
+            icon_button("composer-send", IconName::ArrowUp)
                 .primary()
-                .label("Send")
+                .tooltip("Send")
                 .disabled(empty || disabled)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         };
+        let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
 
-        let mut col = v_flex()
+        let mut col = v_flex().size_full().max_w(px(CONTENT_MAX_W)).gap_1();
+        if let Some(r) = reason {
+            col = col.child(
+                div()
+                    .text_size(px(META_FONT_SIZE))
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child(r),
+            );
+        }
+        let field = h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_end()
+            .gap_1()
+            .p(px(4.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(color(if focused { tokens::ACCENT_SOFT } else { tokens::BORDER }))
+            .bg(color(if disabled && !running { tokens::CHROME } else { tokens::SURFACE }))
+            .child(
+                div().flex_1().min_w_0().h_full().text_size(px(CHAT_FONT_SIZE)).child(
+                    Textarea::new(&self.composer.input)
+                        .appearance(false)
+                        .disabled(disabled && !running)
+                        .h_full(),
+                ),
+            )
+            .child(button);
+        div()
             .w_full()
             .h(px(height))
             .flex_none()
-            .p(px(8.0))
-            .gap_1()
-            .bg(color(tokens::SURFACE));
-        if let Some(r) = reason {
-            col = col.child(div().text_xs().text_color(color(tokens::TEXT_MUTED)).child(r));
-        }
-        col.child(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .gap_2()
-                .items_end()
-                .child(
-                    div().flex_1().h_full().child(
-                        Textarea::new(&self.composer.input)
-                            .disabled(disabled && !running)
-                            .h_full(),
-                    ),
-                )
-                .child(button),
-        )
-        .into_any_element()
+            .flex()
+            .justify_center()
+            .px(px(24.0))
+            .py(px(8.0))
+            .bg(color(tokens::SURFACE))
+            .child(col.child(field))
+            .into_any_element()
     }
 }
 
