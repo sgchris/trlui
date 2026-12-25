@@ -145,43 +145,64 @@ impl TerminalView {
         (vp.column.0, vp.line.0.max(0) as usize, point, side)
     }
 
-    fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.entity.read(cx).selection_text() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+    /// `false` when nothing is selected.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.entity.read(cx).selection_text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
     }
 
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if self.entity.read(cx).status().is_running()
-            && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
-        {
-            let bytes = paste_bytes(&text, self.entity.read(cx).mode());
-            self.entity.update(cx, |e, _| e.write(bytes));
+    /// Copy, then drop the selection so the next `ctrl-c` interrupts.
+    fn copy_and_deselect(&mut self, cx: &mut Context<Self>) -> bool {
+        let copied = self.copy_selection(cx);
+        if copied {
+            self.entity.update(cx, |e, cx| e.clear_selection(cx));
         }
+        copied
+    }
+
+    /// `false` when the clipboard has no text.
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        let Some(text) = text.filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        let bytes = paste_bytes(&text, self.entity.read(cx).mode());
+        self.send(bytes, cx);
+        true
+    }
+
+    fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.entity.update(cx, |e, _| e.write(bytes));
     }
 
     /// Stops the keystroke unless it is left to the app.
     fn on_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
         let mode = self.entity.read(cx).mode();
-        let running = self.entity.read(cx).status().is_running();
-        match key_action(keystroke, mode) {
-            KeyAction::Send(bytes) => {
-                if running {
-                    self.entity.update(cx, |e, _| e.write(bytes));
-                }
-                cx.stop_propagation();
-            }
+        match key_action(keystroke, mode, cfg!(windows)) {
+            KeyAction::Send(bytes) => self.send(bytes, cx),
             KeyAction::Copy => {
                 self.copy_selection(cx);
-                cx.stop_propagation();
             }
             KeyAction::Paste => {
                 self.paste_clipboard(cx);
-                cx.stop_propagation();
             }
-            KeyAction::Propagate => {}
-            KeyAction::Ignore => cx.stop_propagation(),
+            KeyAction::CopyOrSend(bytes) => {
+                if !self.copy_and_deselect(cx) {
+                    self.send(bytes, cx);
+                }
+            }
+            KeyAction::PasteOrSend(bytes) => {
+                if !self.paste_clipboard(cx) {
+                    self.send(bytes, cx);
+                }
+            }
+            KeyAction::Propagate => return,
+            KeyAction::Ignore => {}
         }
+        cx.stop_propagation();
     }
 
     fn report(&mut self, btn: MouseBtn, kind: MouseKind, ev_mods: gpui::Modifiers, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -203,6 +224,13 @@ impl TerminalView {
             self.reporting = Some(btn);
             self.last_report_cell = None;
             self.report(btn, MouseKind::Press, ev.modifiers, ev.position, cx);
+            return;
+        }
+        // As in Windows consoles: right-click copies the selection, else pastes.
+        if cfg!(windows) && btn == MouseBtn::Right {
+            if !self.copy_and_deselect(cx) {
+                self.paste_clipboard(cx);
+            }
             return;
         }
         if btn != MouseBtn::Left {
@@ -459,6 +487,7 @@ impl Render for TerminalView {
 mod tests {
     use super::*;
     use crate::actions::Quit;
+    use crate::state::terminal_model::TermStopBudget;
     use crate::state::terminal_pty::SpawnSpec;
     use gpui::{AppContext as _, KeyBinding, TestAppContext, actions};
     use trlui_core::config::Config;
@@ -521,5 +550,75 @@ mod tests {
         });
         cx.simulate_keystrokes("tab");
         assert_eq!(hits.get(), 1, "an unfocused terminal must not take keys");
+    }
+
+    /// A real `cmd`: paste from the clipboard, then copy what it shows.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn pastes_into_and_copies_from_the_shell(cx: &mut TestAppContext) {
+        // The shell and login-environment lookup run on real threads.
+        cx.executor().allow_parking();
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = TrluiPaths::from_base(tmp.path().to_path_buf());
+        cx.update(gpui_component::init);
+        let mut parts = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(paths, Config::default(), cx));
+            let spec = SpawnSpec {
+                program: "cmd.exe".into(),
+                args: Vec::new(),
+                cwd: tmp.path().to_path_buf(),
+                env: std::env::vars().collect(),
+                cols: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            };
+            let entity = cx.new(|cx| TerminalEntity::new(crate::state::TerminalRowId(1), "t".into(), 1, spec, cx));
+            let view = cx.new(|cx| TerminalView::new(app_state, entity.clone(), window, cx));
+            parts = Some((view.clone(), entity));
+            gpui_component::Root::new(view, window, cx)
+        });
+        let (view, entity) = parts.unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |t, cx| t.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+
+        let row_of = |cx: &mut gpui::VisualTestContext, needle: &str| {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let term = cx.read(|cx| entity.read(cx).term()).unwrap();
+                let snap = self::layout::snapshot(&term.lock());
+                let found = snap.rows.iter().position(|r| {
+                    r.iter().map(|c| c.ch).collect::<String>().contains(needle)
+                });
+                if let Some(row) = found {
+                    return row;
+                }
+                assert!(Instant::now() < end, "{needle} never showed");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        row_of(cx, ">");
+
+        cx.write_to_clipboard(ClipboardItem::new_string("trlui-pasted".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        let row = row_of(cx, "trlui-pasted");
+
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        cx.update(|_, cx| {
+            use alacritty_terminal::index::{Column, Line, Point, Side};
+            entity.update(cx, |e, cx| {
+                let point = Point::new(Line(row as i32), Column(0));
+                e.start_selection(SelectionType::Lines, point, Side::Left, cx);
+            });
+        });
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        assert!(copied.contains("trlui-pasted"), "copied {copied:?}");
+        assert_eq!(cx.read(|cx| entity.read(cx).selection_text()), None);
+
+        cx.update(|_, cx| entity.update(cx, |e, cx| e.shutdown(TermStopBudget::single(), cx)).detach());
     }
 }

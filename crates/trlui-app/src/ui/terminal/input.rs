@@ -8,6 +8,10 @@ pub enum KeyAction {
     Send(Vec<u8>),
     Copy,
     Paste,
+    /// Copy the selection; send the bytes when there is none.
+    CopyOrSend(Vec<u8>),
+    /// Paste the clipboard's text; send the bytes when there is none.
+    PasteOrSend(Vec<u8>),
     /// Not for the terminal; let global shortcuts handle it.
     Propagate,
     Ignore,
@@ -86,7 +90,8 @@ fn ctrl_byte(c: char) -> Option<u8> {
     }
 }
 
-pub fn key_action(ks: &Keystroke, mode: TermMode) -> KeyAction {
+/// `windows` adds its terminals' `ctrl-c` copy and `ctrl-v` paste.
+pub fn key_action(ks: &Keystroke, mode: TermMode, windows: bool) -> KeyAction {
     let m = &ks.modifiers;
     let key = ks.key.as_str();
     if m.platform {
@@ -96,12 +101,19 @@ pub fn key_action(ks: &Keystroke, mode: TermMode) -> KeyAction {
             _ => KeyAction::Propagate,
         };
     }
-    // Copy and paste as other terminals bind them; `ctrl-c` stays the interrupt.
+    // Copy and paste as other terminals bind them.
     match key {
         "c" if m.control && m.shift && !m.alt => return KeyAction::Copy,
         "v" if m.control && m.shift && !m.alt => return KeyAction::Paste,
         "insert" if m.control && !m.shift => return KeyAction::Copy,
         "insert" if m.shift && !m.control => return KeyAction::Paste,
+        "c" if windows && m.control && !m.shift && !m.alt => {
+            return KeyAction::CopyOrSend(vec![0x03]);
+        }
+        // Without text to paste, the program may want the key (e.g. to paste an image).
+        "v" if windows && m.control && !m.shift && !m.alt => {
+            return KeyAction::PasteOrSend(vec![0x16]);
+        }
         _ => {}
     }
     let alt_only = m.alt && !m.control;
@@ -291,32 +303,32 @@ mod tests {
     #[test]
     fn control_keys() {
         let n = TermMode::empty();
-        assert_eq!(key_action(&ks("ctrl-c"), n), KeyAction::Send(vec![0x03]));
-        assert_eq!(key_action(&ks("ctrl-d"), n), KeyAction::Send(vec![0x04]));
-        assert_eq!(key_action(&ks("ctrl-z"), n), KeyAction::Send(vec![0x1a]));
-        assert_eq!(key_action(&ks("escape"), n), KeyAction::Send(vec![0x1b]));
-        assert_eq!(key_action(&ks("tab"), n), KeyAction::Send(b"\t".to_vec()));
-        assert_eq!(key_action(&ks("shift-tab"), n), KeyAction::Send(b"\x1b[Z".to_vec()));
-        assert_eq!(key_action(&ks("enter"), n), KeyAction::Send(b"\r".to_vec()));
-        assert_eq!(key_action(&ks("backspace"), n), KeyAction::Send(vec![0x7f]));
+        assert_eq!(key_action(&ks("ctrl-c"), n, false), KeyAction::Send(vec![0x03]));
+        assert_eq!(key_action(&ks("ctrl-d"), n, false), KeyAction::Send(vec![0x04]));
+        assert_eq!(key_action(&ks("ctrl-z"), n, false), KeyAction::Send(vec![0x1a]));
+        assert_eq!(key_action(&ks("escape"), n, false), KeyAction::Send(vec![0x1b]));
+        assert_eq!(key_action(&ks("tab"), n, false), KeyAction::Send(b"\t".to_vec()));
+        assert_eq!(key_action(&ks("shift-tab"), n, false), KeyAction::Send(b"\x1b[Z".to_vec()));
+        assert_eq!(key_action(&ks("enter"), n, false), KeyAction::Send(b"\r".to_vec()));
+        assert_eq!(key_action(&ks("backspace"), n, false), KeyAction::Send(vec![0x7f]));
     }
 
     #[test]
     fn arrows_respect_app_cursor() {
         assert_eq!(
-            key_action(&ks("up"), TermMode::empty()),
+            key_action(&ks("up"), TermMode::empty(), false),
             KeyAction::Send(b"\x1b[A".to_vec())
         );
         assert_eq!(
-            key_action(&ks("up"), TermMode::APP_CURSOR),
+            key_action(&ks("up"), TermMode::APP_CURSOR, false),
             KeyAction::Send(b"\x1bOA".to_vec())
         );
         assert_eq!(
-            key_action(&ks("ctrl-right"), TermMode::empty()),
+            key_action(&ks("ctrl-right"), TermMode::empty(), false),
             KeyAction::Send(b"\x1b[1;5C".to_vec())
         );
         assert_eq!(
-            key_action(&ks("home"), TermMode::APP_CURSOR),
+            key_action(&ks("home"), TermMode::APP_CURSOR, false),
             KeyAction::Send(b"\x1bOH".to_vec())
         );
     }
@@ -335,17 +347,17 @@ mod tests {
             ("f10", "\x1b[21~"),
             ("f12", "\x1b[24~"),
         ] {
-            assert_eq!(key_action(&ks(k), n), KeyAction::Send(s.as_bytes().to_vec()), "{k}");
+            assert_eq!(key_action(&ks(k), n, false), KeyAction::Send(s.as_bytes().to_vec()), "{k}");
         }
     }
 
     #[test]
     fn cmd_chords() {
         let n = TermMode::empty();
-        assert_eq!(key_action(&ks("cmd-c"), n), KeyAction::Copy);
-        assert_eq!(key_action(&ks("cmd-v"), n), KeyAction::Paste);
+        assert_eq!(key_action(&ks("cmd-c"), n, false), KeyAction::Copy);
+        assert_eq!(key_action(&ks("cmd-v"), n, false), KeyAction::Paste);
         for k in ["cmd-n", "cmd-t", "cmd-b", "cmd-w", "cmd-q", "cmd-."] {
-            assert_eq!(key_action(&ks(k), n), KeyAction::Propagate, "{k}");
+            assert_eq!(key_action(&ks(k), n, false), KeyAction::Propagate, "{k}");
         }
     }
 
@@ -353,30 +365,41 @@ mod tests {
     fn terminal_copy_and_paste_chords() {
         let n = TermMode::empty();
         for k in ["ctrl-shift-c", "ctrl-insert"] {
-            assert_eq!(key_action(&ks(k), n), KeyAction::Copy, "{k}");
+            assert_eq!(key_action(&ks(k), n, false), KeyAction::Copy, "{k}");
         }
         for k in ["ctrl-shift-v", "shift-insert"] {
-            assert_eq!(key_action(&ks(k), n), KeyAction::Paste, "{k}");
+            assert_eq!(key_action(&ks(k), n, false), KeyAction::Paste, "{k}");
         }
+    }
+
+    #[test]
+    fn windows_copy_and_paste_keys() {
+        let n = TermMode::empty();
+        assert_eq!(key_action(&ks("ctrl-c"), n, true), KeyAction::CopyOrSend(vec![0x03]));
+        assert_eq!(key_action(&ks("ctrl-v"), n, true), KeyAction::PasteOrSend(vec![0x16]));
+        assert_eq!(key_action(&ks("ctrl-c"), n, false), KeyAction::Send(vec![0x03]));
+        assert_eq!(key_action(&ks("ctrl-v"), n, false), KeyAction::Send(vec![0x16]));
+        assert_eq!(key_action(&ks("ctrl-shift-c"), n, true), KeyAction::Copy);
+        assert_eq!(key_action(&ks("ctrl-alt-v"), n, true), KeyAction::Send(b"\x1b\x16".to_vec()));
     }
 
     #[test]
     fn printable_and_alt() {
         let mut a = ks("a");
         a.key_char = Some("a".into());
-        assert_eq!(key_action(&a, TermMode::empty()), KeyAction::Send(b"a".to_vec()));
+        assert_eq!(key_action(&a, TermMode::empty(), false), KeyAction::Send(b"a".to_vec()));
         assert_eq!(
-            key_action(&ks("alt-backspace"), TermMode::empty()),
+            key_action(&ks("alt-backspace"), TermMode::empty(), false),
             KeyAction::Send(b"\x1b\x7f".to_vec())
         );
         assert_eq!(
-            key_action(&ks("alt-b"), TermMode::empty()),
+            key_action(&ks("alt-b"), TermMode::empty(), false),
             KeyAction::Send(b"\x1bb".to_vec())
         );
         let mut composed = ks("alt-s");
         composed.key_char = Some("ß".into());
         assert_eq!(
-            key_action(&composed, TermMode::empty()),
+            key_action(&composed, TermMode::empty(), false),
             KeyAction::Send("ß".as_bytes().to_vec())
         );
     }

@@ -6797,7 +6797,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -6822,7 +6822,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "nix",
  "serde_json",
@@ -6833,7 +6833,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "deunicode",
