@@ -91,7 +91,7 @@ impl SidebarView {
                     Button::new(format!("rm-{wid}"))
                         .ghost()
                         .compact()
-                        .xsmall()
+                        .small()
                         .label("Remove from Trlui")
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
@@ -110,7 +110,7 @@ impl SidebarView {
                     Button::new(format!("prune-{wid}"))
                         .ghost()
                         .compact()
-                        .xsmall()
+                        .small()
                         .label("Prune")
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());

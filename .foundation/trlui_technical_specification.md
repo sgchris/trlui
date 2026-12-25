@@ -28,6 +28,7 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | :--- | :--- | :--- |
 | UI & Rendering | `gpui` **0.3.0** | GPU-accelerated native windowing, layout, input, executors. |
 | UI Components | `gpui-component` **1.1.0** (pins `gpui =0.3.0`) | Resizable panels, modals, inputs, lists, menus, tooltips, icons, markdown `TextView`. |
+| Icons | `gpui-kit-assets` **1.1.0** | Lucide SVG assets and `IconName`. |
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
 | Terminal Engine | `alacritty_terminal` **0.26.0** | PTY spawn (`alacritty_terminal::tty`), PTY I/O event loop, VT parser, and cell grid. Same approach as Zed. |
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
@@ -308,7 +309,7 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
 The panel has a header with the session title and live branch. Transcript and composer sit in a centered column at most 760 px wide. With nothing selected, the panel offers **Add project** and, when there is a target worktree, **New session**.
 
 1. **Transcript (virtualized list):**
-   - **User messages:** full-width blocks on a `#F4F4F5` background.
+   - **User messages:** full-width blocks on a `#F5F5F9` background.
    - **Assistant messages:** markdown via `gpui-component`'s `TextView`. Fenced code blocks have a copy button.
    - **Tool call cards:** a single collapsible line per tool call, expanding inline to show raw input and output. Output in the card is truncated to 64 KB with a "truncated" note. The collapsed line depends on the tool:
 

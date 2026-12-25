@@ -103,6 +103,12 @@ impl ChatView {
             _ => 0..0,
         };
         for i in changed {
+            if matches!(change, ListChange::Appended(_))
+                && let Some(key) =
+                    self.session.read(cx).model().inherited_group_key(i, &self.expanded)
+            {
+                self.expanded.insert(key);
+            }
             if let Some(run) = self.session.read(cx).model().read_run(i) {
                 self.scroller.update(cx, |s, cx| {
                     s.remeasure_items(run.start..run.end, cx);

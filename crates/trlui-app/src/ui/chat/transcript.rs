@@ -39,7 +39,13 @@ pub(super) fn render_row(
         (
             model.items.get(ix).cloned(),
             model.read_run(ix),
-            matches!(model.items.get(ix + 1), Some(Item::Tool { .. })),
+            // Empty assistant rows draw nothing, live or reloaded.
+            matches!(
+                model.items.iter().skip(ix + 1).find(
+                    |i| !matches!(i, Item::Assistant { text, .. } if text.is_empty())
+                ),
+                Some(Item::Tool { .. })
+            ),
         )
     };
     let Some(item) = item else {

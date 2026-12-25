@@ -1,7 +1,7 @@
 //! Pure display model for a Claude session transcript, plus small reducers
 //! used by `SessionEntity`. Nothing here touches GPUI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use trlui_core::claude::{ExitInfo, ExitIntent, TurnResult, TurnUsage};
@@ -153,6 +153,16 @@ impl TranscriptModel {
         let end = (lo..=hi).rev().find(|&i| self.is_read_row(i))? + 1;
         let count = reads().count();
         (count >= 2 && (start..end).contains(&ix)).then_some(ReadRun { start, end, count })
+    }
+
+    /// Key to open a group that just formed (two reads) around a read the user
+    /// had open, so the output stays on screen.
+    pub fn inherited_group_key(&self, ix: usize, expanded: &HashSet<String>) -> Option<String> {
+        let run = self.read_run(ix).filter(|r| r.count == 2)?;
+        match self.items.get(run.start) {
+            Some(Item::Tool { id }) if expanded.contains(id) => Some(format!("reads-{id}")),
+            _ => None,
+        }
     }
 
     /// Top-level row holding the card (walks parents).
@@ -753,6 +763,20 @@ mod tests {
         assert_eq!(m.read_run(1), None);
         assert_eq!(m.read_run(2), None);
         assert_eq!(m.read_run(9), None);
+    }
+
+    #[test]
+    fn a_group_forming_around_an_open_read_starts_open() {
+        let mut m = TranscriptModel::default();
+        m.apply(&tool("t1", "Read", None));
+        let open = HashSet::from(["t1".to_string()]);
+        assert_eq!(m.inherited_group_key(0, &open), None);
+        m.apply(&tool("t2", "Read", None));
+        assert_eq!(m.inherited_group_key(1, &open), Some("reads-t1".into()));
+        assert_eq!(m.inherited_group_key(1, &HashSet::new()), None);
+        // Only when the group forms, so closing it sticks.
+        m.apply(&tool("t3", "Read", None));
+        assert_eq!(m.inherited_group_key(2, &open), None);
     }
 
     #[test]

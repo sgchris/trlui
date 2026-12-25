@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Empty, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -11,7 +11,7 @@ use gpui_kit_assets::IconName;
 use trlui_core::ids::SessionId;
 
 use super::{CONTENT_MAX_W, ChatView};
-use crate::layout::HANDLE_HIT;
+use crate::layout::{COMPOSER_DEFAULT, HANDLE_HIT};
 use crate::state::{AppState, SessionEntity};
 use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, Status, color, tokens};
 use crate::ui::icon_button;
@@ -142,6 +142,8 @@ impl ChatView {
         };
         let focused = self.composer.focus_handle(cx).contains_focused(window, cx);
 
+        // A reason line needs room, or the field's button overlaps it.
+        let height = if reason.is_some() { height.max(COMPOSER_DEFAULT) } else { height };
         let mut col = v_flex().size_full().max_w(px(CONTENT_MAX_W)).gap_1();
         if let Some(r) = reason {
             col = col.child(
@@ -158,12 +160,19 @@ impl ChatView {
             .gap_1()
             .p(px(4.0))
             .rounded(px(12.0))
+            // The padding around the textarea is part of the field.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.focus_composer(window, cx)),
+            )
             .border_1()
             .border_color(color(if focused { tokens::ACCENT_SOFT } else { tokens::BORDER }))
             .bg(color(if disabled && !running { tokens::CHROME } else { tokens::SURFACE }))
             .child(
-                div().flex_1().min_w_0().h_full().text_size(px(CHAT_FONT_SIZE)).child(
+                div().flex_1().min_w_0().h_full().child(
+                    // On the textarea itself: its own default size wins over a parent's.
                     Textarea::new(&self.composer.input)
+                        .text_size(px(CHAT_FONT_SIZE))
                         .appearance(false)
                         .disabled(disabled && !running)
                         .h_full(),

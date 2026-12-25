@@ -7,12 +7,12 @@ use gpui::{
     AppContext as _,
     Context, DragMoveEvent, Empty, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     MouseUpEvent, ParentElement, prelude::FluentBuilder as _, Render, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, px,
+    anchored, deferred, div, point, px,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
-use gpui_component::{TitleBar, WindowExt, h_flex, v_flex};
+use gpui_component::{TITLE_BAR_HEIGHT, TitleBar, WindowExt, h_flex, v_flex};
 
 use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
 use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};
@@ -21,12 +21,16 @@ use crate::theme::{UI_FONT_SIZE, color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
 use crate::ui::chat::ChatView;
 use crate::ui::sidebar::SidebarView;
+use crate::ui::quit::request_quit;
 use crate::ui::{icon, icon_button};
 use crate::ui::terminal::TerminalView;
 use trlui_core::ids::SessionId;
 use crate::state::TerminalRowId;
 
 const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
+
+/// Above any dialog layer.
+const TITLE_BAR_PRIORITY: usize = 1000;
 
 struct DraggedSidebar;
 
@@ -221,7 +225,11 @@ impl WorkspaceView {
 impl WorkspaceView {
     /// App mark, name and sidebar toggle in the window's own title bar.
     fn render_title_bar(&mut self, cx: &mut Context<Self>) -> TitleBar {
-        TitleBar::new().child(
+        let state = self.app_state.clone();
+        // Only Linux calls this; elsewhere the system close reaches the same path.
+        TitleBar::new()
+            .on_close_window(move |_, window, cx| request_quit(&state, window, cx))
+            .child(
             h_flex()
                 .gap_2()
                 .items_center()
@@ -348,7 +356,25 @@ impl Render for WorkspaceView {
             self.last_focused_terminal = None;
         }
         let main_panel = self.render_main_panel(&active_view, window, cx);
+        // An open dialog covers the window and would take the clicks meant for the
+        // window buttons, so the bar is then painted above it.
         let title_bar = self.render_title_bar(cx);
+        let title_bar = if window.has_active_dialog(cx) {
+            div()
+                .h(TITLE_BAR_HEIGHT)
+                .flex_none()
+                .child(
+                    deferred(
+                        anchored().position(point(px(0.0), px(0.0))).child(
+                            div().occlude().w(window.viewport_size().width).child(title_bar),
+                        ),
+                    )
+                    .with_priority(TITLE_BAR_PRIORITY),
+                )
+                .into_any_element()
+        } else {
+            title_bar.into_any_element()
+        };
         body = body.child(main_panel);
 
         let state = self.app_state.read(cx);
@@ -403,7 +429,11 @@ impl Render for WorkspaceView {
                 root.child(
                     div()
                         .absolute()
-                        .inset_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        // The window can still be moved or minimized.
+                        .top(TITLE_BAR_HEIGHT)
                         .occlude()
                         .flex()
                         .items_center()
