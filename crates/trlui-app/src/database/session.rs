@@ -39,6 +39,8 @@ pub enum Activity {
         since: Instant,
         stopping: bool,
     },
+    /// Saving a download (task 14).
+    #[allow(dead_code)]
     Exporting {
         rows: Arc<AtomicU64>,
         stopping: bool,
@@ -139,10 +141,13 @@ impl DbSession {
         self.message.as_deref()
     }
 
+    /// For suggestions (task 14).
+    #[allow(dead_code)]
     pub fn schema(&self) -> Arc<Schema> {
         self.schema.clone()
     }
 
+    #[allow(dead_code)]
     pub fn schema_error(&self) -> Option<&DbError> {
         self.schema_error.as_ref()
     }
@@ -473,7 +478,7 @@ fn stopped_after(since: Instant) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::{AppContext as _, Entity, TestAppContext};
+    use gpui::{Entity, TestAppContext};
     use trlui_db::model::Outcome;
 
     use super::*;
@@ -602,6 +607,41 @@ mod tests {
             assert!(s.message().unwrap().starts_with("Stopped after "));
             assert_eq!(s.last().unwrap().sql, "select 1");
             assert!(matches!(s.conn(), ConnState::Connected(_)));
+        });
+    }
+
+    /// SQLite's wait for another program's lock can't be interrupted.
+    #[gpui::test]
+    fn stop_disconnects_from_a_query_that_waits_for_a_lock(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let holder = session(cx, &dir, "a");
+        run(cx, &holder, "create table t (x)");
+        let blocked = session(cx, &dir, "a");
+        blocked.update(cx, |s, _| {
+            if let Target::Sqlite(lite) = &mut s.config.target {
+                lite.busy_timeout_secs = 20;
+            }
+        });
+        run(cx, &blocked, "select 1");
+        run(cx, &holder, "begin exclusive");
+        blocked.update(cx, |s, cx| s.run_now("insert into t values (1)".into(), 0, cx));
+        for _ in 0..50 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        blocked.read_with(cx, |s, _| {
+            assert!(s.db.is_none() && s.waiting.is_none(), "the query was sent");
+        });
+        blocked.update(cx, |s, cx| s.stop(cx));
+        // Past the 5 s after which the connection is given up.
+        for _ in 0..60 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        blocked.read_with(cx, |s, _| {
+            assert!(matches!(s.activity(), Activity::Idle));
+            assert!(matches!(s.conn(), ConnState::Disconnected));
+            assert_eq!(s.message(), Some("Disconnected to stop the query"));
         });
     }
 

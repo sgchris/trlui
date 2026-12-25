@@ -138,6 +138,7 @@ impl Shell {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn active_id(&self) -> &'static str {
         self.screens[self.active].id()
     }

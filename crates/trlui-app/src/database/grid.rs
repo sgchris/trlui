@@ -128,7 +128,7 @@ impl GridDelegate {
         let font = window.text_style().font();
         let measure = |text: &str| measure(text, &font, window);
         let (widths, rows) = match &report.outcome {
-            Outcome::Rows(set) => (initial_widths(set, &measure), set.rows.len()),
+            Outcome::Rows(set) => (initial_widths(set, measure), set.rows.len()),
             _ => (Vec::new(), 0),
         };
         let number_width = (measure(&rows.to_string()) + 2.0 * CELL_PADDING).max(MIN_WIDTH);

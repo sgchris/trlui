@@ -65,6 +65,7 @@ pub(super) fn show(
 }
 
 impl LoginForm {
+    #[cfg(test)]
     pub fn username(&self) -> &Entity<InputState> {
         &self.username
     }

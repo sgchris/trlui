@@ -234,7 +234,7 @@ impl Render for ResultsView {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     use super::*;
     use crate::database::test_support::sqlite;

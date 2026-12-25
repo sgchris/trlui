@@ -499,8 +499,7 @@ impl Render for DatabaseView {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
-    use gpui_component::WindowExt as _;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use trlui_core::TrluiPaths;
     use trlui_core::ids::ConnectionId;
 

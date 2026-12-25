@@ -530,7 +530,7 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 | 6 | PostgreSQL: the cursor steps in §6.5 work through `raw_sql` | **Not run** |
 | 7 | PostgreSQL: `pg_cancel_backend` from a second connection stops the query and leaves the first usable | **Not run** |
 | 8 | PostgreSQL: the transaction test in §6.6 | **Not run** |
-| 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Read in the source, **not run** |
+| 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Highlighter, gutter marks and keys confirmed in `gpui` tests; per-line backgrounds **not run** (task 14) |
 
 `sqlx`'s own `is_in_transaction()` doesn't notice a `BEGIN` sent as SQL, so it must not be used.
 

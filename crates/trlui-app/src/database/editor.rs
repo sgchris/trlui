@@ -280,11 +280,8 @@ impl SqlEditor {
         &self.state
     }
 
-    pub fn id(&self) -> &ConnectionId {
-        &self.id
-    }
-
     /// The bytes of the query that would run.
+    #[cfg(test)]
     pub fn target(&self) -> Option<Range<usize>> {
         self.target.clone()
     }
@@ -386,7 +383,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AppContext as _, Entity, Focusable as _, Task, TestAppContext, VisualTestContext, Window,
+        Entity, Focusable as _, Task, TestAppContext, VisualTestContext, Window,
     };
     use gpui_component::input::{CompletionProvider, Rope};
     use lsp_types::{CompletionContext, CompletionItem, CompletionResponse};

@@ -685,8 +685,7 @@ impl Render for ConnectionForm {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
-    use gpui_component::WindowExt as _;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
     use trlui_core::TrluiPaths;
 
     use super::*;
