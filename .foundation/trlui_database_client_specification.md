@@ -284,7 +284,9 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so download
 **Common steps**
 1. `prepare` the query to get column names and types. This is what lets an empty result still show its columns.
 2. Run it with `sqlx::raw_sql`. Values arrive as they are stored (SQLite) or as PostgreSQL's own text, so every type can be displayed, including extensions and enums. A PostgreSQL row doesn't name a custom type, so type names come from step 1.
-3. If `prepare` fails because the database can't prepare that kind of statement, run it directly and take columns from the first row. Any other error is the query's error.
+3. If `prepare` fails because the database can't prepare that kind of statement, run it directly and take columns from the first row. Any other error is the query's error. Inside a PostgreSQL transaction every `prepare` error is the query's error, since it has aborted the transaction.
+
+PostgreSQL `COPY … FROM STDIN` and `COPY … TO STDOUT` are refused before they are sent: they need a protocol that isn't spoken, and would leave the connection waiting.
 
 **Row limit:** the first **500 rows** are shown and the rest is cut. There is no paging; **Download** saves every row (§8.5).
 - **SQLite, replayable:** read 501 rows and drop the stream.
@@ -296,7 +298,7 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so download
 
 **Stop**
 - **SQLite:** a progress handler, called every 1,000 steps, checks a cancel flag and interrupts the query.
-- **PostgreSQL:** read `pg_backend_pid()` after connecting. To stop, open a second connection with the same settings and run `pg_cancel_backend(<pid>)`.
+- **PostgreSQL:** read `pg_backend_pid()` after connecting. To stop, open a second connection with the same settings and run `pg_cancel_backend(<pid>)`. The server ignores it between two statements, so the driver also checks for a Stop before each one, including each batch of a download. A run waits for a signal that is being sent, and then runs `select 1`, so that a late one can't stop the next query.
 - If the query hasn't ended after 5 s, close the connection and show "Disconnected to stop the query".
 - A stopped query shows "Stopped after 3.2 s" and keeps the previous result.
 

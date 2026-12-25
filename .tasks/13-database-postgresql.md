@@ -55,19 +55,19 @@ Behaviour:
 - Print `export TRLUI_TEST_POSTGRES_URL=…` and `export TRLUI_TEST_POSTGRES_CERTS=<dir>`.
 - `stop`: stop the server and delete **only** that folder, after checking that it contains the marker file `trlui-test-cluster` that `start` wrote.
 
-- [ ] **Step 1:** Write it. **Step 2:** `start`, then `psql "$TRLUI_TEST_POSTGRES_URL" -c 'select 1'` works; `stop` removes the folder; `stop` with no marker refuses.
-- [ ] **Step 3:** Commit `test(db): add a throwaway PostgreSQL server script`.
+- [x] **Step 1:** Write it. **Step 2:** `start`, then `psql "$TRLUI_TEST_POSTGRES_URL" -c 'select 1'` works; `stop` removes the folder; `stop` with no marker refuses.
+- [x] **Step 3:** Commit `test(db): add a throwaway PostgreSQL server script`.
 
 ### Task 2: Prove the open assumptions (Spec §14.2, checks 5–8)
 
 **Files:** Create `crates/trlui-db/tests/postgres_tests.rs` with a raw `sqlx` connection helper.
 
-- [ ] **Step 1:** Write and run these four tests. They use `sqlx` directly, not the driver:
+- [x] **Step 1:** Write and run these four tests. They use `sqlx` directly, not the driver:
   - `check5_raw_sql_returns_text`: `select 1::int4, 1.10::numeric, 'NaN'::float8, true, '{"a":1}'::jsonb, '{1,2}'::int[], '\x00ff'::bytea, now(), 'sad'::mood`, where `mood` is an enum the test creates. Every value is `PgValueFormat::Text` and `as_str` equals `psql`'s output.
   - `check6_cursor_through_raw_sql`: `BEGIN`; `DECLARE trlui_cur NO SCROLL CURSOR FOR select generate_series(1, 1000)`; `FETCH FORWARD 501 FROM trlui_cur` → 501 rows; `CLOSE trlui_cur`; `COMMIT`, each a separate `raw_sql`.
   - `check7_cancel_from_second_connection`: run `select pg_sleep(30)`; after 200 ms, `select pg_cancel_backend($pid)` from another connection → error code `57014` within 1 s, and the first connection still runs `select 1`.
   - `check8_transaction_probe`: `select now() <> statement_timestamp()` is `false` when idle, `true` after `begin`, and fails with `25P02` after an error inside the transaction.
-- [ ] **Step 2:** If all pass, update the results in Spec §14.2. If one fails, use its fallback, **update Spec §6.5 or §6.6 first**, and say so in the commit:
+- [x] **Step 2:** If all pass, update the results in Spec §14.2. If one fails, use its fallback, **update Spec §6.5 or §6.6 first**, and say so in the commit:
 
 | Check | Fallback |
 | :--- | :--- |
@@ -76,7 +76,7 @@ Behaviour:
 | 7 | Close the connection to stop a query; the message is "Disconnected to stop the query" |
 | 8 | Track `TxCommand` as SQLite does; code `25P02` sets `Failed` |
 
-- [ ] **Step 3:** Commit `test(db): verify PostgreSQL behaviour the driver relies on`.
+- [x] **Step 3:** Commit `test(db): verify PostgreSQL behaviour the driver relies on`.
 
 ### Task 3: Connect and test
 
@@ -95,9 +95,9 @@ impl PostgresDb { pub async fn connect(c: &PostgresConfig, tmp_dir: PathBuf) -> 
 - A missing certificate file gives "The CA certificate wasn't found: <path>" before connecting.
 - `Database::test` is `connect` followed by `close`.
 
-- [ ] **Step 1: Failing tests:** unit tests `os_user_when_username_is_empty`, `every_ssl_mode_is_mapped`; server tests `trust_without_password`, `password_login`, `wrong_password_is_auth` (and the error text lacks the password), `missing_password_is_auth`, `environment_password_is_ignored` (run in a child process: re-run the test binary with `PGPASSWORD` set, because changing the environment in-process isn't safe), `unknown_host_names_the_host`, `connect_times_out` (a local `TcpListener` that never answers, timeout 1 s, done within 3 s), `ssl_modes` (Disable; Prefer; Require; Verify CA with the right and the wrong CA; Verify full with `localhost` and with `127.0.0.1`, which must fail; client certificate login), `read_only_refuses_writes` (code `25006`).
-- [ ] **Step 2–4:** Fails; implement; `cargo test -p trlui-db` passes with the server running.
-- [ ] **Step 5:** Commit `feat(db): connect to PostgreSQL`.
+- [x] **Step 1: Failing tests:** unit tests `os_user_when_username_is_empty`, `every_ssl_mode_is_mapped`; server tests `trust_without_password`, `password_login`, `wrong_password_is_auth` (and the error text lacks the password), `missing_password_is_auth`, `environment_password_is_ignored` (run in a child process: re-run the test binary with `PGPASSWORD` set, because changing the environment in-process isn't safe), `unknown_host_names_the_host`, `connect_times_out` (a local `TcpListener` that never answers, timeout 1 s, done within 3 s), `ssl_modes` (Disable; Prefer; Require; Verify CA with the right and the wrong CA; Verify full with `localhost` and with `127.0.0.1`, which must fail; client certificate login), `read_only_refuses_writes` (code `25006`).
+- [x] **Step 2–4:** Fails; implement; `cargo test -p trlui-db` passes with the server running.
+- [x] **Step 5:** Commit `feat(db): connect to PostgreSQL`.
 
 ### Task 4: Run, limit and export
 
@@ -114,18 +114,18 @@ pub(super) fn to_cell(text: Option<&str>, type_name: &str) -> Cell;
 - The position from an error in `DECLARE` counts from the start of `DECLARE … FOR `; `map_error`'s `offset` removes that. Convert characters to bytes. A position inside the prefix, or an internal position, becomes `None`.
 - **Export** (replayable only): the same cursor, `FETCH FORWARD 1000` until fewer rows come, writing each batch to the sink and updating `progress`. Any error, including one from the sink, rolls back Trlui's own transaction.
 
-- [ ] **Step 1: Failing tests:** `to_cell_table`; `values_of_many_types`; `limit_500_and_exact_500`; `empty_result_has_columns_and_types`; `returning_runs_once_and_keeps_all` (2,000 rows); `export_reads_everything` (2,500 rows); `cursor_inside_user_transaction` (`begin`, insert, a select over 500 rows sees it, `tx` stays `Open`, `rollback` removes it); `error_inside_cursor_leaves_connection_clean`; `error_position_is_a_byte_offset` (`select 'שלום', nope` → the byte index of `nope`); `failed_transaction_state` (`Open` → error → `Failed` → `rollback` → `None`); `statements_without_rows` (`create table` → `Done`, `update` → `Affected(n)`, `explain` and `show` → rows); `drop_database_like_statements_run_outside_a_transaction` (`vacuum` succeeds).
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): run PostgreSQL queries with a row limit`.
+- [x] **Step 1: Failing tests:** `to_cell_table`; `values_of_many_types`; `limit_500_and_exact_500`; `empty_result_has_columns_and_types`; `returning_runs_once_and_keeps_all` (2,000 rows); `export_reads_everything` (2,500 rows); `cursor_inside_user_transaction` (`begin`, insert, a select over 500 rows sees it, `tx` stays `Open`, `rollback` removes it); `error_inside_cursor_leaves_connection_clean`; `error_position_is_a_byte_offset` (`select 'שלום', nope` → the byte index of `nope`); `failed_transaction_state` (`Open` → error → `Failed` → `rollback` → `None`); `statements_without_rows` (`create table` → `Done`, `update` → `Affected(n)`, `explain` and `show` → rows); `drop_database_like_statements_run_outside_a_transaction` (`vacuum` succeeds).
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): run PostgreSQL queries with a row limit`.
 
 ### Task 5: Stop
 
 - `Canceller` for PostgreSQL holds the options, the timeout, the PID and an `Arc<AtomicU64>` with the number of the run in progress (0 when idle). `cancel()` returns at once when idle. Otherwise it connects, checks that the same run is still in progress, and only then sends `pg_cancel_backend`.
 - One narrow race remains: the query may end between the check and the signal. So after a run with a cancel in flight, `run` waits for that cancel to finish and discards one `57014` from a `select 1`, before the connection is given back.
 
-- [ ] **Step 1: Failing tests:** `cancel_stops_pg_sleep` (`Cancelled` within 1 s; then `select 1` works; the same for an endless `generate_series` export); `late_cancel_does_not_hit_the_next_query` (loop 20 times: run `select 1`, `cancel()`, run `select 2`, all succeed); `cancel_in_user_transaction_marks_it_failed`; `terminated_backend_is_connection_lost`.
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): stop PostgreSQL queries`.
+- [x] **Step 1: Failing tests:** `cancel_stops_pg_sleep` (`Cancelled` within 1 s; then `select 1` works; the same for an endless `generate_series` export); `late_cancel_does_not_hit_the_next_query` (loop 20 times: run `select 1`, `cancel()`, run `select 2`, all succeed); `cancel_in_user_transaction_marks_it_failed`; `terminated_backend_is_connection_lost`.
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): stop PostgreSQL queries`.
 
 ### Task 6: Schema
 
@@ -151,25 +151,31 @@ select n.nspname from pg_namespace n where <S> order by 1;
 - More than 5,000 tables or 100,000 columns: keep that many and set `truncated`.
 - Don't load while `tx` is `Failed`; the queries would fail. Return the error, which `DbSession` shows as a schema error.
 
-- [ ] **Step 1: Failing tests:** `schema_names_and_visibility` (schemas `a` and `public` both with `orders`; a table `"MixedCase"`; a partitioned table listed once without its partitions; a view and a materialized view as `View`; `a.orders` not visible, `public.orders` visible); `composite_foreign_key_order`; `table_without_columns`.
-- [ ] **Step 2–4:** Fails; implement; passes.
-- [ ] **Step 5:** Commit `feat(db): read the PostgreSQL schema`.
+- [x] **Step 1: Failing tests:** `schema_names_and_visibility` (schemas `a` and `public` both with `orders`; a table `"MixedCase"`; a partitioned table listed once without its partitions; a view and a materialized view as `View`; `a.orders` not visible, `public.orders` visible); `composite_foreign_key_order`; `table_without_columns`.
+- [x] **Step 2–4:** Fails; implement; passes.
+- [x] **Step 5:** Commit `feat(db): read the PostgreSQL schema`.
 
 ### Task 7: Finish
 
-- [ ] **Step 1:** With the server running: `cargo test -p trlui-db -- --nocapture` shows no "skipped" line. `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
+- [x] **Step 1:** With the server running: `cargo test -p trlui-db -- --nocapture` shows no "skipped" line. `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
 - [ ] **Step 2:** If Task 12 is done, by hand in the app: connect with and without a password; a wrong password opens the login dialog; run, stop, `begin` and `rollback`; an error link moves the caret to the right place. If it isn't done, add this check to Task 14's list.
-- [ ] **Step 3:** Record in Spec §14.2 the server version the checks ran on. Bump `Y` in the root `Cargo.toml` from its current value, `cargo check`, reinstall, mark `Done` in `INDEX.md`, commit `feat: add PostgreSQL to the Database tab`.
+- [x] **Step 3:** Record in Spec §14.2 the server version the checks ran on. Bump `Y` in the root `Cargo.toml` from its current value, `cargo check`, reinstall, mark `Done` in `INDEX.md`, commit `feat: add PostgreSQL to the Database tab`.
 
 ## Definition of Done
-- [ ] All tests above ran against a real server and passed.
-- [ ] Spec §14.2 has results for checks 5–8, and §6.5 and §6.6 match what was built.
-- [ ] `cargo tree -p trlui-db -e normal` has no `tokio`.
-- [ ] The test cluster is stopped and removed.
-- [ ] Version and index updated; app reinstalled; committed.
+- [x] All tests above ran against a real server and passed.
+- [x] Spec §14.2 has results for checks 5–8, and §6.5 and §6.6 match what was built.
+- [x] `cargo tree -p trlui-db -e normal` has no `tokio`.
+- [x] The test cluster is stopped and removed.
+- [x] Version and index updated; app reinstalled; committed.
 
 ## Carried over from Task 11's review
 
 The splitter disagrees with PostgreSQL in two cases; fix both here:
 - `CREATE RULE … DO ALSO (INSERT …; DELETE FROM u; …)` is split inside the parentheses, so one of its statements could run alone.
 - A continued string, `E'a'` then `'b\'; …'` on the next line, keeps its backslash escapes, and is split inside it.
+
+## Notes from doing it
+
+- Checks 5–8 passed on PostgreSQL 18.2 (scoop). Task 7, step 2 (the hand check in the app) was not done; it is on Task 14's list.
+- `sqlx` 0.9.1 doesn't check the certificate for `Require`, even with a CA file, so the driver uses `VerifyCa` then.
+- `PGHOSTADDR`, `PGOPTIONS` and `PGSSL*` are still read by `sqlx`'s options where the connection sets no value of its own.

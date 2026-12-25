@@ -22,7 +22,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **10** | [Per-session Model, Effort & Mode](./10-session-model-effort-mode.md) | 7 | 06, 09 | — | Done |
 | [x] | **11** | [Database Engine and SQLite](./11-database-engine-sqlite.md) | 8 | 01 | — | Done |
 | [ ] | **12** | [Independent Screens and Database Tab](./12-database-tab-ui.md) | 9 | 11 | 13 | In Progress |
-| [ ] | **13** | [PostgreSQL Driver](./13-database-postgresql.md) (needs a test server) | 9 | 11 | 12 | Not Started |
+| [x] | **13** | [PostgreSQL Driver](./13-database-postgresql.md) (needs a test server) | 9 | 11 | 12 | Done |
 | [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | Not Started |
 
 Tasks 11–14 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
