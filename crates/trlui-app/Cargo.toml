@@ -29,12 +29,12 @@ thiserror.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
 [dev-dependencies]
-lsp-types = { version = "0.97.0", features = ["proposed"] }
 tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = ["test-support"] }

@@ -141,8 +141,7 @@ impl DbSession {
         self.message.as_deref()
     }
 
-    /// For suggestions (task 14).
-    #[allow(dead_code)]
+    /// For suggestions.
     pub fn schema(&self) -> Arc<Schema> {
         self.schema.clone()
     }

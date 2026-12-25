@@ -12,13 +12,14 @@ use gpui::{
 use gpui_component::input::{
     Editor, EditorState, Enter, FoldRange, GutterDecoration, GutterDecorationCollection,
     HighlightStyleResolver, IndentInline, InputEdit, InputEvent, InputHighlighter, Position, Rope,
-    RopeExt as _,
+    RopeExt as _, ShowCompletions,
 };
 use trlui_core::ids::ConnectionId;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
 use trlui_db::sql::statements::{AtCaret, at_caret};
 
+use super::completion::SqlCompletion;
 use super::state::DbState;
 use crate::theme::{color, tokens};
 
@@ -42,6 +43,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(run, RunQuery, Some(SCREEN_CONTEXT)),
         KeyBinding::new("enter", NewLine, Some(INPUT_CONTEXT)),
         KeyBinding::new("tab", AcceptOrIndent, Some(INPUT_CONTEXT)),
+        KeyBinding::new("ctrl-space", ShowCompletions, Some(INPUT_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(SCREEN_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(INPUT_CONTEXT)),
     ]);
@@ -252,7 +254,9 @@ impl SqlEditor {
                 .folding(false)
                 .default_value(text)
         });
+        let completion = Rc::new(SqlCompletion::new(db.downgrade(), id.clone(), dialect));
         let bar = state.update(cx, |s, cx| {
+            s.lsp_mut().completion_provider = Some(completion);
             s.set_highlighter_factory(
                 Rc::new(move |_| {
                     Some(Box::new(SqlHighlighter::new(dialect)) as Box<dyn InputHighlighter>)
