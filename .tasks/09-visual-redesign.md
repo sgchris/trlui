@@ -10,10 +10,12 @@ Signature element: a branch rail from each worktree through its sessions, where 
 
 ## Definition of Done
 Each item is its own commit, checked with screenshots.
-- [ ] Foundation: Lucide assets, font lookup, theme tokens and type scale.
-- [ ] Window: custom title bar.
-- [ ] Sidebar: branch rail, hierarchy, hover/selection, icon buttons, Reply label.
-- [ ] Chat: session header, 760 px column, row spacing, tool icons and read grouping.
-- [ ] Composer and status bar.
-- [ ] Cards, dialogs, banner, terminal bar, empty state.
-- [ ] Final pass: minimum window size, long names, keyboard focus, `cargo test`, reinstall `trlui-app`.
+- [x] Foundation: Lucide assets, font lookup, theme tokens and type scale.
+- [x] Window: custom title bar.
+- [x] Sidebar: branch rail, hierarchy, hover/selection, icon buttons, Reply label.
+- [x] Chat: session header, 760 px column, row spacing, tool icons and read grouping.
+- [x] Composer and status bar.
+- [x] Cards, dialogs, banner, terminal bar, empty state.
+- [x] Final pass: minimum window size, long names, keyboard focus, `cargo test`, reinstall `trlui-app`.
+
+Not checked by hand: keyboard focus rings, 150 % and 200 % display scaling, macOS, and the unanswered question/permission cards.

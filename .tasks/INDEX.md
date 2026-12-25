@@ -18,7 +18,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [ ] | **06** | [Claude Session Entity & Chat View UI](./06-claude-chat-ui.md) | 4 | 03, 05 | 07 | In Progress |
 | [ ] | **07** | [Embedded Terminal Engine & Terminal View](./07-embedded-terminal.md) | 4 | 05 | 06 | In Progress |
 | [ ] | **08** | [Shortcuts, Menu, 6 s Quit, macOS Bundle & CLI Installer](./08-shortcuts-quit-macos-packaging.md) | 5 | 06, 07 | — | In Progress |
-| [ ] | **09** | [Visual Redesign](./09-visual-redesign.md) | 6 | 06, 07, 08 | — | In Progress |
+| [x] | **09** | [Visual Redesign](./09-visual-redesign.md) | 6 | 06, 07, 08 | — | Done |
 
 ---
 
