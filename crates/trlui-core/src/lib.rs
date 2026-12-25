@@ -9,6 +9,7 @@ pub mod ids;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
+pub mod shell_command;
 pub mod transcript;
 
 pub use error::CoreError;
