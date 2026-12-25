@@ -283,7 +283,7 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so download
 
 **Common steps**
 1. `prepare` the query to get column names and types. This is what lets an empty result still show its columns.
-2. Run it with `sqlx::raw_sql`. Values arrive as they are stored (SQLite) or as PostgreSQL's own text, so every type can be displayed, including extensions and enums.
+2. Run it with `sqlx::raw_sql`. Values arrive as they are stored (SQLite) or as PostgreSQL's own text, so every type can be displayed, including extensions and enums. A PostgreSQL row doesn't name a custom type, so type names come from step 1.
 3. If `prepare` fails because the database can't prepare that kind of statement, run it directly and take columns from the first row. Any other error is the query's error.
 
 **Row limit:** the first **500 rows** are shown and the rest is cut. There is no paging; **Download** saves every row (§8.5).
@@ -526,15 +526,15 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 | 2 | SQLite: a progress handler stops an endless query | Confirmed |
 | 3 | SQLite: dropping a stream early leaves the connection usable | Confirmed |
 | 4 | SQLite: `prepare` gives columns for an empty result; expressions have no declared type, so use the value's type | Confirmed |
-| 5 | PostgreSQL: `raw_sql` returns text for every type | Read in the source, **not run** |
-| 6 | PostgreSQL: the cursor steps in §6.5 work through `raw_sql` | **Not run** |
-| 7 | PostgreSQL: `pg_cancel_backend` from a second connection stops the query and leaves the first usable | **Not run** |
-| 8 | PostgreSQL: the transaction test in §6.6 | **Not run** |
+| 5 | PostgreSQL: `raw_sql` returns text for every type | Confirmed on PostgreSQL 18.2. A custom type has no name on a `raw_sql` row, so names come from `prepare` |
+| 6 | PostgreSQL: the cursor steps in §6.5 work through `raw_sql` | Confirmed on PostgreSQL 18.2 |
+| 7 | PostgreSQL: `pg_cancel_backend` from a second connection stops the query and leaves the first usable | Confirmed on PostgreSQL 18.2 |
+| 8 | PostgreSQL: the transaction test in §6.6 | Confirmed on PostgreSQL 18.2 |
 | 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Highlighter, gutter marks and keys confirmed in `gpui` tests; per-line backgrounds **not run** (task 14) |
 
 `sqlx`'s own `is_in_transaction()` doesn't notice a `BEGIN` sent as SQL, so it must not be used.
 
-Checks 5–8 need a PostgreSQL server and are the first work of task 13. Check 9 is the first work in the editor step of task 12. If one fails, update this spec before continuing.
+Check 9 is the first work in the editor step of task 12. If one fails, update this spec before continuing.
 
 ### 14.3 By hand
 On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the text, sizes and connection restored.
