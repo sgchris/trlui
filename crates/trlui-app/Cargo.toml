@@ -36,4 +36,6 @@ tempfile.workspace = true
 name = "Trlui"
 identifier = "dev.trlui.Trlui"
 icon = ["../../assets/icons/Trlui.icns"]
-osx_minimum_system_version = "13.0"
+
+[package.metadata.bundle.osx]
+minimum_system_version = "13.0"

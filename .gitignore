@@ -9,6 +9,7 @@
 .AppleDouble
 .LSOverride
 Icon?
+!/assets/icons/
 ._*
 .DocumentRevisions-V100
 .fseventsd
