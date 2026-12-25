@@ -12,7 +12,7 @@ use crate::export::RowSink;
 use crate::model::{
     ConnectionConfig, DbError, ErrorKind, RunReport, Schema, ServerInfo, Target, TxState,
 };
-use postgres::PostgresDb;
+use postgres::{PgCanceller, PostgresDb};
 use sqlite::SqliteDb;
 
 enum Inner {
@@ -20,15 +20,12 @@ enum Inner {
     Postgres(Box<PostgresDb>),
 }
 
-pub struct Database {
-    inner: Inner,
+fn unavailable() -> DbError {
+    DbError::new(ErrorKind::Query, "Not available yet")
 }
 
-fn unavailable() -> DbError {
-    DbError::new(
-        ErrorKind::Connect,
-        "PostgreSQL support isn't available in this build",
-    )
+pub struct Database {
+    inner: Inner,
 }
 
 impl Database {
@@ -72,14 +69,10 @@ impl Database {
     }
 
     pub fn canceller(&self) -> Canceller {
-        match &self.inner {
-            Inner::Sqlite(db) => Canceller {
-                flag: db.cancel_flag(),
-            },
-            Inner::Postgres(_) => Canceller {
-                flag: Arc::default(),
-            },
-        }
+        Canceller(match &self.inner {
+            Inner::Sqlite(db) => Cancel::Sqlite(db.cancel_flag()),
+            Inner::Postgres(db) => Cancel::Postgres(Box::new(db.canceller())),
+        })
     }
 
     /// Whether a transaction is open, also after a failed query.
@@ -129,13 +122,22 @@ impl Database {
 
 /// Stops the running query from another task.
 #[derive(Clone)]
-pub struct Canceller {
-    flag: Arc<AtomicBool>,
+pub struct Canceller(Cancel);
+
+#[derive(Clone)]
+enum Cancel {
+    Sqlite(Arc<AtomicBool>),
+    Postgres(Box<PgCanceller>),
 }
 
 impl Canceller {
     pub async fn cancel(&self) -> Result<(), DbError> {
-        self.flag.store(true, Ordering::Relaxed);
-        Ok(())
+        match &self.0 {
+            Cancel::Sqlite(flag) => {
+                flag.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Cancel::Postgres(canceller) => canceller.cancel().await,
+        }
     }
 }

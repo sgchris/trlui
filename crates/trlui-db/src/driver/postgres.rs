@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
@@ -26,11 +27,58 @@ const EXPORT_BATCH: usize = 1_000;
 
 pub(super) struct PostgresDb {
     conn: PgConnection,
-    pid: i32,
-    options: PgConnectOptions,
-    timeout: Duration,
+    canceller: PgCanceller,
+    /// Runs so far; the latest one's number.
+    runs: u64,
     tx: TxState,
     tmp_dir: PathBuf,
+}
+
+/// What a running query shares with those who stop it.
+#[derive(Default)]
+struct RunState {
+    /// The number of the run in progress, 0 when idle.
+    current: AtomicU64,
+    /// The last run that was asked to stop.
+    stop: AtomicU64,
+    /// Held while the signal is sent, so that a run can wait for it.
+    sending: smol::lock::Mutex<()>,
+    signalled: AtomicBool,
+}
+
+/// Stops the query from a second connection with the same settings.
+#[derive(Clone)]
+pub(super) struct PgCanceller {
+    options: PgConnectOptions,
+    config: PostgresConfig,
+    pid: i32,
+    state: Arc<RunState>,
+}
+
+impl PgCanceller {
+    pub(super) async fn cancel(&self) -> Result<(), DbError> {
+        let run = self.state.current.load(Ordering::SeqCst);
+        if run == 0 {
+            return Ok(());
+        }
+        // Between two statements the server has nothing to stop.
+        self.state.stop.store(run, Ordering::SeqCst);
+        let (mut conn, ..) = open(&self.options, &self.config).await?;
+        let sent = {
+            let _sending = self.state.sending.lock().await;
+            if self.state.current.load(Ordering::SeqCst) == run {
+                self.state.signalled.store(true, Ordering::SeqCst);
+                let signal = format!("select pg_cancel_backend({})", self.pid);
+                conn.execute(raw(signal)).await.map(drop).map_err(error)
+            } else {
+                Ok(())
+            }
+        };
+        if let Err(e) = conn.close().await {
+            tracing::warn!("closing the cancel connection failed: {e}");
+        }
+        sent
+    }
 }
 
 /// Every setting is given here, so `PGUSER`, `PGPASSWORD` and `~/.pgpass` have
@@ -311,9 +359,13 @@ impl PostgresDb {
         let (conn, pid, version) = open(&options, c).await?;
         let db = Self {
             conn,
-            pid,
-            options,
-            timeout: Duration::from_secs(c.connect_timeout_secs.into()),
+            canceller: PgCanceller {
+                options,
+                config: c.clone(),
+                pid,
+                state: Arc::default(),
+            },
+            runs: 0,
             tx: TxState::None,
             tmp_dir,
         };
@@ -322,6 +374,45 @@ impl PostgresDb {
             elapsed: started.elapsed(),
         };
         Ok((db, info))
+    }
+
+    pub(super) fn canceller(&self) -> PgCanceller {
+        self.canceller.clone()
+    }
+
+    fn start_run(&mut self) {
+        self.runs += 1;
+        self.canceller
+            .state
+            .current
+            .store(self.runs, Ordering::SeqCst);
+    }
+
+    fn check_stop(&self) -> Result<(), DbError> {
+        if self.canceller.state.stop.load(Ordering::SeqCst) == self.runs {
+            return Err(DbError::new(ErrorKind::Cancelled, "Stopped"));
+        }
+        Ok(())
+    }
+
+    /// Leave nothing of a cancel behind for the next query, and see whether a
+    /// transaction is open.
+    async fn settle<T>(&mut self, result: &Result<T, DbError>) {
+        let state = self.canceller.state.clone();
+        state.current.store(0, Ordering::SeqCst);
+        drop(state.sending.lock().await);
+        let signalled = state.signalled.swap(false, Ordering::SeqCst);
+        if matches!(result, Err(e) if e.kind == ErrorKind::ConnectionLost) {
+            return;
+        }
+        // The query may have ended before the signal arrived.
+        if signalled
+            && let Err(e) = self.execute("select 1").await
+            && e.kind != ErrorKind::Cancelled
+        {
+            tracing::debug!("the check after a cancel failed: {:?}", e.kind);
+        }
+        self.refresh_tx().await;
     }
 
     async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
@@ -385,16 +476,11 @@ impl PostgresDb {
         }
     }
 
-    async fn settle<T>(&mut self, result: &Result<T, DbError>) {
-        if !matches!(result, Err(e) if e.kind == ErrorKind::ConnectionLost) {
-            self.refresh_tx().await;
-        }
-    }
-
     pub(super) async fn run(&mut self, sql: &str) -> Result<RunReport, DbError> {
         check(sql)?;
         let class = classify(sql, Dialect::Postgres);
         let started = Instant::now();
+        self.start_run();
         let outcome = self.outcome(sql, &class).await;
         let elapsed = started.elapsed();
         self.settle(&outcome).await;
@@ -416,6 +502,7 @@ impl PostgresDb {
             let read = self.fetch_first(&mut collector).await;
             self.end_cursor(own, read).await?;
         } else {
+            self.check_stop()?;
             let mut stream = pin!((&mut self.conn).fetch_many(raw(sql.to_string())));
             while let Some(step) = stream.try_next().await.map_err(|e| map_error(e, sql, 0))? {
                 let row = match step {
@@ -460,6 +547,10 @@ impl PostgresDb {
         let own = self.tx == TxState::None;
         if own {
             self.execute("BEGIN").await?;
+        }
+        if let Err(e) = self.check_stop() {
+            self.roll_back(own).await;
+            return Err(e);
         }
         let declared = self
             .conn
@@ -507,6 +598,7 @@ impl PostgresDb {
 
     /// One row more than is shown, which tells that more exist.
     async fn fetch_first(&mut self, collector: &mut RowCollector) -> Result<(), DbError> {
+        self.check_stop()?;
         let fetch = format!("FETCH FORWARD {} FROM trlui_cur", ROW_LIMIT + 1);
         let mut stream = pin!((&mut self.conn).fetch(raw(fetch)));
         while let Some(row) = stream.try_next().await.map_err(error)? {
@@ -531,6 +623,7 @@ impl PostgresDb {
             ));
         }
         progress.store(0, Ordering::Relaxed);
+        self.start_run();
         let written = self.write_all(sql, sink, progress).await;
         self.settle(&written).await;
         written
@@ -559,6 +652,7 @@ impl PostgresDb {
         let fetch = format!("FETCH FORWARD {EXPORT_BATCH} FROM trlui_cur");
         let mut written = 0;
         loop {
+            self.check_stop()?;
             let rows = self
                 .conn
                 .fetch_all(raw(fetch.clone()))

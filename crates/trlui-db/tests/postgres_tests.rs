@@ -802,3 +802,131 @@ fn copy_through_the_client_does_not_hang() {
         }
     });
 }
+
+/// Cancel 200 ms after `query` starts; how long it then took to end.
+async fn cancel_after<T>(
+    canceller: trlui_db::driver::Canceller,
+    query: impl Future<Output = T>,
+) -> (T, Duration) {
+    let cancel = async {
+        smol::Timer::after(Duration::from_millis(200)).await;
+        let sent = Instant::now();
+        canceller.cancel().await.unwrap();
+        sent
+    };
+    let timeout = async {
+        smol::Timer::after(Duration::from_secs(10)).await;
+        panic!("the query never ended")
+    };
+    let (result, sent) = smol::future::or(smol::future::zip(query, cancel), timeout).await;
+    (result, sent.elapsed())
+}
+
+#[test]
+fn cancel_stops_pg_sleep() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        for sql in [
+            "select pg_sleep(30)",
+            "do $$ begin perform pg_sleep(30); end $$",
+        ] {
+            let canceller = f.db.canceller();
+            let (result, took) = cancel_after(canceller, f.db.run(sql)).await;
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled, "{sql}");
+            assert!(took < Duration::from_secs(1), "{sql}: {took:?}");
+            assert_eq!(f.db.tx_state(), TxState::None);
+            assert_eq!(f.scalar("select 1").await, number(1));
+        }
+    });
+}
+
+#[test]
+fn cancel_stops_an_endless_export() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        let canceller = f.db.canceller();
+        let mut sink = CsvSink::new(std::io::sink());
+        let progress = AtomicU64::new(0);
+        let export = f.db.export(
+            "select generate_series(1, 100000000000)",
+            &mut sink,
+            &progress,
+        );
+        let (result, took) = cancel_after(canceller, export).await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(f.db.tx_state(), TxState::None);
+        assert_eq!(f.scalar("select 1").await, number(1));
+    });
+}
+
+#[test]
+fn late_cancel_does_not_hit_the_next_query() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        let canceller = f.db.canceller();
+        for _ in 0..20 {
+            f.run("select 1").await;
+            canceller.cancel().await.unwrap();
+            assert_eq!(f.scalar("select 2").await, number(2));
+        }
+        // A cancel that is on its way while the query finishes.
+        for wait in 0..20 {
+            let cancel = async {
+                smol::Timer::after(Duration::from_millis(wait)).await;
+                canceller.cancel().await.unwrap();
+            };
+            let query = f.db.run("select pg_sleep(0.01)");
+            let (result, ()) = smol::future::zip(query, cancel).await;
+            if let Err(e) = result {
+                assert_eq!(e.kind, ErrorKind::Cancelled, "{e:?}");
+            }
+            assert_eq!(f.scalar("select 2").await, number(2), "after {wait} ms");
+        }
+    });
+}
+
+#[test]
+fn cancel_in_user_transaction_marks_it_failed() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        f.run("begin").await;
+        let canceller = f.db.canceller();
+        let (result, _) = cancel_after(canceller, f.db.run("select pg_sleep(30)")).await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(f.db.tx_state(), TxState::Failed);
+        assert_eq!(f.run("rollback").await.tx, TxState::None);
+    });
+}
+
+#[test]
+fn terminated_backend_is_connection_lost() {
+    let url = server!();
+    smol::block_on(async {
+        for during in [false, true] {
+            let mut f = open(&url).await;
+            let mut other = raw_connection(&url).await;
+            let Cell::Number(pid) = f.scalar("select pg_backend_pid()").await else {
+                panic!("no PID");
+            };
+            let kill = format!("select pg_terminate_backend({pid}, 5000)");
+            let e = if during {
+                let terminate = async {
+                    smol::Timer::after(Duration::from_millis(200)).await;
+                    rows(&mut other, &kill).await;
+                };
+                let query = f.db.run("select pg_sleep(30)");
+                let (result, ()) = smol::future::zip(query, terminate).await;
+                result.unwrap_err()
+            } else {
+                rows(&mut other, &kill).await;
+                f.fail("select 1").await
+            };
+            assert_eq!(e.kind, ErrorKind::ConnectionLost, "{during}: {e:?}");
+        }
+    });
+}
