@@ -2,6 +2,7 @@
 
 pub mod model;
 pub mod sql;
+pub mod store;
 
 /// The SQL flavour of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
