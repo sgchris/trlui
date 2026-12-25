@@ -3,17 +3,21 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AppContext as _, Context, Task};
+use gpui::{AppContext as _, Context, EventEmitter, Task};
 use trlui_db::driver::{Canceller, Database};
+use trlui_db::export::{PartFile, write_result};
 use trlui_db::model::{
-    ConnectionConfig, DbError, ErrorKind, Password, RunReport, Schema, ServerInfo, Target, TxState,
+    ConnectionConfig, DbError, ErrorKind, Outcome, Password, RunReport, Schema, ServerInfo, Target,
+    TxState,
 };
 use trlui_db::sql::classify::classify;
 use trlui_db::sql::statements::{AtCaret, at_caret};
 
+pub use super::export::{ExportFormat, ExportPlan, export_plan, suggested_file_name};
+use super::export::{is_open_database, sink};
 use super::run::{BETWEEN_TWO, NO_QUERY, elapsed_text};
 
 const BUSY: &str = "A query is already running.";
@@ -47,10 +51,8 @@ pub enum Activity {
         since: Instant,
         stopping: bool,
     },
-    /// Saving a download (task 14).
-    #[allow(dead_code)]
+    /// Running the query again to save every row.
     Exporting {
-        rows: Arc<AtomicU64>,
         stopping: bool,
     },
 }
@@ -80,6 +82,30 @@ struct Query {
     start: usize,
 }
 
+/// A download that ended, well or not.
+pub struct Exported {
+    pub target: PathBuf,
+    /// The rows saved, or why no file was.
+    pub result: Result<u64, String>,
+}
+
+struct ExportJob {
+    sql: String,
+    target: PathBuf,
+    format: ExportFormat,
+}
+
+struct Export {
+    target: PathBuf,
+    rows: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    /// The query runs again, so the connection is busy meanwhile.
+    uses_db: bool,
+    task: Option<Task<()>>,
+}
+
+const CANCELLED: &str = "Download cancelled.";
+
 pub struct DbSession {
     pub(super) config: ConnectionConfig,
     tmp_dir: PathBuf,
@@ -103,7 +129,12 @@ pub struct DbSession {
     /// Counts the queries started.
     runs: u64,
     query: Option<Task<()>>,
+    export: Option<Export>,
+    /// A download to run once the database is free.
+    waiting_export: Option<ExportJob>,
 }
+
+impl EventEmitter<Exported> for DbSession {}
 
 impl DbSession {
     pub fn new(config: ConnectionConfig, tmp_dir: PathBuf, _cx: &mut Context<Self>) -> Self {
@@ -125,6 +156,8 @@ impl DbSession {
             generation: 0,
             runs: 0,
             query: None,
+            export: None,
+            waiting_export: None,
         }
     }
 
@@ -250,6 +283,13 @@ impl DbSession {
             return;
         }
         *stopping = true;
+        self.cancel_until_done("Disconnected to stop the query", cx);
+        cx.notify();
+    }
+
+    /// Cancel what runs, again in case it arrived too early, and give the
+    /// connection up if that doesn't end it.
+    fn cancel_until_done(&mut self, gave_up: &'static str, cx: &mut Context<Self>) {
         let (run, canceller) = (self.runs, self.canceller.clone());
         cx.spawn(async move |this, cx| {
             for check in 0..STOP_CHECKS {
@@ -270,17 +310,172 @@ impl DbSession {
             }
             this.update(cx, |s, cx| {
                 s.abandon(cx);
-                s.message = Some("Disconnected to stop the query".into());
+                s.message = Some(gave_up.into());
             })
             .ok();
         })
         .detach();
-        cx.notify();
     }
 
     pub fn reload_schema(&mut self, cx: &mut Context<Self>) {
         self.schema_due = true;
         self.advance(cx);
+    }
+
+    pub fn export_in_flight(&self) -> bool {
+        self.export.is_some()
+    }
+
+    /// Rows written so far by the download in flight.
+    pub fn export_rows(&self) -> Option<u64> {
+        self.export
+            .as_ref()
+            .map(|e| e.rows.load(Ordering::Relaxed))
+    }
+
+    /// Save every row of the last result to `target`. An error is why it
+    /// didn't start; what happens later is told by [`Exported`].
+    pub fn export(
+        &mut self,
+        target: PathBuf,
+        format: ExportFormat,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.export.is_some() {
+            return Err("A download is already running.".into());
+        }
+        if is_open_database(&self.config.target, &target) {
+            return Err("That file is the open database. Choose another name.".into());
+        }
+        let report = match self.last.as_ref().map(|ran| &ran.result) {
+            Some(Ok(report)) => report.clone(),
+            _ => return Err("There is nothing to save.".into()),
+        };
+        let Outcome::Rows(set) = &report.outcome else {
+            return Err("There is nothing to save.".into());
+        };
+        let rows = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let plan = export_plan(set);
+        let mut export = Export {
+            target: target.clone(),
+            rows: rows.clone(),
+            cancel: cancel.clone(),
+            uses_db: plan == ExportPlan::RunAgain,
+            task: None,
+        };
+        match plan {
+            ExportPlan::Unavailable(reason) => return Err(reason),
+            ExportPlan::RunAgain => {
+                if !matches!(self.activity, Activity::Idle) {
+                    return Err(BUSY.into());
+                }
+                self.message = None;
+                self.activity = Activity::Exporting { stopping: false };
+                self.waiting_export = Some(ExportJob {
+                    // What produced the result, not what the editor holds now.
+                    sql: set.sql.clone(),
+                    target,
+                    format,
+                });
+                self.export = Some(export);
+                match self.conn {
+                    ConnState::Connected(_) => self.advance(cx),
+                    ConnState::Connecting => {}
+                    _ => self.start_connect(cx),
+                }
+            }
+            ExportPlan::FromMemory => {
+                // The report keeps the spool file while it is read.
+                let save = cx.background_spawn(async move {
+                    let Outcome::Rows(set) = &report.outcome else {
+                        return Err(String::new());
+                    };
+                    let mut part = PartFile::create(&target).map_err(|e| e.to_string())?;
+                    let written = write_result(set, &mut sink(format, &mut part, &rows, &cancel))
+                        .map_err(|e| e.to_string())?;
+                    part.commit().map_err(|e| e.to_string())?;
+                    Ok(written)
+                });
+                export.task = Some(cx.spawn(async move |this, cx| {
+                    let result = save.await;
+                    this.update(cx, |s, cx| s.finish_export(result, cx)).ok();
+                }));
+                self.export = Some(export);
+            }
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn stop_export(&mut self, cx: &mut Context<Self>) {
+        let Some(export) = &self.export else {
+            return;
+        };
+        export.cancel.store(true, Ordering::Relaxed);
+        if self.waiting_export.take().is_some() {
+            // Not sent yet.
+            self.activity = Activity::Idle;
+            self.finish_export(Err(CANCELLED.into()), cx);
+            self.cancel_connect(cx);
+        } else if let Activity::Exporting { stopping, .. } = &mut self.activity
+            && !*stopping
+        {
+            *stopping = true;
+            self.cancel_until_done("Disconnected to stop the download", cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_export(&mut self, result: Result<u64, String>, cx: &mut Context<Self>) {
+        let Some(export) = self.export.take() else {
+            return;
+        };
+        let cancelled = export.cancel.load(Ordering::Relaxed);
+        let result = result.map_err(|e| if cancelled { CANCELLED.into() } else { e });
+        cx.emit(Exported {
+            target: export.target,
+            result,
+        });
+        cx.notify();
+    }
+
+    fn start_export(&mut self, job: ExportJob, cx: &mut Context<Self>) {
+        let Some(export) = &self.export else {
+            return;
+        };
+        let (rows, cancel) = (export.rows.clone(), export.cancel.clone());
+        let Some(mut db) = self.db.take() else {
+            return;
+        };
+        self.runs += 1;
+        let generation = self.generation;
+        let save = cx.background_spawn(async move {
+            let result = save_again(&mut db, &job, &rows, &cancel).await;
+            (db, result)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let (db, result) = save.await;
+            this.update(cx, |s, cx| {
+                if s.generation != generation {
+                    return;
+                }
+                s.activity = Activity::Idle;
+                s.tx = db.tx_state();
+                s.db = Some(db);
+                let lost = matches!(&result, Err(e) if e.kind == ErrorKind::ConnectionLost);
+                s.finish_export(result.map_err(|e| e.message), cx);
+                if lost {
+                    s.abandon(cx);
+                } else {
+                    s.advance(cx);
+                }
+            })
+            .ok();
+        });
+        if let Some(export) = &mut self.export {
+            export.task = Some(task);
+        }
     }
 
     /// Use another login, then connect.
@@ -305,7 +500,7 @@ impl DbSession {
     }
 
     fn is_running(&self, run: u64) -> bool {
-        self.runs == run && matches!(self.activity, Activity::Running { .. })
+        self.runs == run && !matches!(self.activity, Activity::Idle)
     }
 
     /// Drop the connection and whatever it was doing.
@@ -313,6 +508,11 @@ impl DbSession {
         self.cancel_running();
         self.generation += 1;
         self.query = None;
+        self.waiting_export = None;
+        // Saving what is in memory goes on; a query run again can't.
+        if self.export.as_ref().is_some_and(|e| e.uses_db) {
+            self.finish_export(Err("The connection was closed.".into()), cx);
+        }
         self.db = None;
         self.canceller = None;
         self.waiting = None;
@@ -325,7 +525,7 @@ impl DbSession {
 
     /// A dropped task alone doesn't stop the database's own thread.
     fn cancel_running(&mut self) {
-        if matches!(self.activity, Activity::Running { .. })
+        if !matches!(self.activity, Activity::Idle)
             && self.db.is_none()
             && let Some(canceller) = self.canceller.clone()
         {
@@ -359,9 +559,13 @@ impl DbSession {
                         s.advance(cx);
                     }
                     Err(e) => {
+                        let why = e.message.clone();
                         s.conn = ConnState::Failed(e);
                         s.waiting = None;
                         s.activity = Activity::Idle;
+                        if s.waiting_export.take().is_some() {
+                            s.finish_export(Err(why), cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -379,6 +583,8 @@ impl DbSession {
         }
         if let Some(query) = self.waiting.take() {
             self.start_query(query, cx);
+        } else if let Some(job) = self.waiting_export.take() {
+            self.start_export(job, cx);
         } else if self.schema_due {
             self.load_schema(cx);
         }
@@ -489,6 +695,24 @@ impl Drop for DbSession {
     }
 }
 
+/// Run the query again and write every row. A file left unfinished is removed.
+async fn save_again(
+    db: &mut Database,
+    job: &ExportJob,
+    rows: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<u64, DbError> {
+    let io = |e: std::io::Error| DbError::new(ErrorKind::Io, e.to_string());
+    let mut part = PartFile::create(&job.target).map_err(io)?;
+    // The driver counts too; the sink's count is the one shown.
+    let ignored = AtomicU64::new(0);
+    let written = db
+        .export(&job.sql, &mut sink(job.format, &mut part, rows, cancel), &ignored)
+        .await?;
+    part.commit().map_err(io)?;
+    Ok(written)
+}
+
 fn stopped_after(since: Instant) -> String {
     format!("Stopped after {}", elapsed_text(since.elapsed()))
 }
@@ -497,8 +721,9 @@ fn stopped_after(since: Instant) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use chrono::Local;
     use gpui::{Entity, TestAppContext};
-    use trlui_db::model::Outcome;
+    use trlui_db::model::{Outcome, ResultSet, Rest};
 
     use super::*;
     use crate::database::run::{BETWEEN_TWO, NO_QUERY};
@@ -725,5 +950,205 @@ mod tests {
             assert!(matches!(s.activity(), Activity::Idle));
             assert!(s.last().is_none() && s.waiting.is_none());
         });
+    }
+
+    #[test]
+    fn plan_for_each_rest() {
+        let set = |rest| ResultSet {
+            columns: vec![],
+            rows: vec![],
+            rest,
+            size_limited: false,
+            sql: String::new(),
+            replayable: true,
+        };
+        assert_eq!(export_plan(&set(Rest::None)), ExportPlan::FromMemory);
+        assert_eq!(export_plan(&set(Rest::More)), ExportPlan::RunAgain);
+        let lost = Rest::Lost {
+            total: 9,
+            reason: "disk full".into(),
+        };
+        assert_eq!(
+            export_plan(&set(lost)),
+            ExportPlan::Unavailable("disk full".into())
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut rows = trlui_db::collect::RowCollector::new(false, dir.path().into())
+            .with_limits(1, usize::MAX);
+        rows.push(vec![]);
+        rows.push(vec![]);
+        let (_, spooled, _) = rows.finish();
+        assert!(matches!(spooled, Rest::Spooled { .. }));
+        assert_eq!(export_plan(&set(spooled)), ExportPlan::FromMemory);
+    }
+
+    #[test]
+    fn file_name_is_safe() {
+        use chrono::TimeZone as _;
+        let now = Local.with_ymd_and_hms(2026, 12, 25, 14, 30, 5).unwrap();
+        assert_eq!(
+            suggested_file_name("shop-dev", now, ExportFormat::Csv),
+            "shop-dev-20261225-143005.csv"
+        );
+        assert_eq!(
+            suggested_file_name("a/b: ç_1.x\\", now, ExportFormat::Json),
+            "a-b--ç_1.x--20261225-143005.json"
+        );
+    }
+
+    const ROWS: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 2000) SELECT x FROM c";
+
+    type Done = std::rc::Rc<std::cell::RefCell<Vec<Result<u64, String>>>>;
+
+    fn exports(cx: &mut TestAppContext, s: &Entity<DbSession>) -> Done {
+        let done = Done::default();
+        let seen = done.clone();
+        cx.update(|cx| {
+            cx.subscribe(s, move |_, event: &Exported, _| {
+                seen.borrow_mut().push(event.result.clone());
+            })
+            .detach();
+        });
+        done
+    }
+
+    fn save(
+        cx: &mut TestAppContext,
+        s: &Entity<DbSession>,
+        target: &std::path::Path,
+        format: ExportFormat,
+    ) {
+        s.update(cx, |s, cx| s.export(target.into(), format, cx))
+            .unwrap();
+        wait(cx, s, |s| !s.export_in_flight() && idle(s));
+    }
+
+    #[gpui::test]
+    fn big_select_saves_every_row(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        let done = exports(cx, &s);
+        run(cx, &s, ROWS);
+        assert_eq!(rows(cx, &s), 500);
+        let csv = dir.path().join("out.csv");
+        save(cx, &s, &csv, ExportFormat::Csv);
+        let text = std::fs::read_to_string(&csv).unwrap();
+        assert_eq!(text.lines().count(), 2001);
+        assert!(text.ends_with("2000\r\n"));
+        let json = dir.path().join("out.json");
+        save(cx, &s, &json, ExportFormat::Json);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+        assert_eq!(parsed.as_array().unwrap().len(), 2000);
+        assert_eq!(*done.borrow(), [Ok(2000), Ok(2000)]);
+    }
+
+    #[gpui::test]
+    fn returning_saves_every_row_and_inserts_once(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "create table t (x)");
+        run(cx, &s, &format!("insert into t {ROWS} returning x"));
+        assert_eq!(rows(cx, &s), 500);
+        for (name, format) in [("a.csv", ExportFormat::Csv), ("a.json", ExportFormat::Json)] {
+            let target = dir.path().join(name);
+            save(cx, &s, &target, format);
+            let text = std::fs::read_to_string(&target).unwrap();
+            assert!(text.contains("2000"), "{name}");
+        }
+        run(cx, &s, "select count(*) from t");
+        s.read_with(cx, |s, _| {
+            let Outcome::Rows(set) = &s.last().unwrap().result.as_ref().unwrap().outcome else {
+                panic!("no rows");
+            };
+            assert_eq!(set.rows[0][0], trlui_db::model::Cell::Number("2000".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn cancel_leaves_no_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        let done = exports(cx, &s);
+        run(cx, &s, ROWS);
+        let target = dir.path().join("out.csv");
+        s.update(cx, |s, cx| {
+            s.export(target.clone(), ExportFormat::Csv, cx).unwrap();
+            assert!(s.export_in_flight());
+            assert!(matches!(s.activity(), Activity::Exporting { .. }));
+            s.stop_export(cx);
+        });
+        wait(cx, &s, |s| !s.export_in_flight() && idle(s));
+        assert!(!target.exists() && !dir.path().join("out.csv.part").exists());
+        assert_eq!(*done.borrow(), [Err("Download cancelled.".to_string())]);
+    }
+
+    #[gpui::test]
+    fn cancel_keeps_an_existing_file(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "select 1");
+        let target = dir.path().join("out.csv");
+        std::fs::write(&target, "old").unwrap();
+        s.update(cx, |s, cx| {
+            s.export(target.clone(), ExportFormat::Csv, cx).unwrap();
+            s.stop_export(cx);
+        });
+        wait(cx, &s, |s| !s.export_in_flight());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert!(!dir.path().join("out.csv.part").exists());
+    }
+
+    #[gpui::test]
+    fn cannot_overwrite_the_open_database(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "select 1");
+        for name in ["a.db", "a.db-wal", "a.db-shm", "a.db-journal"] {
+            let target = dir.path().join(name);
+            let refused = s.update(cx, |s, cx| s.export(target, ExportFormat::Csv, cx));
+            assert_eq!(
+                refused,
+                Err("That file is the open database. Choose another name.".to_string()),
+                "{name}"
+            );
+        }
+        run(cx, &s, "create table t (x)");
+    }
+
+    #[gpui::test]
+    fn spool_outlives_a_new_result(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        let done = exports(cx, &s);
+        run(cx, &s, "create table t (x)");
+        run(cx, &s, &format!("insert into t {ROWS} returning x"));
+        let target = dir.path().join("out.csv");
+        s.update(cx, |s, cx| {
+            s.export(target.clone(), ExportFormat::Csv, cx).unwrap();
+            // Saving what is in memory doesn't hold up the next query.
+            assert!(matches!(s.activity(), Activity::Idle));
+            s.run_now("select 1".into(), 0, cx);
+        });
+        wait(cx, &s, |s| !s.export_in_flight() && idle(s));
+        assert_eq!(*done.borrow(), [Ok(2000)]);
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap().lines().count(),
+            2001
+        );
+    }
+
+    #[gpui::test]
+    fn a_cut_select_reconnects_before_saving(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, ROWS);
+        s.update(cx, |s, cx| s.disconnect(cx));
+        let target = dir.path().join("out.csv");
+        save(cx, &s, &target, ExportFormat::Csv);
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap().lines().count(),
+            2001
+        );
     }
 }

@@ -9,6 +9,7 @@ use gpui::{
     Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::notification::Notification;
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_component::{TITLE_BAR_HEIGHT, WindowExt as _, v_flex};
 use gpui_kit_assets::IconName;
@@ -19,7 +20,8 @@ use super::connection_form::{self, FormMode};
 use super::editor::{RunQuery, SqlEditor, SqlEditorEvent, StopQuery};
 use super::login_dialog;
 use super::results::{ResultsEvent, ResultsView};
-use super::session::{Activity, ConnState, DbSession, RunRequest};
+use super::run::grouped;
+use super::session::{Activity, ConnState, DbSession, Exported, RunRequest};
 use super::state::DbState;
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
 use crate::theme::{color, tokens};
@@ -38,6 +40,27 @@ pub fn editor_height(fraction: f32, available: f32) -> f32 {
         .max(EDITOR_MIN)
 }
 
+/// What a download's end says, with a way to the file.
+fn download_notice(done: &Exported) -> Notification {
+    let file = done.target.file_name().unwrap_or_default().to_string_lossy();
+    match &done.result {
+        Ok(rows) => {
+            let target = done.target.clone();
+            Notification::success(format!("Saved {} rows to {file}", grouped(*rows))).action(
+                move |_, _, _| {
+                    let target = target.clone();
+                    Button::new("show-in-folder")
+                        .label("Show in folder")
+                        .on_click(move |_, _, cx| cx.reveal_path(&target))
+                },
+            )
+        }
+        Err(why) => {
+            Notification::error(format!("{why} No file was saved.")).autohide(false)
+        }
+    }
+}
+
 pub struct DatabaseView {
     pub(super) db: Entity<DbState>,
     /// Keeps actions dispatching through this view when nothing else is focused.
@@ -46,7 +69,7 @@ pub struct DatabaseView {
     editor_subs: HashMap<ConnectionId, Subscription>,
     results: HashMap<ConnectionId, (EntityId, Entity<ResultsView>, Subscription)>,
     /// The sessions being watched, by connection.
-    watched: HashMap<ConnectionId, (EntityId, Subscription)>,
+    watched: HashMap<ConnectionId, (EntityId, [Subscription; 2])>,
     /// A login dialog was already opened for this connection's failure.
     asked_login: Option<ConnectionId>,
     split: Entity<ResizableState>,
@@ -245,7 +268,11 @@ impl DatabaseView {
                 this.check_login(&session, window, cx);
                 cx.notify();
             });
-            self.watched.insert(id, (session.entity_id(), observe));
+            let saved = cx.subscribe_in(session, window, |_, _, done: &Exported, window, cx| {
+                window.push_notification(download_notice(done), cx);
+            });
+            self.watched
+                .insert(id, (session.entity_id(), [observe, saved]));
         }
     }
 
@@ -462,7 +489,10 @@ impl Render for DatabaseView {
         let running = session
             .as_ref()
             .is_some_and(|s| matches!(s.read(cx).activity(), Activity::Running { .. }));
-        self.tick(running, cx);
+        let saving = session
+            .as_ref()
+            .is_some_and(|s| s.read(cx).export_in_flight());
+        self.tick(running || saving, cx);
 
         let content = match (locked, selected) {
             (Some(reason), _) => div()

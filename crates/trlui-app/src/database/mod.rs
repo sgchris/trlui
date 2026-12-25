@@ -3,6 +3,7 @@
 mod completion;
 mod connection_form;
 pub mod editor;
+pub mod export;
 pub mod form_model;
 pub mod grid;
 pub mod json_view;

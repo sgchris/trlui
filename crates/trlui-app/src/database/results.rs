@@ -5,20 +5,25 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
+use chrono::Local;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::notification::Notification;
 use gpui_component::input::{Editor, EditorState};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::table::TableState;
-use gpui_component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use trlui_db::model::{DbError, Outcome, RunReport};
 use trlui_db::store::DbUi;
 
 use super::grid::{GridDelegate, grid};
 use super::json_view::{self, MAX_JSON_BYTES, json_text};
 use super::run::{elapsed_text, grouped, outcome_text};
-use super::session::{Activity, ConnState, DbSession, ResultMode};
+use super::session::{
+    Activity, ConnState, DbSession, ExportFormat, ExportPlan, ResultMode, export_plan,
+    suggested_file_name,
+};
 use super::state::DbState;
 use super::value_panel::{
     CloseValue, GRID_MIN_WIDTH, MIN_WIDTH as PANEL_MIN_WIDTH, ValuePanel, panel_width,
@@ -204,6 +209,78 @@ impl ResultsView {
             .into_any_element()
     }
 
+    /// The button that saves every row, or the one that stops saving.
+    fn download(&self, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.session.read(cx);
+        if session.export_in_flight() {
+            return Button::new("cancel-download")
+                .small()
+                .label("Cancel")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |s, cx| s.stop_export(cx));
+                }))
+                .into_any_element();
+        }
+        let Some(Ok(report)) = session.last().map(|ran| &ran.result) else {
+            return div().into_any_element();
+        };
+        let Outcome::Rows(set) = &report.outcome else {
+            return div().into_any_element();
+        };
+        let busy = !matches!(session.activity(), Activity::Idle);
+        let (disabled, tooltip) = match export_plan(set) {
+            ExportPlan::FromMemory => (false, None),
+            ExportPlan::RunAgain => (
+                busy,
+                Some("Runs the query again to save every row".to_string()),
+            ),
+            ExportPlan::Unavailable(reason) => (true, Some(reason)),
+        };
+        div()
+            .debug_selector(|| "download".into())
+            .child(
+                Button::new("download")
+                    .small()
+                    .label("Download")
+                    .disabled(disabled)
+                    .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Ask where to save, in the format of the view, then save.
+    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, format) = {
+            let session = self.session.read(cx);
+            let format = match session.mode() {
+                ResultMode::Table => ExportFormat::Csv,
+                ResultMode::Json => ExportFormat::Json,
+            };
+            let name = &session.config().name;
+            (suggested_file_name(name, Local::now(), format), format)
+        };
+        let folder = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(target))) = chosen.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let started = this
+                    .session
+                    .update(cx, |s, cx| s.export(target, format, cx));
+                if let Err(why) = started {
+                    window.push_notification(Notification::error(why).autohide(false), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The Table | JSON switch.
     fn switch(&self, mode: ResultMode, cx: &mut Context<Self>) -> impl IntoElement {
         let choice = |id: &'static str, label: &'static str, to: ResultMode| {
@@ -351,7 +428,12 @@ impl ResultsView {
 
     fn bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.read(cx);
-        let (text, hex) = if let Activity::Running { since, .. } = session.activity() {
+        let saving = session
+            .export_rows()
+            .map(|rows| format!("Saving · {} rows", grouped(rows)));
+        let (text, hex) = if let Some(saving) = saving {
+            (saving, tokens::TEXT)
+        } else if let Activity::Running { since, .. } = session.activity() {
             (
                 format!("Running… {}", elapsed_text(since.elapsed())),
                 tokens::TEXT_MUTED,
@@ -377,6 +459,8 @@ impl ResultsView {
             .text_color(color(hex))
             .child(self.switch(mode, cx))
             .child(div().min_w_0().truncate().child(text))
+            .child(div().flex_1())
+            .child(self.download(cx))
             .into_any_element()
     }
 
@@ -709,6 +793,30 @@ mod tests {
         g.click("view-json", none);
         g.run("select 7 as n");
         assert_eq!(g.json().as_deref(), Some("{\n  \"n\": 7\n}"));
+    }
+
+    #[gpui::test]
+    fn download_saves_in_the_format_of_the_view(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        let dir = tempfile::tempdir().unwrap();
+        for (view, file) in [("view-table", "out.csv"), ("view-json", "out.json")] {
+            g.click(view, none);
+            g.click("download", none);
+            let target = dir.path().join(file);
+            let chosen = target.clone();
+            g.cx.simulate_new_path_selection(move |_| Some(chosen));
+            let started = Instant::now();
+            while !target.exists() {
+                g.draw();
+                assert!(started.elapsed() < Duration::from_secs(5), "no {file}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let csv = std::fs::read_to_string(dir.path().join("out.csv")).unwrap();
+        assert_eq!(csv, "a,b\r\n1,x\r\n2,y\r\n3,z\r\n");
+        let json = std::fs::read_to_string(dir.path().join("out.json")).unwrap();
+        assert!(json.starts_with("[\n  {\n    \"a\": 1"), "{json}");
     }
 
     const COPY: &str = if cfg!(target_os = "macos") {

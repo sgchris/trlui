@@ -263,6 +263,7 @@ impl DatabaseView {
                         .icon(IconName::Play)
                         .label("Run query")
                         .debug_selector(|| "run-query".into())
+                        .disabled(matches!(activity, Activity::Exporting { .. }))
                         .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                 ),
         };

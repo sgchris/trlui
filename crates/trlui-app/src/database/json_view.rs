@@ -58,7 +58,7 @@ struct Stripes(Arc<Vec<usize>>);
 impl LineDecorationProvider for Stripes {
     fn line_decorations(&self, rows: Range<usize>, _cx: &App) -> Vec<LineDecoration> {
         rows.filter(|&row| is_striped(&self.0, row))
-            .map(|row| LineDecoration::new(row).with_background(color(tokens::STRIPE).into()))
+            .map(|row| LineDecoration::new(row).with_background(color(tokens::STRIPE)))
             .collect()
     }
 }
