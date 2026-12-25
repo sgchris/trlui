@@ -67,13 +67,30 @@ pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token
     let src = &text[block.clone()];
     let mut out = Vec::new();
     let mut at = 0;
+    // Where an `E'…'` string ends, while another `'…'` may still continue it.
+    let mut escaped: Option<usize> = None;
     while let Some(c) = src[at..].chars().next() {
         // SQLite skips a byte order mark, so it mustn't hide the word after it.
         if c.is_whitespace() || c == '\u{FEFF}' {
             at += c.len_utf8();
             continue;
         }
-        let (kind, len) = next_token(&src[at..], c, dialect);
+        // PostgreSQL joins strings across a line break, escapes and all.
+        let continues = c == '\'' && escaped.is_some_and(|end| src[end..at].contains(['\n', '\r']));
+        let (kind, len) = if continues {
+            (TokenKind::Str, quoted(&src[at..], 0, '\'', true))
+        } else {
+            next_token(&src[at..], c, dialect)
+        };
+        if continues
+            || (dialect == Dialect::Postgres
+                && src[at..].starts_with(['e', 'E'])
+                && kind == TokenKind::Str)
+        {
+            escaped = Some(at + len);
+        } else if kind != TokenKind::LineComment {
+            escaped = None;
+        }
         out.push(Token {
             kind,
             range: block.start + at..block.start + at + len,

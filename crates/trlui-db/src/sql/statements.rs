@@ -49,7 +49,7 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
             }
             closed = None;
         }
-        if t.kind == TokenKind::Semicolon && !body.open {
+        if t.kind == TokenKind::Semicolon && !body.open && body.depth == 0 {
             if let (Some(start), true) = (start, body.has_code()) {
                 closed = Some(out.len());
                 out.push(Statement {
@@ -77,13 +77,16 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
 }
 
 /// Follows the code tokens of one statement to see when a `;` is inside a
-/// `CREATE TRIGGER` or `BEGIN ATOMIC` body.
+/// `CREATE TRIGGER` or `BEGIN ATOMIC` body, or a rule's list of actions.
 #[derive(Default)]
 struct Body {
     /// Code tokens seen.
     count: usize,
     create: bool,
     trigger: bool,
+    rule: bool,
+    /// Parentheses open in a `CREATE RULE`.
+    depth: usize,
     after_begin: bool,
     /// Inside a body and not yet at its `END`.
     open: bool,
@@ -99,6 +102,18 @@ impl Body {
     fn feed(&mut self, src: &str, t: &Token, d: Dialect) {
         let word = |w| t.is_word(src, w);
         let mut opened = false;
+        if d == Dialect::Postgres {
+            if self.count == 0 {
+                self.create = word("CREATE");
+            } else if self.create && !self.rule {
+                self.rule = word("RULE");
+                self.create = self.rule || word("OR") || word("REPLACE");
+            } else if self.rule && t.kind == TokenKind::LParen {
+                self.depth += 1;
+            } else if self.rule && t.kind == TokenKind::RParen {
+                self.depth = self.depth.saturating_sub(1);
+            }
+        }
         if self.open {
             // Only an `END` in place of a statement closes the body; elsewhere it
             // ends a `CASE` or is a name, such as `SET end = 1`.
@@ -293,6 +308,36 @@ mod tests {
     fn atomic_bodies_stay_whole() {
         let t = "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; SELECT 2; END; SELECT 3";
         assert_eq!(split(t, Dialect::Postgres).len(), 2);
+    }
+
+    #[test]
+    fn rule_actions_in_parentheses_stay_whole() {
+        for create in ["CREATE RULE", "create or replace rule"] {
+            let rule = format!(
+                "{create} r AS ON DELETE TO t DO ALSO (INSERT INTO log VALUES (1); DELETE FROM u; )"
+            );
+            let t = format!("{rule}; SELECT 1");
+            assert_eq!(sqls(&t, Dialect::Postgres), [rule.as_str(), "SELECT 1"]);
+        }
+        // Elsewhere an unclosed parenthesis doesn't swallow the next query.
+        assert_eq!(split("SELECT (1; SELECT 2", Dialect::Postgres).len(), 2);
+    }
+
+    #[test]
+    fn a_continued_escape_string_keeps_its_escapes() {
+        for between in ["\n", "\r\n", "  -- more\n  "] {
+            let first = format!("SELECT E'a'{between}'b\\'; DELETE FROM t; --'{between}'c\\';'");
+            let t = format!("{first}; SELECT 2");
+            assert_eq!(
+                sqls(&t, Dialect::Postgres),
+                [first.as_str(), "SELECT 2"],
+                "{t:?}"
+            );
+        }
+        // Without a line break it isn't one string, and a plain string has no escapes.
+        for t in ["SELECT E'a' 'b\\'; SELECT 2", "SELECT 'a'\n'b\\'; SELECT 2"] {
+            assert_eq!(split(t, Dialect::Postgres).len(), 2, "{t:?}");
+        }
     }
 
     #[test]
