@@ -355,7 +355,7 @@ impl AppState {
 
     pub fn wait_for_toolchain(
         &mut self,
-    ) -> impl Future<Output = Option<Arc<ToolchainStatus>>> + 'static {
+    ) -> impl Future<Output = Option<Arc<ToolchainStatus>>> + 'static + use<> {
         let rx = self.toolchain.wait();
         async move { rx.recv().await.ok() }
     }
