@@ -1,6 +1,7 @@
 //! Headless database client: SQL text handling, storage and drivers. No UI dependencies.
 
 pub mod collect;
+pub mod driver;
 pub mod export;
 pub mod json;
 pub mod model;
