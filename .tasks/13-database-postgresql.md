@@ -167,3 +167,9 @@ select n.nspname from pg_namespace n where <S> order by 1;
 - [ ] `cargo tree -p trlui-db -e normal` has no `tokio`.
 - [ ] The test cluster is stopped and removed.
 - [ ] Version and index updated; app reinstalled; committed.
+
+## Carried over from Task 11's review
+
+The splitter disagrees with PostgreSQL in two cases; fix both here:
+- `CREATE RULE … DO ALSO (INSERT …; DELETE FROM u; …)` is split inside the parentheses, so one of its statements could run alone.
+- A continued string, `E'a'` then `'b\'; …'` on the next line, keeps its backslash escapes, and is split inside it.

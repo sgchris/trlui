@@ -352,3 +352,10 @@ pub struct ResultsView; // bar + body for one DbSession
 - [ ] The hand check in Task 8 is done, with a screenshot.
 - [ ] The AI Sessions tab behaves as before (hand check in Task 1), and `screens_do_not_know_each_other` passes.
 - [ ] Specs, rules, version and index updated; app reinstalled; committed.
+
+## Carried over from Task 11
+
+- After a failed run, read `Database::tx_state()`: the error carries no transaction state, and SQLite can end a transaction on error.
+- Stop doesn't work while SQLite waits for a lock (up to the busy timeout, 300 s). The 5 s rule of spec §6.5 and quitting must not wait for `close()` then.
+- `SAVEPOINT` outside `BEGIN` opens a transaction that isn't tracked, so no warning appears before closing it.
+- A query with parameters (`:v`, `?`) runs them as `NULL`.
