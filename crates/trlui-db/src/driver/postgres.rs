@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
@@ -15,8 +16,8 @@ use crate::Dialect;
 use crate::collect::{Flow, ROW_LIMIT, RowCollector};
 use crate::export::RowSink;
 use crate::model::{
-    Cell, Column, DbError, ErrorKind, Outcome, PostgresConfig, ResultSet, RunReport, ServerInfo,
-    SslMode, TxState,
+    Cell, Column, DbError, ErrorKind, ForeignKey, Outcome, PostgresConfig, ResultSet, RunReport,
+    Schema, ServerInfo, SslMode, Table, TableColumn, TableKind, TxState,
 };
 use crate::sql::classify::{Class, classify};
 use crate::sql::lexer::{blocks, lex_block};
@@ -24,6 +25,60 @@ use crate::sql::lexer::{blocks, lex_block};
 /// Everything before the user's SQL in the cursor's declaration.
 const DECLARE: &str = "DECLARE trlui_cur NO SCROLL CURSOR FOR ";
 const EXPORT_BATCH: usize = 1_000;
+const MAX_TABLES: usize = 5_000;
+const MAX_COLUMNS: usize = 100_000;
+
+/// Leaves PostgreSQL's own schemas out.
+macro_rules! user_schemas {
+    () => {
+        "n.nspname not in ('pg_catalog','information_schema') \
+         and n.nspname not like 'pg\\_toast%' and n.nspname not like 'pg\\_temp%'"
+    };
+}
+
+/// One row per column, and one for a table without any. Partitions are left
+/// out; their parent stands for them.
+const TABLES: &str = concat!(
+    "select n.nspname, c.relname, c.relkind, pg_table_is_visible(c.oid), a.attname, \
+     format_type(a.atttypid, a.atttypmod) \
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace \
+     left join pg_attribute a \
+     on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped \
+     where c.relkind in ('r','p','v','m','f') and not c.relispartition and ",
+    user_schemas!(),
+    " order by n.nspname, c.relname, a.attnum limit 100001"
+);
+
+/// Columns in key order.
+const FOREIGN_KEYS: &str = concat!(
+    "select n.nspname, c.relname, rn.nspname, rc.relname, \
+     (select json_agg(a.attname order by k.ord) \
+      from unnest(f.conkey) with ordinality k(num, ord) \
+      join pg_attribute a on a.attrelid = f.conrelid and a.attnum = k.num), \
+     (select json_agg(a.attname order by k.ord) \
+      from unnest(f.confkey) with ordinality k(num, ord) \
+      join pg_attribute a on a.attrelid = f.confrelid and a.attnum = k.num) \
+     from pg_constraint f join pg_class c on c.oid = f.conrelid \
+     join pg_namespace n on n.oid = c.relnamespace \
+     join pg_class rc on rc.oid = f.confrelid \
+     join pg_namespace rn on rn.oid = rc.relnamespace \
+     where f.contype = 'f' and ",
+    user_schemas!()
+);
+
+/// The user's functions; the built-in ones come from `sql::keywords`.
+const FUNCTIONS: &str = concat!(
+    "select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace \
+     where p.prokind in ('f','a','w') and ",
+    user_schemas!(),
+    " order by 1 limit 5000"
+);
+
+const SCHEMAS: &str = concat!(
+    "select n.nspname from pg_namespace n where ",
+    user_schemas!(),
+    " order by 1"
+);
 
 pub(super) struct PostgresDb {
     conn: PgConnection,
@@ -240,6 +295,54 @@ fn cells(row: &PgRow) -> Result<Vec<Cell>, DbError> {
         .map(|i| value(row, i).map(|(cell, _)| cell))
         .collect::<Result<_, _>>()
         .map_err(error)
+}
+
+fn optional(row: &PgRow, i: usize) -> Result<Option<String>, DbError> {
+    row.try_get_unchecked(i).map_err(error)
+}
+
+fn string(row: &PgRow, i: usize) -> Result<String, DbError> {
+    row.try_get_unchecked(i).map_err(error)
+}
+
+/// Fill `tables` from the rows of `TABLES`. Returns whether some didn't fit.
+fn add_tables(tables: &mut Vec<Table>, rows: &[PgRow]) -> Result<bool, DbError> {
+    let mut columns = 0;
+    for row in rows {
+        let (schema, name) = (string(row, 0)?, string(row, 1)?);
+        let new = tables
+            .last()
+            .is_none_or(|t| t.name != name || t.schema.as_deref() != Some(&schema));
+        if new {
+            if tables.len() == MAX_TABLES {
+                return Ok(true);
+            }
+            tables.push(Table {
+                schema: Some(schema),
+                name,
+                kind: if matches!(string(row, 2)?.as_str(), "v" | "m") {
+                    TableKind::View
+                } else {
+                    TableKind::Table
+                },
+                visible: string(row, 3)? == "t",
+                columns: Vec::new(),
+                foreign_keys: Vec::new(),
+            });
+        }
+        let (Some(table), Some(column)) = (tables.last_mut(), optional(row, 4)?) else {
+            continue;
+        };
+        if columns == MAX_COLUMNS {
+            return Ok(true);
+        }
+        columns += 1;
+        table.columns.push(TableColumn {
+            name: column,
+            type_name: string(row, 5)?,
+        });
+    }
+    Ok(false)
 }
 
 fn column(name: &str, type_name: &str) -> Column {
@@ -669,6 +772,56 @@ impl PostgresDb {
         }
         sink.end().map_err(io)?;
         Ok(written)
+    }
+
+    async fn catalogue(&mut self, sql: &'static str) -> Result<Vec<PgRow>, DbError> {
+        self.conn.fetch_all(sqlx::raw_sql(sql)).await.map_err(error)
+    }
+
+    pub(super) async fn load_schema(&mut self) -> Result<Schema, DbError> {
+        if self.tx == TxState::Failed {
+            return Err(DbError::new(
+                ErrorKind::Query,
+                "The transaction failed. Run ROLLBACK to read the schema",
+            ));
+        }
+        let mut schema = Schema::default();
+        let rows = self.catalogue(TABLES).await?;
+        schema.truncated = add_tables(&mut schema.tables, &rows)?;
+
+        // Where each table is, to give it its keys.
+        let places: HashMap<(String, String), usize> = schema
+            .tables
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some(((t.schema.clone()?, t.name.clone()), i)))
+            .collect();
+        for row in self.catalogue(FOREIGN_KEYS).await? {
+            let names = |i| -> Result<Vec<String>, DbError> {
+                serde_json::from_str(&string(&row, i)?)
+                    .map_err(|e| DbError::new(ErrorKind::Query, e.to_string()))
+            };
+            let Some(&i) = places.get(&(string(&row, 0)?, string(&row, 1)?)) else {
+                continue;
+            };
+            let key = ForeignKey {
+                columns: names(4)?,
+                ref_schema: Some(string(&row, 2)?),
+                ref_table: string(&row, 3)?,
+                ref_columns: names(5)?,
+            };
+            if let Some(table) = schema.tables.get_mut(i) {
+                table.foreign_keys.push(key);
+            }
+        }
+
+        for row in self.catalogue(FUNCTIONS).await? {
+            schema.functions.push(string(&row, 0)?);
+        }
+        for row in self.catalogue(SCHEMAS).await? {
+            schema.schemas.push(string(&row, 0)?);
+        }
+        Ok(schema)
     }
 
     pub(super) fn tx_state(&self) -> TxState {

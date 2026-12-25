@@ -9,19 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::export::RowSink;
-use crate::model::{
-    ConnectionConfig, DbError, ErrorKind, RunReport, Schema, ServerInfo, Target, TxState,
-};
+use crate::model::{ConnectionConfig, DbError, RunReport, Schema, ServerInfo, Target, TxState};
 use postgres::{PgCanceller, PostgresDb};
 use sqlite::SqliteDb;
 
 enum Inner {
     Sqlite(SqliteDb),
     Postgres(Box<PostgresDb>),
-}
-
-fn unavailable() -> DbError {
-    DbError::new(ErrorKind::Query, "Not available yet")
 }
 
 pub struct Database {
@@ -108,7 +102,7 @@ impl Database {
     pub async fn load_schema(&mut self) -> Result<Schema, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.load_schema().await,
-            Inner::Postgres(_) => Err(unavailable()),
+            Inner::Postgres(db) => db.load_schema().await,
         }
     }
 

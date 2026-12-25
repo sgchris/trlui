@@ -13,7 +13,7 @@ use trlui_db::driver::Database;
 use trlui_db::export::CsvSink;
 use trlui_db::model::{
     Cell, ConnectionConfig, DbError, ErrorKind, Outcome, Password, PostgresConfig, Rest, ResultSet,
-    RunReport, ServerInfo, SslMode, Target, TxState,
+    RunReport, Schema, ServerInfo, SslMode, Table, TableKind, Target, TxState,
 };
 
 const URL: &str = "TRLUI_TEST_POSTGRES_URL";
@@ -928,5 +928,163 @@ fn terminated_backend_is_connection_lost() {
             };
             assert_eq!(e.kind, ErrorKind::ConnectionLost, "{during}: {e:?}");
         }
+    });
+}
+
+/// The tables of one test, in schemas of their own, and dropped again.
+struct Scratch {
+    f: Fixture,
+    a: String,
+    b: String,
+}
+
+impl Scratch {
+    /// In `sql`, `{a}` is a schema that isn't searched and `{b}` one that is.
+    async fn new(url: &str, test: &str, sql: &[&str]) -> Self {
+        let mut f = open(url).await;
+        let (a, b) = (format!("{test}_a"), format!("{test}_b"));
+        for name in [&a, &b] {
+            f.run(&format!("drop schema if exists {name} cascade"))
+                .await;
+            f.run(&format!("create schema {name}")).await;
+        }
+        f.run(&format!("set search_path to {b}")).await;
+        for statement in sql {
+            f.run(&statement.replace("{a}", &a).replace("{b}", &b))
+                .await;
+        }
+        Self { f, a, b }
+    }
+
+    async fn drop_schemas(mut self) {
+        for name in [self.a, self.b] {
+            self.f.run(&format!("drop schema {name} cascade")).await;
+        }
+    }
+}
+
+fn table<'a>(schema: &'a Schema, namespace: &str, name: &str) -> &'a Table {
+    schema
+        .tables
+        .iter()
+        .find(|t| t.schema.as_deref() == Some(namespace) && t.name == name)
+        .unwrap_or_else(|| panic!("no {namespace}.{name}"))
+}
+
+fn columns(t: &Table) -> Vec<(&str, &str)> {
+    t.columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.type_name.as_str()))
+        .collect()
+}
+
+#[test]
+fn schema_names_and_visibility() {
+    let url = server!();
+    smol::block_on(async {
+        let mut s = Scratch::new(
+            &url,
+            "names",
+            &[
+                "create table {a}.orders (id int primary key)",
+                "create table {b}.orders (id bigint, note varchar(20))",
+                "alter table {b}.orders add gone int",
+                "alter table {b}.orders drop gone",
+                r#"create table {b}."MixedCase" ("Id" numeric(10,2))"#,
+                "create table {b}.log (at date) partition by range (at)",
+                "create table {b}.log_2026 partition of {b}.log \
+                 for values from ('2026-01-01') to ('2027-01-01')",
+                "create view {b}.recent as select 1 as one",
+                "create materialized view {b}.totals as select 2 as two",
+                "create function {b}.double_it(int) returns int language sql as 'select $1 * 2'",
+                "create procedure {b}.not_listed() language sql as 'select 1'",
+            ],
+        )
+        .await;
+        let (a, b) = (s.a.clone(), s.b.clone());
+        let schema = s.f.db.load_schema().await.unwrap();
+
+        assert!(schema.schemas.contains(&a) && schema.schemas.contains(&b));
+        assert!(schema.schemas.contains(&"public".to_string()));
+        assert!(
+            !schema
+                .schemas
+                .iter()
+                .any(|s| s == "information_schema" || s.starts_with("pg_"))
+        );
+        let names: Vec<&str> = schema
+            .tables
+            .iter()
+            .filter(|t| t.schema.as_deref() == Some(&b))
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["MixedCase", "log", "orders", "recent", "totals"]);
+        assert_eq!(
+            columns(table(&schema, &b, "orders")),
+            [("id", "bigint"), ("note", "character varying(20)")]
+        );
+        assert_eq!(
+            columns(table(&schema, &b, "MixedCase")),
+            [("Id", "numeric(10,2)")]
+        );
+        assert!(!table(&schema, &a, "orders").visible);
+        assert!(table(&schema, &b, "orders").visible);
+        assert_eq!(table(&schema, &b, "log").kind, TableKind::Table);
+        assert_eq!(table(&schema, &b, "recent").kind, TableKind::View);
+        assert_eq!(table(&schema, &b, "totals").kind, TableKind::View);
+        assert!(schema.functions.contains(&"double_it".to_string()));
+        assert!(!schema.functions.contains(&"not_listed".to_string()));
+        assert!(!schema.functions.contains(&"now".to_string()));
+        assert!(!schema.truncated);
+        s.drop_schemas().await;
+    });
+}
+
+#[test]
+fn composite_foreign_key_order() {
+    let url = server!();
+    smol::block_on(async {
+        let mut s = Scratch::new(
+            &url,
+            "keys",
+            &[
+                "create table {a}.parent (x int, y int, primary key (x, y))",
+                "create table {b}.child (q int, p int, \
+                 foreign key (p, q) references {a}.parent (x, y))",
+            ],
+        )
+        .await;
+        let schema = s.f.db.load_schema().await.unwrap();
+        let keys = &table(&schema, &s.b, "child").foreign_keys;
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].columns, ["p", "q"]);
+        assert_eq!(keys[0].ref_schema.as_deref(), Some(s.a.as_str()));
+        assert_eq!(keys[0].ref_table, "parent");
+        assert_eq!(keys[0].ref_columns, ["x", "y"]);
+        s.drop_schemas().await;
+    });
+}
+
+#[test]
+fn table_without_columns() {
+    let url = server!();
+    smol::block_on(async {
+        let mut s = Scratch::new(&url, "bare", &["create table {b}.nothing ()"]).await;
+        let schema = s.f.db.load_schema().await.unwrap();
+        assert!(table(&schema, &s.b, "nothing").columns.is_empty());
+        s.drop_schemas().await;
+    });
+}
+
+#[test]
+fn no_schema_in_a_failed_transaction() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        f.run("begin").await;
+        f.fail("select nope").await;
+        let e = f.db.load_schema().await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Query, "{e:?}");
+        assert!(e.message.contains("ROLLBACK"), "{e:?}");
     });
 }
