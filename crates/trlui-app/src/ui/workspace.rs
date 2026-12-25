@@ -9,7 +9,7 @@ use gpui::{
     div, px,
 };
 use gpui_component::notification::Notification;
-use gpui_component::{WindowExt, h_flex, v_flex};
+use gpui_component::{IconName, TitleBar, WindowExt, h_flex, v_flex};
 
 use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
 use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};
@@ -18,6 +18,7 @@ use crate::theme::{UI_FONT_SIZE, color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
 use crate::ui::chat::ChatView;
 use crate::ui::sidebar::SidebarView;
+use crate::ui::{icon, icon_button};
 use crate::ui::terminal::TerminalView;
 use trlui_core::ids::SessionId;
 use crate::state::TerminalRowId;
@@ -217,6 +218,32 @@ impl WorkspaceView {
     }
 }
 
+impl WorkspaceView {
+    /// App mark, name and sidebar toggle in the window's own title bar.
+    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> TitleBar {
+        TitleBar::new().child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                // `occlude` keeps the window drag area from taking the click.
+                .child(div().occlude().child(
+                    icon_button("toggle-sidebar", IconName::PanelLeft)
+                        .tooltip("Toggle sidebar")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                ))
+                .child(icon(IconName::SquareTerminal, tokens::ACCENT))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Trlui")),
+        )
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |s, cx| {
+            let visible = s.config().ui.sidebar_visible;
+            s.set_sidebar_visible(!visible, cx);
+        });
+    }
+}
+
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.app_state.read(cx);
@@ -277,6 +304,7 @@ impl Render for WorkspaceView {
             self.last_focused_terminal = None;
         }
         let main_panel = self.render_main_panel(&active_view, window, cx);
+        let title_bar = self.render_title_bar(cx);
         body = body.child(main_panel);
 
         let state = self.app_state.read(cx);
@@ -306,12 +334,7 @@ impl Render for WorkspaceView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.app_state.update(cx, |s, cx| {
-                    let visible = s.config().ui.sidebar_visible;
-                    s.set_sidebar_visible(!visible, cx);
-                });
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &AddProject, _, cx| {
                 this.app_state.update(cx, |s, cx| s.add_project_via_picker(cx));
             }))
@@ -329,6 +352,7 @@ impl Render for WorkspaceView {
                 }))
             })
             .child(div().track_focus(&self.focus))
+            .child(title_bar)
             .children(banner)
             .child(body)
             .when(quitting, |root| {

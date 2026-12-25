@@ -142,11 +142,12 @@ fn main() {
             window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Trlui".into()),
-                ..Default::default()
+                ..gpui_component::TitleBar::title_bar_options()
             }),
             focus: true,
             show: true,
-            ..Default::default()
+            // Trlui draws its own title bar.
+            ..gpui_component::TitleBar::window_options()
         };
         let state_for_window = app_state.clone();
         let opening = cx.open_window(options, move |window, cx| {
