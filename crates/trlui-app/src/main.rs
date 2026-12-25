@@ -55,7 +55,7 @@ fn main() {
     // Read-only: never writes on error.
     let load = ConfigStore::load(&paths);
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     app.on_reopen(focus_main_window);
     app.run(move |cx| {
         gpui_component::init(cx);

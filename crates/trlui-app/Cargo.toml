@@ -14,6 +14,7 @@ trlui-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
 alacritty_terminal.workspace = true
 nucleo-matcher.workspace = true
 notify.workspace = true
