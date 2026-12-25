@@ -73,7 +73,7 @@ struct Query {
 pub struct DbSession {
     pub(super) config: ConnectionConfig,
     tmp_dir: PathBuf,
-    conn: ConnState,
+    pub(super) conn: ConnState,
     activity: Activity,
     /// Absent while a background task uses it.
     db: Option<Database>,

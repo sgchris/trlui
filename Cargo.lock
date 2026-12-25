@@ -7062,6 +7062,7 @@ dependencies = [
  "tracing",
  "trlui-core",
  "trlui-db",
+ "url",
 ]
 
 [[package]]

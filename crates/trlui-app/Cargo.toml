@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 trlui-core.workspace = true
 trlui-db.workspace = true
+url.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true

@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{AppContext as _, Context, Entity, Task};
 use trlui_core::TrluiPaths;
 use trlui_core::ids::ConnectionId;
-use trlui_db::model::ConnectionConfig;
+use trlui_db::model::{ConnectionConfig, Password, Target};
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
 use super::session::DbSession;
@@ -311,6 +311,27 @@ impl DbState {
             query.revision.touch();
         }
         self.schedule_save(cx);
+    }
+
+    /// Remember a login typed after a rejection. The open session is kept.
+    pub fn set_login(
+        &mut self,
+        id: &ConnectionId,
+        username: Option<String>,
+        password: Option<Password>,
+        save_password: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.locked.is_some() {
+            return;
+        }
+        let found = self.file.connections.iter_mut().find(|c| &c.id == id);
+        if let Some(Target::Postgres(pg)) = found.map(|c| &mut c.target) {
+            pg.username = username;
+            pg.password = password;
+            pg.save_password = save_password;
+            self.changed(cx);
+        }
     }
 
     pub fn ui(&self) -> &DbUi {

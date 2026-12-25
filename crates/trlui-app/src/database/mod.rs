@@ -1,5 +1,8 @@
 //! The Database tab: everything it needs, and nothing from the other screens.
 
+pub mod connection_form;
+pub mod form_model;
+pub mod login_dialog;
 pub mod run;
 pub mod screen;
 pub mod session;
