@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use trlui_core::ids::ConnectionId;
 
 use crate::Dialect;
+pub use crate::spool::SpoolFile;
 
 /// Stored as plain text in `databases.json`; never shown by `Debug`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -172,11 +173,6 @@ pub enum Rest {
     More,
     Spooled { total: u64, file: Arc<SpoolFile> },
     Lost { total: u64, reason: String },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct SpoolFile {
-    path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq)]
