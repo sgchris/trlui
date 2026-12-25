@@ -1,8 +1,8 @@
-//! Composer, Stop button, resize handle and the `Cmd+.` binding (Spec §7.2, §8.5).
+//! Composer, Stop button and resize handle (Spec §7.2, §8.5).
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Empty, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, actions, div, px,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -14,16 +14,9 @@ use crate::layout::HANDLE_HIT;
 use crate::state::{AppState, SessionEntity};
 use crate::theme::{Status, color, tokens};
 
-actions!(chat, [StopTurn]);
-
 const PLACEHOLDER: &str = "Message Claude…";
 const LOADING_COPY: &str = "Loading transcript…";
 const WAITING_COPY: &str = "Answer the question above to continue.";
-
-pub fn bind_keys(cx: &mut App) {
-    let key = if cfg!(target_os = "macos") { "cmd-." } else { "ctrl-." };
-    cx.bind_keys([KeyBinding::new(key, StopTurn, Some("ChatView"))]);
-}
 
 pub(super) struct DraggedComposer;
 

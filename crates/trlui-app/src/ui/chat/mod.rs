@@ -24,7 +24,6 @@ use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::v_flex;
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
-pub use composer::{StopTurn, bind_keys};
 use composer::{Composer, DraggedComposer};
 use prompt_card::PromptForm;
 
@@ -170,9 +169,6 @@ impl Render for ChatView {
             .relative()
             .bg(color(tokens::SURFACE))
             .key_context("ChatView")
-            .on_action(cx.listener(|this, _: &StopTurn, _, cx| {
-                this.session.update(cx, |s, cx| s.stop_turn(cx));
-            }))
             .on_drag_move(cx.listener(
                 |this, e: &DragMoveEvent<DraggedComposer>, _, cx| {
                     let b = this.panel_bounds.get();

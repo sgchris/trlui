@@ -1,4 +1,6 @@
+mod actions;
 mod layout;
+mod platform;
 mod state;
 mod theme;
 mod ui;
@@ -59,7 +61,9 @@ fn main() {
         gpui_component::init(cx);
         theme::apply(cx);
         ui::sidebar::bind_keys(cx);
-        ui::chat::bind_keys(cx);
+        actions::bind_keys(cx);
+        // After every binding, so menu items show their keys.
+        platform::install_menus(cx);
 
         let (config, recovered) = match load {
             Err(ConfigLoadError::UnsupportedVersion { found, supported }) => {
@@ -118,6 +122,7 @@ fn main() {
             }
         };
         cx.set_global(ProcessGuards::new(lock, server));
+        actions::register_global(app_state.clone(), cx);
 
         let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
         let primary = cx.primary_display();

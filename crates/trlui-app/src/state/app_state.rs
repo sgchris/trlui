@@ -33,6 +33,7 @@ use super::terminal_model::{
 };
 use super::terminal_pty::{SpawnSpec, stops_in_flight};
 use crate::layout::{COMPOSER_MIN, SIDEBAR_MAX, SIDEBAR_MIN};
+use crate::platform;
 use crate::theme::Status;
 use crate::ui::banner::is_available;
 
@@ -532,6 +533,45 @@ impl AppState {
         if cx.has_global::<ProcessGuards>() {
             cx.global_mut::<ProcessGuards>().release();
         }
+    }
+
+    // ---- Actions ---------------------------------------------------------------
+
+    /// Where New Session / New Terminal would open, if anywhere.
+    pub fn actionable_target(&self) -> Option<(ProjectId, WorktreeId)> {
+        registry::actionable_target(&self.config, self.target_worktree.as_ref(), |p, w| {
+            self.is_project_missing(p) || self.is_worktree_missing(p, w)
+        })
+    }
+
+    /// The shown session, if its Claude turn is in progress.
+    pub fn active_turn(&self) -> Option<SessionId> {
+        match &self.active_view {
+            ActiveView::Session(id)
+                if matches!(self.session_status(id), Status::Running | Status::Waiting) =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn request_composer_focus(&mut self, id: SessionId) {
+        self.pending_composer_focus = Some(id);
+    }
+
+    pub fn reveal_worktree(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
+            self.push_toast(ToastKind::Error, "This worktree is missing on disk.", cx);
+            return;
+        }
+        platform::reveal_in_finder(path, cx);
     }
 
     // ---- Git engine / projects -------------------------------------------------

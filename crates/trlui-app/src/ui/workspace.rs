@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use gpui::{
     AppContext as _,
-    Context, DragMoveEvent, Empty, Entity, InteractiveElement, IntoElement, MouseButton,
+    Context, DragMoveEvent, Empty, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     MouseUpEvent, ParentElement, prelude::FluentBuilder as _, Render, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
 use gpui_component::notification::Notification;
 use gpui_component::{WindowExt, h_flex, v_flex};
 
+use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
 use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};
 use crate::state::{ActiveView, AppState, ToastKind, ToolchainState};
 use crate::theme::{UI_FONT_SIZE, color, tokens};
@@ -38,6 +39,8 @@ pub struct WorkspaceView {
     terminal_views: HashMap<TerminalRowId, Entity<TerminalView>>,
     last_focused_terminal: Option<TerminalRowId>,
     live_width: Option<f32>,
+    /// Keeps actions dispatching through this view when nothing else is focused.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -57,6 +60,10 @@ impl WorkspaceView {
                 this.app_state.update(cx, |s, cx| s.on_app_activated(cx));
             }
         });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let focus_lost =
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx));
         let sidebar = {
             let state = app_state.clone();
             cx.new(|cx| SidebarView::new(state, window, cx))
@@ -68,10 +75,31 @@ impl WorkspaceView {
             terminal_views: HashMap::new(),
             last_focused_terminal: None,
             live_width: None,
-            _subscriptions: vec![observe, bounds, activation],
+            focus,
+            _subscriptions: vec![observe, bounds, activation, focus_lost],
         };
         this.drain_toasts(window, cx);
         this
+    }
+
+    fn new_session(&mut self, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |s, cx| {
+            let Some((pid, wid)) = s.actionable_target() else {
+                return;
+            };
+            if let Some(id) = s.new_session(&pid, &wid, cx) {
+                s.select_session(id.clone(), cx);
+                s.request_composer_focus(id);
+            }
+        });
+    }
+
+    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        self.app_state.update(cx, |s, cx| {
+            if let Some((pid, wid)) = s.actionable_target() {
+                s.new_terminal(&pid, &wid, cx);
+            }
+        });
     }
 
     fn drain_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,7 +279,11 @@ impl Render for WorkspaceView {
         let main_panel = self.render_main_panel(&active_view, window, cx);
         body = body.child(main_panel);
 
-        let quitting = self.app_state.read(cx).is_quitting();
+        let state = self.app_state.read(cx);
+        let quitting = state.is_quitting();
+        // A handler exists only while its action applies; that is what greys out the menu.
+        let has_target = state.actionable_target().is_some();
+        let turn = state.active_turn();
 
         v_flex()
             .size_full()
@@ -274,6 +306,29 @@ impl Render for WorkspaceView {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.app_state.update(cx, |s, cx| {
+                    let visible = s.config().ui.sidebar_visible;
+                    s.set_sidebar_visible(!visible, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &AddProject, _, cx| {
+                this.app_state.update(cx, |s, cx| s.add_project_via_picker(cx));
+            }))
+            .when(has_target, |root| {
+                root.on_action(cx.listener(|this, _: &NewSession, _, cx| this.new_session(cx)))
+                    .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
+            })
+            .when_some(turn, |root, id| {
+                root.on_action(cx.listener(move |this, _: &StopTurn, _, cx| {
+                    this.app_state.update(cx, |s, cx| {
+                        if let Some(session) = s.session_entity(&id, cx) {
+                            session.update(cx, |e, cx| e.stop_turn(cx));
+                        }
+                    });
+                }))
+            })
+            .child(div().track_focus(&self.focus))
             .children(banner)
             .child(body)
             .when(quitting, |root| {

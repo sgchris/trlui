@@ -18,6 +18,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Copy, Paste};
 use gpui_component::{Sizable as _, h_flex, v_flex};
 
 use self::canvas::{CellMetrics, measure, terminal_canvas};
@@ -131,6 +132,21 @@ impl TerminalView {
         (vp.column.0, vp.line.0.max(0) as usize, point, side)
     }
 
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.entity.read(cx).selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.entity.read(cx).status().is_running()
+            && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
+        {
+            let bytes = paste_bytes(&text, self.entity.read(cx).mode());
+            self.entity.update(cx, |e, _| e.write(bytes));
+        }
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let mode = self.entity.read(cx).mode();
         let running = self.entity.read(cx).status().is_running();
@@ -142,18 +158,11 @@ impl TerminalView {
                 cx.stop_propagation();
             }
             KeyAction::Copy => {
-                if let Some(text) = self.entity.read(cx).selection_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
+                self.copy_selection(cx);
                 cx.stop_propagation();
             }
             KeyAction::Paste => {
-                if running
-                    && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
-                {
-                    let bytes = paste_bytes(&text, mode);
-                    self.entity.update(cx, |e, _| e.write(bytes));
-                }
+                self.paste_clipboard(cx);
                 cx.stop_propagation();
             }
             KeyAction::Propagate => {}
@@ -267,10 +276,11 @@ impl TerminalView {
         let id = self.entity.read(cx).id();
         let location = st.terminal_location(id).and_then(|(pid, wid)| {
             let path = registry::find_worktree(st.config(), &pid, &wid)?.path.clone();
-            Some((wid, path))
+            Some((pid, wid, path))
         });
+        let worktree = location.as_ref().map(|(p, w, _)| (p.clone(), w.clone()));
         let (path_text, full_path, branch) = match &location {
-            Some((wid, path)) => (
+            Some((_, wid, path)) => (
                 st.paths().shorten_tilde(path),
                 Some(path.clone()),
                 branch_label(st.branch(wid)),
@@ -286,7 +296,10 @@ impl TerminalView {
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 let Some(path) = full_path.clone() else { return };
                 if ev.modifiers().platform {
-                    cx.reveal_path(&path);
+                    if let Some((pid, wid)) = &worktree {
+                        this.app_state
+                            .update(cx, |s, cx| s.reveal_worktree(pid, wid, &path, cx));
+                    }
                     return;
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
@@ -343,6 +356,21 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            // The Edit menu. Elsewhere `ctrl-c` is bound to Copy and must reach the shell.
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                if cfg!(target_os = "macos") {
+                    this.copy_selection(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| {
+                if cfg!(target_os = "macos") {
+                    this.paste_clipboard(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, w, cx| this.mouse_down(MouseBtn::Left, ev, w, cx)),

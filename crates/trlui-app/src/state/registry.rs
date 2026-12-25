@@ -296,6 +296,17 @@ pub fn assess_project(
     }
 }
 
+/// The target worktree, if it is still configured and present on disk.
+pub fn actionable_target(
+    config: &Config,
+    target: Option<&(ProjectId, WorktreeId)>,
+    missing: impl Fn(&ProjectId, &WorktreeId) -> bool,
+) -> Option<(ProjectId, WorktreeId)> {
+    let (pid, wid) = target?;
+    (find_worktree(config, pid, wid).is_some() && !missing(pid, wid))
+        .then(|| (pid.clone(), wid.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +353,17 @@ mod tests {
             .sessions
             .push(s);
         (c, o.project_id, o.worktree_id, lid, sid)
+    }
+
+    #[test]
+    fn actionable_target_requires_known_present_worktree() {
+        let (c, pid, _, lid, _) = sample();
+        let present = |_: &ProjectId, _: &WorktreeId| false;
+        let target = (pid.clone(), lid.clone());
+        assert_eq!(actionable_target(&c, None, present), None);
+        assert_eq!(actionable_target(&c, Some(&(pid, WorktreeId::new())), present), None);
+        assert_eq!(actionable_target(&c, Some(&target), |_, _| true), None);
+        assert_eq!(actionable_target(&c, Some(&target), present), Some(target.clone()));
     }
 
     #[test]

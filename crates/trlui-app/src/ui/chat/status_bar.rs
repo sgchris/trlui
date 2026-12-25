@@ -32,6 +32,7 @@ impl ChatView {
             .unwrap_or_default();
         let show_cost = st.config().ui.show_cost_estimate;
         let location = self.location(cx);
+        let worktree = location.as_ref().map(|(p, w, _)| (p.clone(), w.clone()));
         let (path_text, full_path, branch) = match &location {
             Some((_, wid, path)) => (
                 st.paths().shorten_tilde(path),
@@ -59,7 +60,10 @@ impl ChatView {
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 let Some(path) = full_path.clone() else { return };
                 if ev.modifiers().platform {
-                    cx.reveal_path(&path);
+                    if let Some((pid, wid)) = &worktree {
+                        this.app_state
+                            .update(cx, |s, cx| s.reveal_worktree(pid, wid, &path, cx));
+                    }
                     return;
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
