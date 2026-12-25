@@ -251,12 +251,18 @@ Any number of sessions and terminals can run at the same time, including several
 | Token | Value |
 | :--- | :--- |
 | Main surface | `#FFFFFF` |
-| Sidebar / chrome surface | `#F7F7F8` |
-| Borders / dividers | `#E4E4E7` |
-| Primary text / muted text | `#18181B` / `#71717A` |
-| Selection background / indicator | `#EEF2FF` / `#4F46E5` |
+| Sidebar / chrome surface | `#F5F5F9` |
+| Borders / dividers | `#E3E3EC` |
+| Primary text / muted text | `#1B1A24` / `#6A6878` |
+| Selection background / accent | `#ECEBFD` / `#4F46E5` |
+| Hover background | `#EBEBF2` |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
-| UI font / monospace font | System UI font 13 px / SF Mono → JetBrains Mono → Menlo, 12 px |
+| UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, nothing below 12 px |
+| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px |
+| Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
+| Icons | Lucide, 16 px; no emoji or text glyphs as icons |
+
+The window draws its own title bar (app mark, name, sidebar toggle) in the chrome color.
 
 ### 7.2 Resizable Panels
 There are exactly two resizable panels, and both sizes persist in `config.ui`:
@@ -295,9 +301,12 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
 
   Each item shows its icon (`✦` session, `>_` terminal), its title, and for sessions the status indicator (§6.2). The hover `×` closes terminals; the hover archive icon archives sessions.
 - **Archived row:** `▸ Archived (N)` appears only when N ≥ 1. It is muted and collapsible, and its expanded state persists as `show_archived`. Expanded rows have **Unarchive** and **Delete Permanently** actions.
+- **Visual structure:** a branch rail runs from each worktree down through its items. A session's node on the rail is its status (§6.2); a `Waiting` session also shows an amber **Reply** label. Rows have rounded hover and selection backgrounds. "Add Project" is a `+` button in the sidebar header.
 - **Selection:** clicking a session or terminal shows it in the main panel. Clicking a worktree node selects that worktree as the target for `Cmd+N` and `Cmd+T`, without changing the main panel.
 
 ### 7.4 Main Panel: Claude Chat View
+The panel has a header with the session title and live branch. Transcript and composer sit in a centered column at most 760 px wide. With nothing selected, the panel offers **Add project** and, when there is a target worktree, **New session**.
+
 1. **Transcript (virtualized list):**
    - **User messages:** full-width blocks on a `#F4F4F5` background.
    - **Assistant messages:** markdown via `gpui-component`'s `TextView`. Fenced code blocks have a copy button.
@@ -311,7 +320,7 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
      | `Grep`, `Glob` | `▸ <Tool> <pattern>` |
      | Anything else | `▸ <tool name>` |
 
-     A failed tool result shows the card's icon in red. Messages from subagents (`parent_tool_use_id` set) appear inside the parent `Task` card, not in the main transcript.
+     Each line has an icon for the tool type and a result mark. Two or more consecutive `Read` calls collapse into one "Read N files" line that expands to the individual cards. A failed tool result shows the card's mark in red. Messages from subagents (`parent_tool_use_id` set) appear inside the parent `Task` card, not in the main transcript.
    - **Question / permission cards** are interactive (§8.4).
    - **Error cards:** the error text, the last 4 KB of stderr, and hints for known cases: not logged in, bypass mode disabled by policy (§8.6).
    - **Dividers:** "Interrupted" and "Session resumed".
@@ -321,8 +330,8 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
    - While `Running`, the send button becomes **Stop** (`Cmd+.` does the same) and `Enter` does nothing. Typed text is kept.
    - While `Waiting`, the composer is disabled and the user answers in the card.
    - If the worktree is Missing or `claude` is unavailable, the composer is disabled and explains why.
-3. **Status bar:** a fixed 28 px bar with a `#F7F7F8` background, a `#E4E4E7` top border, and 12 px muted text. Each metric is `[Icon] [Data]`:
-   - `⇅ 18.4k in / 4.2k out`: cumulative tokens across all turns. "in" is the sum of `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; the tooltip shows the breakdown and the number of turns.
+3. **Status bar:** a fixed 28 px bar in the chrome color with a top border and 12 px muted text. Each metric is a Lucide icon plus data; path, branch and model lead, time and tokens sit at the right:
+   - `18.4k in · 4.2k out`: cumulative tokens across all turns. "in" is the sum of `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; the tooltip shows the breakdown and the number of turns.
    - `⏱ 12m 08s`: cumulative Claude working time, the sum of each turn's `duration_ms`.
    - `📁 ~/dev/hibob.worktrees/my-feature`: click copies the full path; `Cmd`+click reveals it in Finder.
    - `⎇ gregory-chris/my-feature`: the live branch.
