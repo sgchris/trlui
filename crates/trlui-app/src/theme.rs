@@ -21,6 +21,7 @@ pub mod tokens {
     pub const RAIL: u32 = 0xD3D3E0;
     pub const WARNING_BG: u32 = 0xFEF3C7;
     pub const WARNING_TEXT: u32 = 0xB45309;
+    pub const SUCCESS: u32 = 0x16A34A;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use gpui_kit_assets::IconName;
 use serde_json::Value;
 use trlui_core::config::SessionStats;
 
@@ -44,6 +45,20 @@ pub fn tool_header(name: &str, input: &Value, worktree: &Path) -> String {
         },
         "Grep" | "Glob" => with(str_field(input, "pattern").map(str::to_string)),
         _ => name.to_string(),
+    }
+}
+
+/// Icon for a tool's collapsed line.
+pub fn tool_icon(name: &str) -> IconName {
+    match name {
+        "Read" => IconName::FileText,
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => IconName::FilePen,
+        "Bash" | "PowerShell" => IconName::Terminal,
+        "Grep" | "Glob" => IconName::Search,
+        "Task" | "Agent" => IconName::Bot,
+        "WebFetch" | "WebSearch" => IconName::Globe,
+        "TodoWrite" => IconName::ListTodo,
+        _ => IconName::Wrench,
     }
 }
 

@@ -15,13 +15,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
+use gpui_kit_assets::IconName;
 use gpui::{
     App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseUpEvent, ParentElement, Pixels, Render, Styled, Subscription, Window, canvas,
-    div,
+    FontWeight, MouseButton, MouseUpEvent, ParentElement, Pixels, Render, StyleRefinement, Styled,
+    Subscription, Window, canvas, div, px,
 };
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::v_flex;
+use gpui_component::{h_flex, v_flex};
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
 use composer::{Composer, DraggedComposer};
@@ -30,9 +31,14 @@ use prompt_card::PromptForm;
 use crate::layout::{COMPOSER_DEFAULT, clamp_composer_height};
 use crate::state::session_model::ListChange;
 use crate::state::{AppState, SessionEntity, SessionEvent, registry};
-use crate::theme::{color, tokens};
+use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, color, tokens};
+use crate::ui::icon;
+use crate::ui::sidebar::branch_label;
 
 pub(super) const STATUS_BAR_HEIGHT: f32 = 28.0;
+const HEADER_HEIGHT: f32 = 44.0;
+/// Widest the transcript and composer grow.
+pub(super) const CONTENT_MAX_W: f32 = 760.0;
 const LOADING_COPY: &str = "Loading transcript…";
 
 pub struct ChatView {
@@ -90,6 +96,19 @@ impl ChatView {
     fn on_list_change(&mut self, change: ListChange, cx: &mut Context<Self>) {
         let len = self.session.read(cx).model().items.len();
         transcript::apply_list_change(&self.scroller, &change, len, cx);
+        // A read joining or finishing changes what the whole group draws.
+        let changed = match change {
+            ListChange::Appended(n) => len.saturating_sub(n)..len,
+            ListChange::Updated(i) => i..i + 1,
+            _ => 0..0,
+        };
+        for i in changed {
+            if let Some(run) = self.session.read(cx).model().read_run(i) {
+                self.scroller.update(cx, |s, cx| {
+                    s.remeasure_items(run.start..run.end, cx);
+                });
+            }
+        }
         let pending: Vec<String> = self
             .session
             .read(cx)
@@ -108,6 +127,63 @@ impl ChatView {
         let (pid, wid) = registry::session_location(st.config(), &self.session_id)?;
         let path = registry::find_worktree(st.config(), &pid, &wid)?.path.clone();
         Some((pid, wid, path))
+    }
+
+    /// Session title and live branch above the transcript.
+    fn render_header(&self, cx: &App) -> gpui::Div {
+        let st = self.app_state.read(cx);
+        let title = st
+            .config()
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .find(|s| s.id == self.session_id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        let branch = self.location(cx).map(|(_, wid, _)| branch_label(st.branch(&wid)));
+        let chip = branch.map(|b| {
+            h_flex()
+                .flex_none()
+                .max_w(px(260.0))
+                .gap_1()
+                .px(px(8.0))
+                .py(px(2.0))
+                .items_center()
+                .rounded_full()
+                .bg(color(tokens::CHROME))
+                .text_size(px(META_FONT_SIZE))
+                .text_color(color(tokens::TEXT_MUTED))
+                .child(icon(IconName::GitBranch, tokens::TEXT_MUTED).size(px(12.0)))
+                .child(div().min_w_0().truncate().child(b))
+        });
+        div()
+            .w_full()
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .px(px(24.0))
+            .border_b_1()
+            .border_color(color(tokens::BORDER))
+            .child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(CONTENT_MAX_W))
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(CHAT_FONT_SIZE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(chip),
+            )
     }
 
     fn worktree_path(&self, cx: &App) -> PathBuf {
@@ -147,6 +223,8 @@ impl Render for ChatView {
             MessageScroller::new("chat-scroller", self.scroller.clone(), move |ix, window, cx| {
                 view.update(cx, |this, cx| transcript::render_row(this, ix, window, cx))
             })
+            // Rows set their own spacing, so hidden ones take no height.
+            .with_row_style(StyleRefinement::default().pb(px(0.0)).px(px(0.0)))
             .size_full()
             .into_any_element()
         } else {
@@ -162,6 +240,7 @@ impl Render for ChatView {
 
         let composer = self.render_composer(composer_h, window, cx);
         let status_bar = self.render_status_bar(cx);
+        let header = self.render_header(cx);
         let handle = self.render_composer_handle(cx);
 
         v_flex()
@@ -189,6 +268,7 @@ impl Render for ChatView {
                     .absolute()
                     .size_full(),
             )
+            .child(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
             .child(handle)
             .child(composer)

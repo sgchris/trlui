@@ -1,15 +1,17 @@
 //! Collapsible tool cards with nested `Task` children (Spec §7.4).
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, px,
 };
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, Icon};
+use gpui_kit_assets::IconName;
 
-use super::format::tool_header;
+use super::format::{tool_header, tool_icon};
 use super::{ChatView, message_block};
-use crate::state::session_model::{Child, ToolCard};
-use crate::theme::{MONO_FONT_SIZE, Status, color, tokens};
+use crate::state::session_model::{Child, Item, ReadRun, ToolCard};
+use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};
+use crate::ui::icon;
 
 const TRUNCATION_NOTE: &str = "Output truncated at 64 KB";
 const OUTPUT_MAX_H: f32 = 400.0;
@@ -25,21 +27,28 @@ pub(super) fn render_tool_card(
     };
     let worktree = view.worktree_path(cx);
     let expanded = view.expanded.contains(tool_id);
-    let failed = card.result.as_ref().is_some_and(|r| r.is_error);
-    let icon_color = if failed { color(Status::Error.hex()) } else { color(tokens::TEXT_MUTED) };
     let header = tool_header(&card.name, &card.input, &worktree);
+    let detail = header
+        .strip_prefix(card.name.as_str())
+        .unwrap_or_default()
+        .trim_start_matches([':', ' '])
+        .to_string();
     let id = tool_id.to_string();
 
-    let head = div()
-        .id(format!("tool-{tool_id}"))
-        .w_full()
-        .flex()
-        .items_center()
-        .gap_2()
-        .py(px(2.0))
-        .cursor_pointer()
-        .child(div().w(px(12.0)).text_color(icon_color).child(if expanded { "▾" } else { "▸" }))
-        .child(div().flex_1().min_w_0().truncate().child(header))
+    let head = head_row(format!("tool-{tool_id}"), expanded)
+        .child(icon(tool_icon(&card.name), tokens::TEXT_MUTED))
+        .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(card.name.clone()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(px(MONO_FONT_SIZE))
+                .text_color(color(tokens::TEXT_MUTED))
+                .child(detail),
+        )
+        .children(result_mark(card.result.as_ref().map(|r| r.is_error)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.expanded.remove(&id) {
                 this.expanded.insert(id.clone());
@@ -50,11 +59,93 @@ pub(super) fn render_tool_card(
             cx.notify();
         }));
 
-    let mut root = div().w_full().pl(px(12.0 * depth as f32)).child(head);
+    let mut root = div().w_full().pl(px(16.0 * depth as f32)).child(head);
     if expanded {
         root = root.child(render_body(view, &card, depth, cx));
     }
     root.into_any_element()
+}
+
+/// The clickable line shared by tool cards and read groups.
+fn head_row(id: String, expanded: bool) -> Stateful<Div> {
+    let chevron = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+    div()
+        .id(id)
+        .w_full()
+        .h(px(30.0))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(6.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(color(tokens::CHROME)))
+        .child(icon(chevron, tokens::TEXT_MUTED).size(px(14.0)))
+}
+
+/// Nothing while running, else a tick or a red cross.
+fn result_mark(failed: Option<bool>) -> Option<Icon> {
+    failed.map(|failed| {
+        let (name, hex) = if failed {
+            (IconName::CircleX, Status::Error.hex())
+        } else {
+            (IconName::Check, tokens::SUCCESS)
+        };
+        icon(name, hex).size(px(14.0))
+    })
+}
+
+/// Expansion key of a group, stable while reads are appended to it.
+pub(super) fn group_key(view: &ChatView, run: ReadRun, cx: &gpui::App) -> String {
+    match view.session.read(cx).model().items.get(run.start) {
+        Some(Item::Tool { id }) => format!("reads-{id}"),
+        _ => String::new(),
+    }
+}
+
+/// The "Read N files" line standing for a run of reads.
+pub(super) fn render_read_group(
+    view: &mut ChatView,
+    run: ReadRun,
+    key: String,
+    open: bool,
+    cx: &mut Context<ChatView>,
+) -> AnyElement {
+    let failed = {
+        let model = view.session.read(cx).model();
+        let results: Vec<Option<bool>> = model.items[run.start..run.end]
+            .iter()
+            .filter_map(|i| match i {
+                Item::Tool { id } => model.tools.get(id),
+                _ => None,
+            })
+            .map(|t| t.result.as_ref().map(|r| r.is_error))
+            .collect();
+        if results.contains(&Some(true)) {
+            Some(true)
+        } else {
+            results.iter().all(Option::is_some).then_some(false)
+        }
+    };
+    head_row(key.clone(), open)
+        .child(icon(tool_icon("Read"), tokens::TEXT_MUTED))
+        .child(
+            div()
+                .flex_1()
+                .font_weight(FontWeight::MEDIUM)
+                .child(format!("Read {} files", run.count)),
+        )
+        .children(result_mark(failed))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.expanded.remove(&key) {
+                this.expanded.insert(key.clone());
+            }
+            this.scroller.update(cx, |s, cx| {
+                s.remeasure_items(run.start..run.end, cx);
+            });
+            cx.notify();
+        }))
+        .into_any_element()
 }
 
 fn mono_block(text: String, error: bool, cx: &gpui::App) -> gpui::Div {
@@ -67,7 +158,7 @@ fn mono_block(text: String, error: bool, cx: &gpui::App) -> gpui::Div {
 }
 
 fn label(text: &'static str) -> gpui::Div {
-    div().text_xs().text_color(color(tokens::TEXT_MUTED)).child(text)
+    div().text_size(px(META_FONT_SIZE)).text_color(color(tokens::TEXT_MUTED)).child(text)
 }
 
 fn render_body(
@@ -78,8 +169,8 @@ fn render_body(
 ) -> AnyElement {
     let mut body = div()
         .w_full()
-        .pl(px(18.0))
-        .pb(px(4.0))
+        .pl(px(28.0))
+        .py(px(6.0))
         .flex()
         .flex_col()
         .gap_1();

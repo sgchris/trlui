@@ -6,20 +6,26 @@ use gpui_component::label::Label;
 use gpui_component::text::TextView;
 use trlui_core::transcript::DividerKind;
 
-use crate::theme::{color, tokens};
+use crate::theme::{CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, color, tokens};
 
 pub fn user_block(text: &str) -> impl IntoElement {
     div()
         .w_full()
         .bg(color(tokens::USER_MESSAGE_BG))
-        .rounded(px(6.0))
-        .px(px(12.0))
-        .py(px(8.0))
+        .rounded(px(10.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .text_size(px(CHAT_FONT_SIZE))
+        .line_height(px(CHAT_LINE_HEIGHT))
         .child(Label::new(text.to_string()).selectable(true))
 }
 
 pub fn assistant_block(message_id: &str, text: &str) -> impl IntoElement {
-    markdown(format!("asst-{message_id}"), text)
+    div()
+        .w_full()
+        .text_size(px(CHAT_FONT_SIZE))
+        .line_height(px(CHAT_LINE_HEIGHT))
+        .child(markdown(format!("asst-{message_id}"), text))
 }
 
 /// Selectable markdown with a Copy button on every fenced code block.
@@ -40,7 +46,7 @@ pub fn divider(kind: DividerKind) -> impl IntoElement {
         .flex()
         .items_center()
         .gap_2()
-        .text_xs()
+        .text_size(px(META_FONT_SIZE))
         .text_color(color(tokens::TEXT_MUTED))
         .child(rule())
         .child(label)

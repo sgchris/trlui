@@ -57,6 +57,14 @@ pub struct ErrorCard {
     pub stderr_tail: String,
 }
 
+/// Rows `start..end` holding `count` consecutive top-level `Read` calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadRun {
+    pub start: usize,
+    pub end: usize,
+    pub count: usize,
+}
+
 /// What changed in the top-level row list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListChange {
@@ -114,6 +122,37 @@ impl TranscriptModel {
                 _ => {}
             }
         }
+    }
+
+    fn is_read_row(&self, ix: usize) -> bool {
+        matches!(self.items.get(ix), Some(Item::Tool { id })
+            if self.tools.get(id).is_some_and(|t| t.name == "Read"))
+    }
+
+    /// An assistant row with no text draws nothing, so it does not split a run.
+    fn is_run_member(&self, ix: usize) -> bool {
+        self.is_read_row(ix)
+            || matches!(self.items.get(ix), Some(Item::Assistant { text, .. }) if text.is_empty())
+    }
+
+    /// The group of two or more reads that row `ix` belongs to.
+    pub fn read_run(&self, ix: usize) -> Option<ReadRun> {
+        if !self.is_run_member(ix) {
+            return None;
+        }
+        let mut lo = ix;
+        while lo > 0 && self.is_run_member(lo - 1) {
+            lo -= 1;
+        }
+        let mut hi = ix;
+        while self.is_run_member(hi + 1) {
+            hi += 1;
+        }
+        let reads = || (lo..=hi).filter(|&i| self.is_read_row(i));
+        let start = reads().next()?;
+        let end = reads().last()? + 1;
+        let count = reads().count();
+        (count >= 2 && (start..end).contains(&ix)).then_some(ReadRun { start, end, count })
     }
 
     /// Top-level row holding the card (walks parents).
@@ -686,6 +725,34 @@ mod tests {
         assert_eq!(m.pending_prompts(), 0);
         let m = TranscriptModel::from_records(&[perm("r9", Decision::Deny)]);
         assert!(matches!(&m.items[0], Item::Prompt(c) if c.resolved == Some((Decision::Deny, None))));
+    }
+
+    #[test]
+    fn consecutive_reads_form_a_run_across_empty_assistant_rows() {
+        let mut m = TranscriptModel::default();
+        m.apply(&tool("t1", "Read", None));
+        m.stream_start("m1", None);
+        m.apply(&tool("t2", "Read", None));
+        m.stream_start("m2", None);
+        m.apply(&tool("t3", "Bash", None));
+        let run = Some(ReadRun { start: 0, end: 3, count: 2 });
+        assert_eq!(m.read_run(0), run);
+        assert_eq!(m.read_run(1), run);
+        assert_eq!(m.read_run(2), run);
+        assert_eq!(m.read_run(3), None, "trailing empty row is outside the run");
+        assert_eq!(m.read_run(4), None);
+    }
+
+    #[test]
+    fn single_reads_and_reads_split_by_text_are_not_grouped() {
+        let mut m = TranscriptModel::default();
+        m.apply(&tool("t1", "Read", None));
+        m.apply(&asst("m1", "Now the other one.", None));
+        m.apply(&tool("t2", "Read", None));
+        assert_eq!(m.read_run(0), None);
+        assert_eq!(m.read_run(1), None);
+        assert_eq!(m.read_run(2), None);
+        assert_eq!(m.read_run(9), None);
     }
 
     #[test]
