@@ -46,7 +46,14 @@ enum Key {
 
 actions!(
     results_grid,
-    [SelectAllRows, CopyCells, CopyWithHeaders, CopyAsJson, ClearSelection]
+    [
+        SelectAllRows,
+        CopyCells,
+        CopyWithHeaders,
+        CopyAsJson,
+        OpenValue,
+        Dismiss
+    ]
 );
 
 /// Where the grid's keys apply: the table inside it, so they win over its own.
@@ -88,7 +95,8 @@ pub fn bind_keys(cx: &mut App) {
     }
     bindings.push(KeyBinding::new(format!("{main}-a").leak(), SelectAllRows, Some(CONTEXT)));
     bindings.push(KeyBinding::new(format!("{main}-c").leak(), CopyCells, Some(CONTEXT)));
-    bindings.push(KeyBinding::new("escape", ClearSelection, Some(CONTEXT)));
+    bindings.push(KeyBinding::new("enter", OpenValue, Some(CONTEXT)));
+    bindings.push(KeyBinding::new("escape", Dismiss, Some(CONTEXT)));
     cx.bind_keys(bindings);
 }
 
@@ -236,6 +244,8 @@ pub struct GridDelegate {
     /// Which way past the grid's edges the drag is.
     edge: (i8, i8),
     scroller: Option<Task<()>>,
+    /// The value panel was asked for and not yet closed.
+    pub value_open: bool,
 }
 
 impl GridDelegate {
@@ -257,7 +267,21 @@ impl GridDelegate {
             dragging: false,
             edge: (0, 0),
             scroller: None,
+            value_open: false,
         }
+    }
+
+    pub fn selection(&self) -> GridSelection {
+        self.selection
+    }
+
+    /// The column and value of a cell.
+    pub fn value(&self, (row, col): (usize, usize)) -> Option<(trlui_db::model::Column, Cell)> {
+        let set = self.set()?;
+        Some((
+            set.columns.get(col)?.clone(),
+            set.rows.get(row)?.get(col)?.clone(),
+        ))
     }
 
     fn set(&self) -> Option<&ResultSet> {
@@ -418,6 +442,7 @@ fn mouse(
                 None => delegate.selection.click_row(row, extend),
             }
             delegate.dragging = true;
+            delegate.value_open |= event.click_count == 2 && col.is_some();
             cx.notify();
         }),
     )
@@ -604,7 +629,8 @@ pub fn grid(table: &Entity<TableState<GridDelegate>>) -> impl IntoElement {
         move |cx: &mut App| table.update(cx, |table, cx| copy(table, how, cx))
     };
     let (plain, headers, json) = (on(CopyAs::Plain), on(CopyAs::WithHeaders), on(CopyAs::Json));
-    let (moved, all, cleared) = (table.clone(), table.clone(), table.clone());
+    let (moved, all) = (table.clone(), table.clone());
+    let (opened, dismissed) = (table.clone(), table.clone());
     div()
         .size_full()
         .relative()
@@ -618,9 +644,20 @@ pub fn grid(table: &Entity<TableState<GridDelegate>>) -> impl IntoElement {
                 cx.notify();
             });
         })
-        .on_action(move |_: &ClearSelection, _, cx| {
-            cleared.update(cx, |table, cx| {
-                table.delegate_mut().selection.clear();
+        .on_action(move |_: &OpenValue, _, cx| {
+            opened.update(cx, |table, cx| {
+                let delegate = table.delegate_mut();
+                delegate.value_open |= delegate.selection.head().is_some();
+                cx.notify();
+            });
+        })
+        // The value panel closes first, then the selection goes.
+        .on_action(move |_: &Dismiss, _, cx| {
+            dismissed.update(cx, |table, cx| {
+                let delegate = table.delegate_mut();
+                if !std::mem::take(&mut delegate.value_open) {
+                    delegate.selection.clear();
+                }
                 cx.notify();
             });
         })

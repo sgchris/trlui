@@ -310,7 +310,12 @@ impl DatabaseView {
         }
         let state = editor.read(cx).state().clone();
         let watched = session.clone();
-        let results = cx.new(|cx| ResultsView::new(watched, window, cx).with_editor(state));
+        let db = self.db.clone();
+        let results = cx.new(|cx| {
+            ResultsView::new(watched, window, cx)
+                .with_editor(state)
+                .with_db(db)
+        });
         let (editor, key) = (editor.clone(), id.clone());
         let events = cx.subscribe_in(
             &results,

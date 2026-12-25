@@ -3,18 +3,25 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::EditorState;
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::table::TableState;
 use gpui_component::{h_flex, v_flex};
 use trlui_db::model::{DbError, Outcome, RunReport};
+use trlui_db::store::DbUi;
 
 use super::grid::{GridDelegate, grid};
 use super::run::{elapsed_text, outcome_text};
 use super::session::{Activity, ConnState, DbSession};
+use super::state::DbState;
+use super::value_panel::{
+    CloseValue, GRID_MIN_WIDTH, MIN_WIDTH as PANEL_MIN_WIDTH, ValuePanel, panel_width,
+};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 
 const BAR_HEIGHT: f32 = 32.0;
@@ -26,11 +33,23 @@ pub enum ResultsEvent {
     EditConnection,
 }
 
+struct BuiltTable {
+    report: Arc<RunReport>,
+    table: Entity<TableState<GridDelegate>>,
+    _observe: Subscription,
+}
+
 pub struct ResultsView {
     session: Entity<DbSession>,
     /// For the line and column of an error.
     editor: Option<Entity<EditorState>>,
-    table: Option<(Arc<RunReport>, Entity<TableState<GridDelegate>>)>,
+    table: Option<BuiltTable>,
+    panel: Option<(Entity<ValuePanel>, Subscription)>,
+    /// Where the panel's width is kept.
+    db: Option<Entity<DbState>>,
+    split: Entity<ResizableState>,
+    /// The width the split was laid out for.
+    split_width: f32,
     _observe: Subscription,
 }
 
@@ -53,11 +72,16 @@ fn line_column(text: &str, offset: usize) -> (usize, usize) {
 
 impl ResultsView {
     pub fn new(session: Entity<DbSession>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let split = cx.new(|_| ResizableState::default());
         let observe = cx.observe(&session, |_, _, cx| cx.notify());
         Self {
             session,
             editor: None,
             table: None,
+            panel: None,
+            db: None,
+            split,
+            split_width: 0.0,
             _observe: observe,
         }
     }
@@ -67,6 +91,106 @@ impl ResultsView {
         self
     }
 
+    pub fn with_db(mut self, db: Entity<DbState>) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    #[cfg(test)]
+    pub fn panel_text(&self, cx: &gpui::App) -> Option<String> {
+        self.panel.as_ref().map(|(panel, _)| panel.read(cx).text(cx))
+    }
+
+    /// Show what the grid asks for: the selected cell, while the panel is open.
+    fn sync_panel(
+        &mut self,
+        table: &Entity<TableState<GridDelegate>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delegate = table.read(cx).delegate();
+        if !delegate.value_open {
+            if self.panel.take().is_some() {
+                // Focus may have been in the panel.
+                window.focus(&table.focus_handle(cx), cx);
+                cx.notify();
+            }
+            return;
+        }
+        let selection = delegate.selection();
+        let shown = self.panel.as_ref().map(|(panel, _)| panel.read(cx).at);
+        // A block keeps the value that is shown.
+        let wanted = selection
+            .single()
+            .or_else(|| selection.head().filter(|_| shown.is_none()));
+        let Some(at) = wanted.filter(|at| shown != Some(*at)) else {
+            return;
+        };
+        let Some((column, cell)) = delegate.value(at) else {
+            return;
+        };
+        let panel = cx.new(|cx| ValuePanel::new(at, column, cell, window, cx));
+        let table = table.clone();
+        let close = cx.subscribe(&panel, move |_, _, _: &CloseValue, cx| {
+            table.update(cx, |table, cx| {
+                table.delegate_mut().value_open = false;
+                cx.notify();
+            });
+        });
+        if self.panel.is_none() {
+            self.split_width = 0.0;
+        }
+        self.panel = Some((panel, close));
+        cx.notify();
+    }
+
+    /// The grid, with the value panel to its right when open.
+    fn grid_and_value(
+        &mut self,
+        table: &Entity<TableState<GridDelegate>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((panel, _)) = &self.panel else {
+            return grid(table).into_any_element();
+        };
+        let panel = panel.clone();
+        let available = f32::from(window.viewport_size().width);
+        // A new window width applies the saved share again.
+        if self.split_width != available {
+            self.split_width = available;
+            self.split = cx.new(|_| ResizableState::default());
+        }
+        let fraction = self
+            .db
+            .as_ref()
+            .map_or_else(DbUi::default, |db| db.read(cx).ui().clone())
+            .value_panel_fraction;
+        let width = panel_width(fraction, available);
+        let db = self.db.clone();
+        h_resizable("results-split")
+            .with_state(&self.split)
+            .on_resize(move |state, _, cx| {
+                let (Some(db), Some(&panel)) = (&db, state.read(cx).sizes().get(1)) else {
+                    return;
+                };
+                let fraction = f32::from(panel) / available;
+                db.update(cx, |db, cx| db.set_fractions(None, Some(fraction), cx));
+            })
+            .child(
+                resizable_panel()
+                    .size_range(px(GRID_MIN_WIDTH)..px(available))
+                    .child(grid(table)),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(width))
+                    .size_range(px(PANEL_MIN_WIDTH)..px(panel_width(1.0, available)))
+                    .child(panel),
+            )
+            .into_any_element()
+    }
+
     /// A table for the current rows, built once per result.
     fn table(
         &mut self,
@@ -74,10 +198,10 @@ impl ResultsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TableState<GridDelegate>> {
-        if let Some((built, table)) = &self.table
-            && Arc::ptr_eq(built, report)
+        if let Some(built) = &self.table
+            && Arc::ptr_eq(&built.report, report)
         {
-            return table.clone();
+            return built.table.clone();
         }
         let delegate = GridDelegate::new(report.clone(), window, cx);
         let table = cx.new(|cx| {
@@ -89,7 +213,16 @@ impl ResultsView {
                 .cell_selectable(false)
                 .row_header(false)
         });
-        self.table = Some((report.clone(), table.clone()));
+        // A new result closes the panel.
+        self.panel = None;
+        let observe = cx.observe_in(&table, window, |this, table, window, cx| {
+            this.sync_panel(&table, window, cx);
+        });
+        self.table = Some(BuiltTable {
+            report: report.clone(),
+            table: table.clone(),
+            _observe: observe,
+        });
         table
     }
 
@@ -198,7 +331,7 @@ impl ResultsView {
                 let table = self.table(&report, window, cx);
                 v_flex()
                     .size_full()
-                    .child(div().flex_1().min_h_0().child(grid(&table)))
+                    .child(div().flex_1().min_h_0().child(self.grid_and_value(&table, window, cx)))
                     .children(empty.then(|| {
                         div()
                             .debug_selector(|| "no-rows".into())
@@ -275,6 +408,7 @@ mod tests {
 
     struct Grid<'a> {
         session: Entity<DbSession>,
+        view: Entity<ResultsView>,
         cx: &'a mut gpui::VisualTestContext,
         _dir: tempfile::TempDir,
     }
@@ -291,11 +425,14 @@ mod tests {
         let config = sqlite("a", dir.path().join("a.db"));
         let tmp = dir.path().join("tmp");
         let session = cx.new(|cx| DbSession::new(config, tmp, cx));
+        let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| ResultsView::new(session.clone(), window, cx));
+            built = Some(view.clone());
             gpui_component::Root::new(view, window, cx)
         });
         let mut grid = Grid {
+            view: built.unwrap(),
             session,
             cx,
             _dir: dir,
@@ -362,6 +499,58 @@ mod tests {
                 .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
                 .unwrap_or_default()
         }
+    }
+
+    impl Grid<'_> {
+        fn double_click(&mut self, selector: &'static str) {
+            let position = self.at(selector);
+            self.cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                modifiers: gpui::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            self.cx.simulate_mouse_up(
+                position,
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            self.draw();
+        }
+
+        /// The value in the open panel.
+        fn shown(&mut self) -> Option<String> {
+            let view = self.view.clone();
+            self.cx.update(|_, cx| view.read(cx).panel_text(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn double_click_opens_selection_updates_escape_closes(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        g.click("cell-0-1", none);
+        assert_eq!(g.shown(), None);
+        g.double_click("cell-0-1");
+        assert_eq!(g.shown().as_deref(), Some("x"));
+        assert!(g.cx.debug_bounds("value-panel").is_some());
+        g.click("cell-2-1", none);
+        assert_eq!(g.shown().as_deref(), Some("z"));
+        g.press("down");
+        g.press("up");
+        assert_eq!(g.shown().as_deref(), Some("y"));
+        g.press("escape");
+        assert_eq!(g.shown(), None);
+        assert!(g.cx.debug_bounds("value-panel").is_none());
+        // Enter opens it, its button closes it, and so does a new result.
+        g.press("enter");
+        assert_eq!(g.shown().as_deref(), Some("y"));
+        g.click("value-close", none);
+        assert_eq!(g.shown(), None);
+        g.double_click("cell-0-0");
+        g.run("select 9");
+        assert_eq!(g.shown(), None);
     }
 
     const COPY: &str = if cfg!(target_os = "macos") {

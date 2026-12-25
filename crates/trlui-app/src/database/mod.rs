@@ -13,6 +13,7 @@ pub mod selection;
 pub mod session;
 pub mod state;
 pub mod top_bar;
+pub mod value_panel;
 pub mod view;
 
 #[cfg(test)]
