@@ -76,7 +76,7 @@ impl WorkspaceView {
             let state = app_state.clone();
             cx.new(|cx| SidebarView::new(state, window, cx))
         };
-        let mut this = Self {
+        let this = Self {
             app_state,
             sidebar,
             chat_views: HashMap::new(),
@@ -86,7 +86,8 @@ impl WorkspaceView {
             focus,
             _subscriptions: vec![observe, bounds, activation, focus_lost],
         };
-        this.drain_toasts(window, cx);
+        // Notifications live on the window root, which wraps this view after `new`.
+        cx.defer_in(window, |this, window, cx| this.drain_toasts(window, cx));
         this
     }
 

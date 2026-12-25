@@ -13,6 +13,7 @@ gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui-component = "1.1.0"
 gpui-kit-assets = "1.1.0"
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 smol = "2.0"
 alacritty_terminal = "0.26.0"
 interprocess = "2.4"

@@ -37,7 +37,7 @@ fn append(var: &str, line: &str) {
 }
 
 enum Wait {
-    Response { behavior: String, message: String, input: Value },
+    Response { behavior: String, message: String, input: Value, mode: Value },
     Interrupt(String),
     Eof,
 }
@@ -65,8 +65,12 @@ impl Fake {
     }
 
     fn ack(&self, request_id: &str) {
+        self.respond(request_id, json!({}));
+    }
+
+    fn respond(&self, request_id: &str, payload: Value) {
         emit(json!({"type":"control_response","response":{
-            "subtype":"success","request_id":request_id,"response":{}}}));
+            "subtype":"success","request_id":request_id,"response":payload}}));
     }
 
     fn init(&self) {
@@ -121,6 +125,7 @@ impl Fake {
                         behavior: r["behavior"].as_str().unwrap_or("").to_string(),
                         message: r["message"].as_str().unwrap_or("").to_string(),
                         input: r["updatedInput"].clone(),
+                        mode: r["updatedPermissions"][0]["mode"].clone(),
                     };
                 }
                 Some("control_request") if msg["request"]["subtype"] == "interrupt" => {
@@ -199,6 +204,23 @@ impl Fake {
                 }
                 self.result(false, "success", "ok");
             }
+            "plan" => {
+                self.assistant("m1", None, json!([
+                    {"type":"tool_use","id":"tup","name":"ExitPlanMode","input":{"plan":"do it"}}]));
+                emit(json!({"type":"control_request","request_id":"plan-1","request":{
+                    "subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"tup",
+                    "input":{"plan":"do it"}}}));
+                match self.wait() {
+                    Wait::Response { behavior, mode, .. } if behavior == "allow" => {
+                        emit(json!({"type":"system","subtype":"status","status":null,
+                            "permissionMode":mode,"session_id":self.session}));
+                    }
+                    Wait::Response { .. } => {}
+                    Wait::Interrupt(id) => return self.interrupted(&id, Some("plan-1")),
+                    Wait::Eof => std::process::exit(0),
+                }
+                self.result(false, "success", "ok");
+            }
             "slow" => {
                 self.message_start("m1");
                 self.delta("thinking");
@@ -260,7 +282,12 @@ fn main() {
         match msg["type"].as_str() {
             Some("control_request") => match msg["request"]["subtype"].as_str() {
                 Some("initialize") if mode != "no_handshake" => {
-                    f.ack(msg["request_id"].as_str().unwrap_or(""));
+                    f.respond(msg["request_id"].as_str().unwrap_or(""), json!({"models":[
+                        {"value":"default","displayName":"Default (recommended)",
+                         "supportsEffort":true,"supportedEffortLevels":["low","high"]},
+                        {"value":"opus","displayName":"Opus",
+                         "supportsEffort":true,"supportedEffortLevels":["low","high"]},
+                        {"value":"claude-old","displayName":"Old","overflow":true}]}));
                 }
                 Some("interrupt") => f.ack(msg["request_id"].as_str().unwrap_or("")),
                 _ => {}

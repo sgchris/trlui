@@ -46,11 +46,15 @@ impl Status {
 }
 
 pub const UI_FONT_SIZE: f32 = 14.0;
+/// Project names, the top level of the sidebar tree.
+pub const PROJECT_FONT_SIZE: f32 = 17.0;
 /// Paths, hints, status bar. Nothing is smaller.
 pub const META_FONT_SIZE: f32 = 12.0;
 pub const CHAT_FONT_SIZE: f32 = 15.0;
 pub const CHAT_LINE_HEIGHT: f32 = 24.0;
+/// Code in chat, tool cards and dialogs.
 pub const MONO_FONT_SIZE: f32 = 13.0;
+pub const TERMINAL_FONT_SIZE: f32 = 15.0;
 pub const MONO_FONT_STACK: [&str; 5] =
     ["SF Mono", "JetBrains Mono", "Menlo", "Cascadia Mono", "Consolas"];
 const UI_FONT_STACK: [&str; 3] = ["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"];

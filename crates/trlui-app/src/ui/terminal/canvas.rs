@@ -13,7 +13,7 @@ use super::layout::{GridSnapshot, TextRunSpec, layout_rows, snapshot};
 use super::palette::{CURSOR, DEFAULT_BG};
 use crate::state::TerminalEntity;
 use crate::state::terminal_model::grid_size;
-use crate::theme::{MONO_FONT_SIZE, color};
+use crate::theme::{TERMINAL_FONT_SIZE, color};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::CursorShape;
 
@@ -27,12 +27,12 @@ pub struct CellMetrics {
 /// Cell size from the monospace font: `m` advance by ascent + descent.
 pub fn measure(window: &Window, font: &Font) -> CellMetrics {
     let text = window.text_system();
-    let size = px(MONO_FONT_SIZE);
+    let size = px(TERMINAL_FONT_SIZE);
     let id = text.resolve_font(font);
     let cell_width = text
         .advance(id, size, 'm')
         .map(|s| s.width)
-        .unwrap_or(px(MONO_FONT_SIZE * 0.6));
+        .unwrap_or(px(TERMINAL_FONT_SIZE * 0.6));
     let ascent = text.ascent(id, size);
     let descent = px(f32::from(text.descent(id, size)).abs());
     CellMetrics {
@@ -87,7 +87,7 @@ fn shape_and_paint(run: PaintRun, line_height: Pixels, window: &mut Window, cx: 
     };
     let line = window.text_system().shape_line(
         SharedString::from(text),
-        px(MONO_FONT_SIZE),
+        px(TERMINAL_FONT_SIZE),
         &[run],
         None,
     );

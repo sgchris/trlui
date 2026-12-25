@@ -114,6 +114,7 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
 
 fn project(root: &Path) -> Project {
     Project {
+        last_settings: Default::default(),
         id: ProjectId::new(),
         name: "p".into(),
         root_path: root.to_path_buf(),

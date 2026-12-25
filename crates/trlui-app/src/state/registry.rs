@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use trlui_core::TrluiPaths;
-use trlui_core::config::{Config, Project, Session, SessionStats, Worktree};
+use trlui_core::config::{SessionSettings, Config, Project, Session, SessionStats, Worktree};
 use trlui_core::git::{CreatedWorktree, OpenPathResolution, WorktreeRecord};
 use trlui_core::ids::{ClaudeSessionId, ProjectId, SessionId, WorktreeId};
 
@@ -71,6 +71,7 @@ pub fn apply_open_path(
         Some(i) => (i, false),
         None => {
             config.projects.push(Project {
+                last_settings: Default::default(),
                 id: ProjectId::new(),
                 name: folder_name(&res.main_path),
                 root_path: res.main_path.clone(),
@@ -125,6 +126,31 @@ pub fn new_empty_session(now: DateTime<Utc>) -> Session {
         created_at: now,
         updated_at: now,
         stats: SessionStats::default(),
+        settings: Default::default(),
+        draft: String::new(),
+    }
+}
+
+/// Give a new (or reused empty) session the project's last picked settings.
+pub fn apply_last_settings(config: &mut Config, pid: &ProjectId, sid: &SessionId) {
+    let Some(project) = config.projects.iter_mut().find(|p| &p.id == pid) else {
+        return;
+    };
+    let last = project.last_settings.clone();
+    if let Some(s) = project.worktrees.iter_mut().flat_map(|w| &mut w.sessions).find(|s| &s.id == sid) {
+        s.settings = last;
+    }
+}
+
+/// Save a pick on the session and as its project's last one.
+pub fn set_session_settings(config: &mut Config, sid: &SessionId, settings: SessionSettings) {
+    for project in &mut config.projects {
+        let session = project.worktrees.iter_mut().flat_map(|w| &mut w.sessions).find(|s| &s.id == sid);
+        if let Some(s) = session {
+            s.settings = settings.clone();
+            project.last_settings = settings;
+            return;
+        }
     }
 }
 
@@ -423,6 +449,60 @@ mod tests {
         let mut w = new_worktree("/r".into(), true);
         w.sessions = vec![s4, s3, s2, s1];
         assert_eq!(reusable_empty_session(&w, |id| *id == id3), Some(id4));
+    }
+
+    #[test]
+    fn a_pick_is_remembered_per_project_and_copied_to_new_sessions() {
+        let repo = std::path::PathBuf::from("/repo");
+        let other = std::path::PathBuf::from("/other");
+        let mut config = Config::default();
+        let mut open = |path: &std::path::Path| {
+            let res = trlui_core::git::OpenPathResolution {
+                main_path: path.to_path_buf(),
+                matched_path: path.to_path_buf(),
+                is_main: true,
+            };
+            let o = apply_open_path(&mut config, &res, |a, b| a == b);
+            (o.project_id, o.worktree_id)
+        };
+        let (pid, wid) = open(&repo);
+        let (pid2, wid2) = open(&other);
+        let add = |config: &mut Config, pid: &ProjectId, wid: &WorktreeId| {
+            let s = new_empty_session(now());
+            let id = s.id.clone();
+            find_worktree_mut(config, pid, wid).unwrap().sessions.push(s);
+            apply_last_settings(config, pid, &id);
+            id
+        };
+        let settings = |config: &Config, id: &SessionId| {
+            config
+                .projects
+                .iter()
+                .flat_map(|p| &p.worktrees)
+                .flat_map(|w| &w.sessions)
+                .find(|s| &s.id == id)
+                .unwrap()
+                .settings
+                .clone()
+        };
+        let opus = SessionSettings {
+            model: Some("opus".into()),
+            effort: Some("low".into()),
+            mode: None,
+        };
+        let sonnet = SessionSettings { model: Some("sonnet".into()), ..opus.clone() };
+
+        let first = add(&mut config, &pid, &wid);
+        assert_eq!(settings(&config, &first), SessionSettings::default());
+        set_session_settings(&mut config, &first, opus.clone());
+        let second = add(&mut config, &pid, &wid);
+        assert_eq!(settings(&config, &second), opus);
+        set_session_settings(&mut config, &second, sonnet.clone());
+        assert_eq!(settings(&config, &first), opus, "each session keeps its own");
+        let third = add(&mut config, &pid, &wid);
+        assert_eq!(settings(&config, &third), sonnet);
+        let elsewhere = add(&mut config, &pid2, &wid2);
+        assert_eq!(settings(&config, &elsewhere), SessionSettings::default());
     }
 
     #[test]

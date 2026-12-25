@@ -73,7 +73,7 @@ trlui/
 4. **Config:** load `~/.trlui/config.json` (§10). The sidebar renders immediately from config.
 5. **Environment resolution (background):** resolve the user's login environment (§3.3), then check Git and `claude` versions (§2.1). Git and Claude operations queue until this finishes. Terminals can start immediately and get the resolved environment once it is available.
 6. **Validation:** for each project and worktree, check it on disk (§4.4) and start `HEAD` watchers (§5.6).
-7. **Restore:** non-archived sessions appear in `Idle` with their cached transcripts available. No Claude processes start until the user sends a prompt. Terminals are not restored.
+7. **Restore:** non-archived sessions appear in `Idle` with their cached transcripts available. No Claude processes start until the user sends a prompt. The selected view, target worktree, collapsed projects, unsent composer drafts and terminal rows come back as they were. Each terminal gets a new shell in the directory the old one was last in, or in the worktree if that directory is gone; scrollback and running commands are not restored. Terminals reopen once the login environment is resolved.
 
 ### 3.3 Login Environment Resolution
 Apps launched by LaunchServices don't inherit the user's shell `PATH`, so `claude` (often in `~/.local/bin` or under a Node version manager), `git`, and the environment MCP servers need would be missing.
@@ -239,7 +239,7 @@ Status isn't persisted; every session restores as `Idle`. A session restored aft
 - **Rename:** double-click or context menu.
 - **Shell exits:** the item stays, greyed out, and the view shows `[Process exited with code X]` with a **Restart** button.
 - **Close:** the hover `×`. If the shell is still running, Trlui asks for confirmation, then terminates it (§11.1).
-- Terminals are never persisted and don't survive an app restart.
+- Terminal rows (worktree, title, number, last directory) are saved in `config.workspace`; their processes and scrollback don't survive an app restart. The directory is read from the shell process every 5 s and at quit, so a shell started inside the shell (for example PowerShell inside `cmd`) isn't followed.
 
 ### 6.4 Concurrency
 Any number of sessions and terminals can run at the same time, including several sessions in one worktree. Trlui does no file-level coordination between them (§14).
@@ -258,17 +258,18 @@ Any number of sessions and terminals can run at the same time, including several
 | Selection background / accent | `#ECEBFD` / `#4F46E5` |
 | Hover background | `#EBEBF2` |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
-| UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, nothing below 12 px |
-| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px |
+| UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
+| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 
 The window draws its own title bar (app mark, name, sidebar toggle) in the chrome color.
 
 ### 7.2 Resizable Panels
-There are exactly two resizable panels, and both sizes persist in `config.ui`:
+There is one resizable panel, the sidebar; its size persists in `config.ui`:
 - **Sidebar:** between the left sidebar and the main panel. The drag handle has a 4 px hit target and a 1 px visible border. Width is min 220, default 280, max 520 px. The main panel keeps at least 480 px. `Cmd+B` toggles the sidebar (`ui.sidebar_visible`).
-- **Composer:** the boundary between transcript and composer. Height is min 64, default 96, max 50% of the main panel.
+
+The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.composer_height` is kept in the schema and unused.
 
 ### 7.3 Left Sidebar
 ```text
@@ -289,7 +290,7 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
   - Shows the display name. Double-click or `⋯ → Rename Project` changes only `name` in config, never the folder.
   - `+` opens **New Worktree…** and **Attach Existing Worktree…**.
   - `⋯` opens **Rename Project** and **Remove Project from Trlui**.
-  - Projects appear in the order they were added.
+  - Projects appear in the order they were added, each separated from the one above by a 1 px rule. Worktrees and items are inset 12 px from the project name.
 - **Worktree node.** Each worktree takes two lines:
   - Line 1: the live branch name (§5.6), medium weight.
   - Line 2: the tilde-shortened path, muted, with the full path in a tooltip.
@@ -306,7 +307,7 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
 - **Selection:** clicking a session or terminal shows it in the main panel. Clicking a worktree node selects that worktree as the target for `Cmd+N` and `Cmd+T`, without changing the main panel.
 
 ### 7.4 Main Panel: Claude Chat View
-The panel has a header with the session title and live branch. Transcript and composer sit in a centered column at most 760 px wide. With nothing selected, the panel offers **Add project** and, when there is a target worktree, **New session**.
+The panel has a header with the session title, the session state and the live branch. The state reads **Not working** (no turn yet), **Working…**, **Waiting for you**, **Done** (the last turn finished), **Stopped** (interrupted) or **Failed**. Transcript and composer sit in a centered column at most 760 px wide. With nothing selected, the panel offers **Add project** and, when there is a target worktree, **New session**.
 
 1. **Transcript (virtualized list):**
    - **User messages:** full-width blocks on a `#F5F5F9` background.
@@ -323,10 +324,17 @@ The panel has a header with the session title and live branch. Transcript and co
 
      Each line has an icon for the tool type and a result mark. Two or more consecutive `Read` calls collapse into one "Read N files" line that expands to the individual cards. A failed tool result shows the card's mark in red. Messages from subagents (`parent_tool_use_id` set) appear inside the parent `Task` card, not in the main transcript.
    - **Question / permission cards** are interactive (§8.4).
+   - **Plans:** an `ExitPlanMode` call is shown open, as a bordered markdown block labelled "Plan". While it waits, a card below offers **Approve plan** and **Keep planning**.
    - **Error cards:** the error text, the last 4 KB of stderr, and hints for known cases: not logged in, bypass mode disabled by policy (§8.6).
    - **Dividers:** "Interrupted" and "Session resumed".
    - **Scrolling:** the view auto-scrolls while it is at the bottom; scrolling up pauses auto-scroll.
-2. **Composer** (resizable, §7.2):
+2. **Composer:**
+   - **Session settings:** under the text, three menus: model, effort and mode. They are disabled while a turn runs or waits. A change applies from the next prompt, which restarts the process with `--resume`.
+     - The models and their effort levels come from the CLI's `initialize` answer, read once per app run by a process that sends no prompt (`--no-session-persistence --strict-mcp-config`). Earlier models sit in an **Older models** submenu. The effort menu is hidden for a model without effort levels.
+     - Mode is **Auto** (`defaults.permission_mode`, or `bypassPermissions` if that is `plan`) or **Plan** (`plan`).
+     - A pick is saved on the session and as `projects[].last_settings`, which every new session of the project copies. With no pick, no `--model` or `--effort` is passed and the mode follows `defaults.permission_mode`.
+   - 3 lines tall, growing and shrinking with the text (wrapped lines included) up to 8 lines, then scrolling.
+   - Unsent text is kept per session and saved (`sessions[].draft`).
    - Multi-line text input. `Enter` sends and `Shift+Enter` inserts a newline.
    - While `Running`, the send button becomes **Stop** (`Cmd+.` does the same) and `Enter` does nothing. Typed text is kept.
    - While `Waiting`, the composer is disabled and the user answers in the card.
@@ -367,7 +375,10 @@ claude -p \
   --output-format stream-json \
   --verbose \
   --include-partial-messages \
-  --permission-mode <defaults.permission_mode> \
+  --permission-mode <the session's mode, §7.4> \
+  --model <session model>             # only when one was picked
+  --effort <session effort>           # only when one was picked
+  --allow-dangerously-skip-permissions  # in Plan, when Auto is bypassPermissions
   --permission-prompts host \
   --session-id <claude_session_id>    # when claude_session_started == false
   # or: --resume <claude_session_id>  # when claude_session_started == true
@@ -427,6 +438,8 @@ The response goes to stdin:
 {"type":"control_response","response":{"subtype":"success","request_id":"<rid>","response":{"behavior":"allow","updatedInput":{...}}}}
 ```
 After answering, the status goes back to `Running`. The card stays in the transcript showing the decision (a `permission` record, §10.2). Persistent "always allow" rules are out of scope (§14).
+
+**Plans (`tool_name == "ExitPlanMode"`):** **Approve plan** answers `allow` with the original input and `"updatedPermissions":[{"type":"setMode","mode":"<Auto mode>","destination":"session"}]`; without it the CLI falls back to `default` and asks before every tool. The session's mode becomes Auto; the project's last pick does not change. **Keep planning** answers `deny` with a message asking Claude to wait for feedback. The CLI reports mode changes as `system` / `status` with `permissionMode` (verified on 2.1.358), and the session's mode follows them.
 
 ### 8.5 Stop (Interrupt)
 1. Deny any pending `can_use_tool` request.
@@ -514,6 +527,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
       "root_path": "/Users/gregory/dev/hibob",
       "base_remote": null,
       "default_branch": null,
+      "last_settings": { "model": "opus", "effort": "low", "mode": "auto" },
       "worktrees": [
         {
           "id": "wt_01JG...",
@@ -550,21 +564,39 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
                 "turn_duration_ms": 728000,
                 "cost_usd_estimate": 0.14,
                 "last_model": "claude-sonnet-4-5"
-              }
+              },
+              "draft": "Also cover the tenant-less case",
+              "settings": { "model": "sonnet", "effort": "high", "mode": "plan" }
             }
           ]
         }
       ]
     }
-  ]
+  ],
+  "workspace": {
+    "selected": { "terminal": 0 },
+    "target": ["proj_01JG...", "wt_01JH..."],
+    "collapsed": [],
+    "terminals": [
+      {
+        "project": "proj_01JG...",
+        "worktree": "wt_01JH...",
+        "title": "zsh (1)",
+        "index": 1,
+        "cwd": "/Users/gregory/dev/hibob.worktrees/my-feature/src"
+      }
+    ]
+  }
 }
 ```
+- **Workspace:** `selected` is `{"session": id}`, `{"terminal": position}` or `null`. `draft` is omitted when empty. Both `workspace` and `draft` are optional on load.
 - **IDs:** `proj_`, `wt_`, or `sess_` followed by a ULID. `claude_session_id` is a UUID v4.
 - **Paths:** absolute and canonical. `root_path` always equals the path of the worktree with `is_main: true`.
 - **Nullable fields:**
   - `null` in `branch_user_prefix`, `base_remote`, or `default_branch` means auto-detect (§5.1, §5.2).
   - `null` in `claude_path` or `git_path` means look the binary up on the resolved `PATH`.
 - **Stats:** `last_model` is `null` until the first `system/init` event. Other stats start at 0.
+- **Settings:** `settings` and `last_settings` are optional on load, as is every field in them. `model` is a `--model` value, `effort` an `--effort` level, `mode` is `plan` or `auto`.
 - **Not stored:** branch names (live, §5.6) and session status (§6.2).
 
 ---
@@ -632,7 +664,7 @@ The CLI finds the bundle by canonicalizing `current_exe()`, so it works through 
 - No settings UI; configuration is edited in `config.json` while Trlui is closed.
 - No persistent "always allow" permission rules from Trlui. Use Claude Code's own settings.
 - No image or file attachments in the composer.
-- No terminal persistence across restarts.
+- No persistence of terminal processes or scrollback across restarts.
 - No coordination between concurrent sessions editing the same worktree.
 - No Developer ID signing, notarization, or auto-update.
 

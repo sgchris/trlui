@@ -10,7 +10,7 @@ use gpui_component::Sizable as _;
 use trlui_core::ids::ProjectId;
 
 use super::{RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
-use crate::theme::{META_FONT_SIZE, color, tokens};
+use crate::theme::{META_FONT_SIZE, PROJECT_FONT_SIZE, color, tokens};
 use crate::ui::{icon, icon_button, modals};
 
 impl SidebarView {
@@ -72,7 +72,7 @@ impl SidebarView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (name, missing, expanded) = {
+        let (name, missing, expanded, first) = {
             let st = self.app_state.read(cx);
             let name = st
                 .config()
@@ -81,7 +81,8 @@ impl SidebarView {
                 .find(|p| &p.id == pid)
                 .map(|p| p.name.clone())
                 .unwrap_or_default();
-            (name, st.is_project_missing(pid), st.is_expanded(pid))
+            let first = st.config().projects.first().is_some_and(|p| &p.id == pid);
+            (name, st.is_project_missing(pid), st.is_expanded(pid), first)
         };
         let focused = self.focused_row.as_ref() == Some(&RowKey::Project(pid.clone()));
         let state = self.app_state.clone();
@@ -125,7 +126,8 @@ impl SidebarView {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(PROJECT_FONT_SIZE))
+                .font_weight(FontWeight::BOLD)
                 .child(name.clone())
                 .on_click({
                     let (view, state, pid) = (view.clone(), state.clone(), pid.clone());
@@ -146,7 +148,7 @@ impl SidebarView {
 
         let group = format!("row-proj-{pid}");
         let mut row = row_body(group.clone(), false, focused)
-            .h(px(32.0))
+            .h(px(36.0))
             .child(chevron)
             .child(title);
         if missing {
@@ -208,6 +210,18 @@ impl SidebarView {
                     }
                 }),
         );
-        row_shell(group).pt(px(4.0)).child(row).into_any_element()
+        let shell = row_shell(group).pt(px(4.0)).child(row);
+        if first {
+            return shell.into_any_element();
+        }
+        // A rule across the sidebar separates each project from the one above.
+        div()
+            .w_full()
+            .mt(px(12.0))
+            .pt(px(4.0))
+            .border_t_1()
+            .border_color(color(tokens::RAIL))
+            .child(shell)
+            .into_any_element()
     }
 }

@@ -13,6 +13,7 @@ use trlui_core::transcript::Decision;
 
 use super::ChatView;
 use super::format::tool_header;
+use crate::state::session_entity::PLAN_TOOL;
 use crate::state::session_model::{
     Answer, PromptCard, Question, ask_updated_input, parse_questions,
 };
@@ -71,18 +72,61 @@ pub(super) fn render_prompt_card(
             return render_question(view, card, questions, window, cx);
         }
     }
+    if card.tool_name == PLAN_TOOL {
+        return render_plan_approval(card, row, cx);
+    }
     render_permission(view, card, row, cx)
 }
 
+/// The buttons under a plan; the plan itself is in its tool card above.
+fn render_plan_approval(card: &PromptCard, row: usize, cx: &mut Context<ChatView>) -> AnyElement {
+    let (rid_a, rid_k) = (card.request_id.clone(), card.request_id.clone());
+    card_shell()
+        .border_color(color(Status::Waiting.hex()))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Claude's plan is ready"))
+        .child(
+            div()
+                .text_color(color(tokens::TEXT_MUTED))
+                .child("Approve it to start building in Auto mode, or keep planning."),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new(format!("approve-plan-{row}"))
+                        .small()
+                        .primary()
+                        .label("Approve plan")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.session.update(cx, |s, cx| s.approve_plan(&rid_a, cx));
+                        })),
+                )
+                .child(
+                    Button::new(format!("keep-planning-{row}"))
+                        .small()
+                        .label("Keep planning")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.session
+                                .update(cx, |s, cx| s.answer_permission(&rid_k, false, cx));
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
 fn render_resolved(card: &PromptCard, decision: Decision, answers: Option<&Value>) -> AnyElement {
+    let plan = card.tool_name == PLAN_TOOL;
     let verdict = match decision {
+        Decision::Allow if plan => "Plan approved",
+        Decision::Deny if plan => "Kept planning",
         Decision::Allow => "Allowed",
         Decision::Deny => "Denied",
     };
     let mut root = card_shell()
         .gap_1()
         .text_color(color(tokens::TEXT_MUTED))
-        .child(format!("{} — {verdict}", card.tool_name));
+        .child(if plan { verdict.to_string() } else { format!("{} — {verdict}", card.tool_name) });
     if let Some(map) = answers.and_then(Value::as_object) {
         for (q, a) in map {
             let a = a.as_str().map(str::to_string).unwrap_or_else(|| a.to_string());

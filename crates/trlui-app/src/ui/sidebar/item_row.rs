@@ -21,7 +21,7 @@ use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 use crate::ui::{icon, icon_button, modals};
 
 /// The session's node on the branch rail: its shape and colour are the status.
-fn status_node(id: &SessionId, status: Status) -> AnyElement {
+pub(crate) fn status_node(id: &SessionId, status: Status) -> AnyElement {
     let dot = || div().size(px(9.0)).rounded_full();
     match status {
         Status::Idle => dot()
@@ -177,7 +177,7 @@ impl SidebarView {
         };
         let mut body = row_body(group.clone(), selected, focused)
             .h(px(30.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .child(name);
         if !archived && status == Status::Waiting {
             body = body.child(
@@ -322,7 +322,7 @@ impl SidebarView {
             });
         let body = row_body(group.clone(), selected, focused)
             .h(px(30.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .child(name)
             .child(
                 h_flex()
@@ -389,7 +389,7 @@ impl SidebarView {
         let chevron = if shown { IconName::ChevronDown } else { IconName::ChevronRight };
         let body = row_body(group.clone(), false, focused)
             .h(px(28.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .text_color(color(tokens::TEXT_MUTED))
             .child(label);
         row_shell(group)

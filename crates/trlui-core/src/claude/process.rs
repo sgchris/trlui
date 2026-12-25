@@ -43,6 +43,12 @@ pub struct SpawnOptions {
     /// The resolved login environment; the child gets exactly this.
     pub env: EnvMap,
     pub permission_mode: PermissionMode,
+    /// `--model`; `None` leaves Claude's default.
+    pub model: Option<String>,
+    /// `--effort`; `None` leaves Claude's default.
+    pub effort: Option<String>,
+    /// Lets the running session switch to `bypassPermissions` later.
+    pub allow_bypass: bool,
     pub session: SessionArg,
     pub idle_timeout: Duration,
     pub handshake_timeout: Duration,
@@ -65,6 +71,9 @@ impl SpawnOptions {
             worktree,
             env,
             permission_mode,
+            model: None,
+            effort: None,
+            allow_bypass: false,
             session,
             idle_timeout: Duration::from_secs(30 * 60),
             handshake_timeout: Duration::from_secs(10),
@@ -99,6 +108,15 @@ impl SpawnOptions {
         .iter()
         .map(|s| s.to_string())
         .collect();
+        if let Some(m) = &self.model {
+            args.extend(["--model".into(), m.clone()]);
+        }
+        if let Some(e) = &self.effort {
+            args.extend(["--effort".into(), e.clone()]);
+        }
+        if self.allow_bypass {
+            args.push("--allow-dangerously-skip-permissions".into());
+        }
         match self.session {
             SessionArg::New(id) => args.extend(["--session-id".into(), id.to_string()]),
             SessionArg::Resume(id) => args.extend(["--resume".into(), id.to_string()]),
@@ -386,6 +404,21 @@ impl ClaudeProcess {
         self.forget_pending(request_id);
         self.inner
             .send_line(protocol::allow_response(request_id, updated_input))
+    }
+
+    /// `allow`, and switch the session to `mode` (approving a plan).
+    pub fn allow_with_mode(
+        &self,
+        request_id: &str,
+        updated_input: &serde_json::Value,
+        mode: PermissionMode,
+    ) -> Result<(), ClaudeError> {
+        self.forget_pending(request_id);
+        self.inner.send_line(protocol::allow_response_with_mode(
+            request_id,
+            updated_input,
+            mode.as_cli_arg(),
+        ))
     }
 
     /// Answer a `can_use_tool` request with `deny`.

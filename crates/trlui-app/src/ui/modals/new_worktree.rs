@@ -95,13 +95,51 @@ pub fn open(state: Entity<AppState>, pid: ProjectId, window: &mut Window, cx: &m
     };
     let defaults = state.read(cx).config().defaults.clone();
     let input = cx.new(|cx| InputState::new(window, cx).placeholder("feature name"));
-    let handle = input.read(cx).focus_handle(cx);
     let modal = cx.new(|cx| {
-        let mut m = NewWorktreeModal {
-            app_state: state,
-            project_id: pid,
-            main_path: project.root_path.clone(),
-            input: input.clone(),
+        let mut m = NewWorktreeModal::new(state, pid, project.root_path.clone(), input.clone(), None);
+        m.prepare(git, project, defaults, cx);
+        m
+    });
+    modal.update(cx, |m, cx| {
+        let sub = cx.subscribe_in(&input, window, NewWorktreeModal::on_input_event);
+        m._input_sub = Some(sub);
+    });
+    show(modal, window, cx);
+}
+
+fn show(modal: Entity<NewWorktreeModal>, window: &mut Window, cx: &mut App) {
+    let handle = modal.read(cx).input.read(cx).focus_handle(cx);
+    let first = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if first.replace(false) {
+            window.focus(&handle, cx);
+        }
+        let confirm = modal.clone();
+        dialog
+            .title("New Worktree")
+            // Returning false keeps the dialog: closing it would drop the modal
+            // and cancel the create. `create` closes it on success.
+            .on_ok(move |_, window, cx| {
+                confirm.update(cx, |m, cx| m.primary_action(window, cx));
+                false
+            })
+            .child(modal.clone())
+    });
+}
+
+impl NewWorktreeModal {
+    fn new(
+        app_state: Entity<AppState>,
+        project_id: ProjectId,
+        main_path: PathBuf,
+        input: Entity<InputState>,
+        sub: Option<Subscription>,
+    ) -> Self {
+        NewWorktreeModal {
+            app_state,
+            project_id,
+            main_path,
+            input,
             user: None,
             base_remote: None,
             default_branch: None,
@@ -112,29 +150,23 @@ pub fn open(state: Entity<AppState>, pid: ProjectId, window: &mut Window, cx: &m
             _check_task: None,
             _work_task: None,
             _prepare_task: None,
-            _input_sub: None,
-        };
-        m.prepare(git, project, defaults, cx);
-        m
-    });
-    modal.update(cx, |m, cx| {
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Change => this.on_input_change(window, cx),
-            InputEvent::PressEnter { .. } => this.primary_action(window, cx),
-            _ => {}
-        });
-        m._input_sub = Some(sub);
-    });
-    let first = Cell::new(true);
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) {
-            window.focus(&handle, cx);
+            _input_sub: sub,
         }
-        dialog.title("New Worktree").child(modal.clone())
-    });
-}
+    }
 
-impl NewWorktreeModal {
+    fn on_input_event(
+        &mut self,
+        _: &Entity<InputState>,
+        ev: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Enter arrives as the dialog's confirm, see `show`.
+        if let InputEvent::Change = ev {
+            self.on_input_change(window, cx);
+        }
+    }
+
     fn prepare(
         &mut self,
         git: GitEngine,
@@ -239,12 +271,15 @@ impl NewWorktreeModal {
             && matches!(self.check, Check::Ready { .. })
     }
 
+    /// The Create Worktree button's condition. An existing branch is only used
+    /// through its own button.
+    fn can_create_new(&self) -> bool {
+        self.can_create() && matches!(self.check, Check::Ready { branch_exists: false })
+    }
+
     fn primary_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_create() {
-            return;
-        }
-        if let Check::Ready { branch_exists } = self.check {
-            self.create(branch_exists, false, window, cx);
+        if self.can_create_new() {
+            self.create(false, false, window, cx);
         }
     }
 
@@ -316,10 +351,10 @@ impl Render for NewWorktreeModal {
         let muted = color(tokens::TEXT_MUTED);
         let error = color(Status::Error.hex());
         match &self.phase {
-            Phase::Loading => h_flex()
+            Phase::Loading => v_flex()
                 .gap_2()
-                .child(Spinner::new().small())
-                .child("Preparing…")
+                .child(Input::new(&self.input))
+                .child(h_flex().gap_2().child(Spinner::new().small()).child("Preparing…"))
                 .into_any_element(),
             Phase::Working { label, cancel } => {
                 let cancel = cancel.clone();
@@ -408,8 +443,7 @@ impl Render for NewWorktreeModal {
                 if let Some(e) = &self.inline_error {
                     col = col.child(gpui::div().text_color(error).child(e.clone()));
                 }
-                let enabled = self.can_create()
-                    && matches!(self.check, Check::Ready { branch_exists: false });
+                let enabled = self.can_create_new();
                 col.child(
                     h_flex()
                         .gap_2()
@@ -449,6 +483,107 @@ impl<T> ThemeMono for Context<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use trlui_core::config::Config;
+    use trlui_core::paths::TrluiPaths;
+
+    /// The dialog as `open` shows it, without the background preparation.
+    fn shown_modal<'a>(
+        cx: &'a mut TestAppContext,
+        base: &Path,
+    ) -> (Entity<NewWorktreeModal>, &'a mut VisualTestContext) {
+        // Creating runs a real `git`, which wakes from another thread.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let paths = TrluiPaths::from_base(base.to_path_buf());
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| gpui::Empty);
+            gpui_component::Root::new(view, window, cx)
+        });
+        let modal = cx.update(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(paths, Config::default(), cx));
+            app_state.update(cx, |s, _| s.set_git_for_test(GitEngine::new("git".into(), Default::default())));
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let modal = cx.new(|cx| {
+                let sub = cx.subscribe_in(&input, window, NewWorktreeModal::on_input_event);
+                NewWorktreeModal::new(app_state, ProjectId::new(), base.join("repo"), input.clone(), Some(sub))
+            });
+            show(modal.clone(), window, cx);
+            modal
+        });
+        draw(cx);
+        (modal, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn input_is_focused_and_accepts_typing_on_open(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (modal, cx) = shown_modal(cx, tmp.path());
+        cx.simulate_input("abc");
+        let value = cx.update(|_, cx| modal.read(cx).input.read(cx).value().to_string());
+        assert_eq!(value, "abc");
+    }
+
+    #[gpui::test]
+    fn enter_starts_the_create_and_keeps_the_dialog_open(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (modal, cx) = shown_modal(cx, tmp.path());
+        cx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                m.input.update(cx, |i, cx| i.set_value("feature", window, cx));
+                m.user = Some("u".into());
+                m.default_branch = Some(Ok("main".into()));
+                m.phase = Phase::Editing;
+                m.check = Check::Ready { branch_exists: false };
+                cx.notify();
+            });
+            let handle = modal.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        draw(cx);
+
+        cx.simulate_keystrokes("enter");
+
+        let (open, started) = cx.update(|window, cx| {
+            (window.has_active_dialog(cx), modal.read(cx)._work_task.is_some())
+        });
+        assert!(started, "enter starts creating");
+        assert!(open, "closing the dialog would cancel the create");
+    }
+
+    #[gpui::test]
+    fn enter_does_not_reuse_an_existing_branch(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (modal, cx) = shown_modal(cx, tmp.path());
+        cx.update(|window, cx| {
+            modal.update(cx, |m, cx| {
+                m.input.update(cx, |i, cx| i.set_value("feature", window, cx));
+                m.user = Some("u".into());
+                m.default_branch = Some(Ok("main".into()));
+                m.phase = Phase::Editing;
+                m.check = Check::Ready { branch_exists: true };
+                cx.notify();
+            });
+        });
+        draw(cx);
+
+        cx.simulate_keystrokes("enter");
+
+        let (open, started) = cx.update(|window, cx| {
+            (window.has_active_dialog(cx), modal.read(cx)._work_task.is_some())
+        });
+        assert!(!started);
+        assert!(open);
+    }
 
     fn id(p: &Path) -> String {
         p.display().to_string()

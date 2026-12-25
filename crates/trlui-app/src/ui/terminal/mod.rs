@@ -29,12 +29,12 @@ use self::input::{
 use self::layout::pixel_to_point;
 use crate::state::terminal_model::grid_size;
 use crate::state::{AppState, TerminalEntity, registry};
-use crate::theme::{MONO_FONT_SIZE, color, pick_mono_font, tokens};
+use crate::theme::{TERMINAL_FONT_SIZE, color, pick_mono_font, tokens};
 use crate::ui::sidebar::branch_label;
 use crate::ui::{status_bar_shell, status_item};
 use gpui_kit_assets::IconName;
 
-const GRID_PADDING: f32 = 6.0;
+const GRID_PADDING: f32 = 14.0;
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 pub struct TerminalView {
@@ -100,9 +100,9 @@ impl TerminalView {
 
     fn metrics(&self) -> CellMetrics {
         self.metrics.unwrap_or(CellMetrics {
-            cell_width: px(MONO_FONT_SIZE * 0.6),
-            line_height: px(MONO_FONT_SIZE * 1.4),
-            ascent: px(MONO_FONT_SIZE),
+            cell_width: px(TERMINAL_FONT_SIZE * 0.6),
+            line_height: px(TERMINAL_FONT_SIZE * 1.4),
+            ascent: px(TERMINAL_FONT_SIZE),
         })
     }
 

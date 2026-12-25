@@ -13,7 +13,7 @@ use trlui_core::claude::{
     ClaudeEvent, ClaudeProcess, FailureHint, Incoming, SessionArg, SpawnOptions, StopBudgets,
     TurnResult, TurnStatsAccumulator, TurnUsage, classify_failure_hints, extract_auto_title,
 };
-use trlui_core::config::PermissionMode;
+use trlui_core::config::{PermissionMode, SessionMode};
 use trlui_core::env::{EnvMap, ToolCheck};
 use trlui_core::ids::{ClaudeSessionId, SessionId};
 use trlui_core::transcript::{
@@ -29,12 +29,26 @@ use super::session_model::{
 use crate::theme::Status;
 
 const DENY_MESSAGE: &str = "Denied by user";
+/// The tool Claude calls to have its plan approved.
+pub const PLAN_TOOL: &str = "ExitPlanMode";
+const KEEP_PLANNING: &str =
+    "The user wants to keep planning. Ask what they would change, then wait for the answer.";
+
+/// What a process is started with. A change means a new process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchSettings {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: PermissionMode,
+}
 
 /// Everything needed to spawn, read from `AppState` by the caller.
 pub struct SpawnContext {
     pub claude_path: PathBuf,
     pub env: EnvMap,
-    pub permission_mode: PermissionMode,
+    pub launch: LaunchSettings,
+    /// What `Auto` stands for, and what an approved plan switches to.
+    pub auto_mode: PermissionMode,
     pub idle_minutes: u32,
     pub worktree: PathBuf,
     pub claude_session_id: ClaudeSessionId,
@@ -52,6 +66,8 @@ pub enum SessionEvent {
     Started,
     ClaudeIdChanged(ClaudeSessionId),
     ModelSeen(String),
+    /// Claude changed the session's mode itself (plan approved or entered).
+    ModeChanged(SessionMode),
     TurnFinished { usage: TurnUsage, duration_ms: u64, count_usage: bool },
     RefreshBranch,
     Toast(String),
@@ -66,6 +82,9 @@ pub struct SessionEntity {
     writer: Option<TranscriptWriter>,
     write_warned: bool,
     process: Option<Rc<ClaudeProcess>>,
+    /// What `process` runs with; `None` when it no longer matches any setting.
+    launched: Option<LaunchSettings>,
+    auto_mode: PermissionMode,
     phase: SpawnPhase,
     stopping: bool,
     stop_gen: u64,
@@ -109,6 +128,8 @@ impl SessionEntity {
             writer: None,
             write_warned: false,
             process: None,
+            launched: None,
+            auto_mode: PermissionMode::BypassPermissions,
             phase: SpawnPhase::NotRunning,
             stopping: false,
             stop_gen: 0,
@@ -229,35 +250,68 @@ impl SessionEntity {
         self.started = ctx.started;
         self.claude_check = Some(ctx.claude_check.clone());
         self.stopping = false;
+        self.auto_mode = ctx.auto_mode;
 
+        let mut replaced = None;
         if let Some(p) = self.process.clone() {
-            if p.send_prompt(&text).is_ok() {
-                return;
+            if self.launched.as_ref() == Some(&ctx.launch) {
+                if p.send_prompt(&text).is_ok() {
+                    return;
+                }
+                // The process went away between turns; start a new one.
+                self.started = true;
+            } else {
+                // Its flags are fixed: stop it, then resume with the new ones.
+                replaced = Some(p);
             }
-            // The process went away between turns; start a new one.
             self.process = None;
             self.event_task = None;
-            self.started = true;
         }
-        self.spawn_and_send(text, ctx, cx);
+        self.spawn_and_send(text, ctx, replaced, cx);
     }
 
-    fn spawn_and_send(&mut self, text: String, ctx: SpawnContext, cx: &mut Context<Self>) {
+    fn spawn_and_send(
+        &mut self,
+        text: String,
+        ctx: SpawnContext,
+        replaced: Option<Rc<ClaudeProcess>>,
+        cx: &mut Context<Self>,
+    ) {
         self.phase = SpawnPhase::Spawning { prompt: Some(text), cancelled: false };
         let session = if self.started {
             SessionArg::Resume(ctx.claude_session_id)
         } else {
             SessionArg::New(ctx.claude_session_id)
         };
-        let opts = SpawnOptions::new(
+        let mut opts = SpawnOptions::new(
             ctx.claude_path,
             ctx.worktree,
             ctx.env,
-            ctx.permission_mode,
+            ctx.launch.permission_mode,
             session,
         )
         .with_idle_timeout_minutes(ctx.idle_minutes);
-        let (cancel, spawning) = cancellable(ClaudeProcess::spawn(opts));
+        opts.model = ctx.launch.model.clone();
+        opts.effort = ctx.launch.effort.clone();
+        // A plan can only be approved into bypass mode if the process allows it.
+        opts.allow_bypass = ctx.launch.permission_mode == PermissionMode::Plan
+            && ctx.auto_mode == PermissionMode::BypassPermissions;
+        self.launched = Some(ctx.launch);
+        // Nothing else holds an idle process; if something does, kill it.
+        let replaced = replaced.and_then(|p| match Rc::try_unwrap(p) {
+            Ok(p) => Some(p),
+            Err(p) => {
+                p.kill_now();
+                None
+            }
+        });
+        let (cancel, spawning) = cancellable(async move {
+            // Two processes must not resume one session at once.
+            if let Some(old) = replaced {
+                old.stop(StopBudgets::single()).await;
+            }
+            ClaudeProcess::spawn(opts).await
+        });
         self.spawn_cancel = Some(cancel);
         self.spawn_gen += 1;
         let gen_ = self.spawn_gen;
@@ -402,6 +456,7 @@ impl SessionEntity {
                     cx.emit(SessionEvent::ModelSeen(m));
                 }
             }
+            Incoming::ModeChanged { mode } => self.on_mode_changed(&mode, cx),
             Incoming::MessageStart { message_id, parent_tool_use_id } => {
                 let c = self.model.stream_start(&message_id, parent_tool_use_id.as_deref());
                 self.emit_change(c, cx);
@@ -467,6 +522,27 @@ impl SessionEntity {
             Incoming::Result(r) => self.on_result(r, cx),
             Incoming::ControlResponse { .. } | Incoming::Other(_) => {}
         }
+    }
+
+    fn on_mode_changed(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let Some(launched) = self.launched.as_mut() else {
+            return;
+        };
+        if launched.permission_mode.as_cli_arg() == mode {
+            return;
+        }
+        let (now, picked) = if mode == PermissionMode::Plan.as_cli_arg() {
+            (PermissionMode::Plan, SessionMode::Plan)
+        } else {
+            (self.auto_mode, SessionMode::Auto)
+        };
+        if now.as_cli_arg() == mode {
+            launched.permission_mode = now;
+        } else {
+            // A mode Trlui does not offer: restart with ours next time.
+            self.launched = None;
+        }
+        cx.emit(SessionEvent::ModeChanged(picked));
     }
 
     fn on_result(&mut self, r: TurnResult, cx: &mut Context<Self>) {
@@ -536,7 +612,8 @@ impl SessionEntity {
             let _ = p.allow(request_id, &card.input);
             Decision::Allow
         } else {
-            let _ = p.deny(request_id, DENY_MESSAGE);
+            let message = if card.tool_name == PLAN_TOOL { KEEP_PLANNING } else { DENY_MESSAGE };
+            let _ = p.deny(request_id, message);
             Decision::Deny
         };
         self.persist(
@@ -544,6 +621,25 @@ impl SessionEntity {
                 request_id: request_id.to_string(),
                 tool_name: card.tool_name,
                 decision,
+                answers: None,
+            },
+            cx,
+        );
+        self.after_answer(cx);
+    }
+
+    /// Allow `ExitPlanMode` and switch the session to Auto, so Claude builds.
+    pub fn approve_plan(&mut self, request_id: &str, cx: &mut Context<Self>) {
+        let (Some(card), Some(p)) = (self.pending_card(request_id), self.process.clone()) else {
+            return;
+        };
+        let _ = p.allow_with_mode(request_id, &card.input, self.auto_mode);
+        self.on_mode_changed(self.auto_mode.as_cli_arg(), cx);
+        self.persist(
+            TranscriptRecord::Permission {
+                request_id: request_id.to_string(),
+                tool_name: card.tool_name,
+                decision: Decision::Allow,
                 answers: None,
             },
             cx,
@@ -678,5 +774,147 @@ impl SessionEntity {
             return Task::ready(());
         };
         self.stop_process(process, budgets, cx)
+    }
+}
+
+/// Against the real `claude`: `cargo test -p trlui-app live_ -- --ignored`.
+#[cfg(test)]
+mod live_tests {
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use gpui::{Entity, TestAppContext};
+    use trlui_core::config::DefaultsConfig;
+    use trlui_core::env::{ToolchainStatus, check_toolchain, resolve_login_env};
+
+    use super::super::session_model::Item;
+    use super::*;
+
+    fn context(
+        status: &ToolchainStatus,
+        dir: &Path,
+        id: ClaudeSessionId,
+        started: bool,
+        model: &str,
+        permission_mode: PermissionMode,
+    ) -> SpawnContext {
+        let ToolCheck::Ok { path, .. } = &status.claude else {
+            panic!("claude not found: {:?}", status.claude);
+        };
+        SpawnContext {
+            claude_path: path.clone(),
+            env: status.env.clone(),
+            launch: LaunchSettings {
+                model: Some(model.into()),
+                effort: Some("low".into()),
+                permission_mode,
+            },
+            auto_mode: PermissionMode::BypassPermissions,
+            idle_minutes: 30,
+            worktree: dir.to_path_buf(),
+            claude_session_id: id,
+            started,
+            title_is_custom: true,
+            claude_check: status.claude.clone(),
+        }
+    }
+
+    fn wait(
+        cx: &mut TestAppContext,
+        entity: &Entity<SessionEntity>,
+        what: &str,
+        done: impl Fn(&SessionEntity) -> bool,
+    ) {
+        let end = Instant::now() + Duration::from_secs(180);
+        loop {
+            cx.run_until_parked();
+            let (ok, status, items) = entity.read_with(cx, |s, _| {
+                (done(s), s.status(), format!("{:?}", s.model().items))
+            });
+            if ok {
+                return;
+            }
+            assert!(status != Status::Error, "{what}: {items}");
+            assert!(Instant::now() < end, "{what} timed out: {items}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn last_reply(s: &SessionEntity) -> String {
+        s.model()
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Assistant { text, .. } if !text.is_empty() => Some(text.to_lowercase()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[gpui::test]
+    #[ignore = "calls the real claude"]
+    fn live_model_change_keeps_the_conversation_and_a_plan_can_be_approved(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let status = smol::block_on(async {
+            check_toolchain(resolve_login_env().await, &DefaultsConfig::default()).await
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_path_buf();
+        let id = ClaudeSessionId::new();
+        let entity =
+            cx.new(|cx| SessionEntity::new(SessionId::new(), cwd.join("t.jsonl"), cx));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&entity, move |_, e: &SessionEvent, _| seen.borrow_mut().push(e.clone()))
+        });
+        wait(cx, &entity, "load", SessionEntity::is_loaded);
+        let send = |cx: &mut TestAppContext, text: &str, started, model, mode| {
+            let ctx = context(&status, &cwd, id, started, model, mode);
+            entity.update(cx, |s, cx| s.send_prompt(text.into(), ctx, cx));
+        };
+        let idle = |s: &SessionEntity| s.status() == Status::Idle;
+        let auto = PermissionMode::BypassPermissions;
+
+        send(cx, "Remember the word kumquat. Reply with just: ok. Use no tools.", false, "haiku", auto);
+        wait(cx, &entity, "first turn", idle);
+
+        send(cx, "Which word did I ask you to remember? Use no tools.", true, "sonnet", auto);
+        wait(cx, &entity, "turn on the new model", idle);
+        assert!(entity.read_with(cx, |s, _| last_reply(s).contains("kumquat")));
+        let models: Vec<String> = events
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::ModelSeen(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(models[0].contains("haiku") && models.last().unwrap().contains("sonnet"), "{models:?}");
+
+        send(
+            cx,
+            "Do not ask questions or load skills. Plan to create hello.txt containing hi: call \
+             ExitPlanMode with a two line plan. Once approved, create the file.",
+            true,
+            "haiku",
+            PermissionMode::Plan,
+        );
+        wait(cx, &entity, "plan", |s| s.status() == Status::Waiting);
+        let request = entity.read_with(cx, |s, _| s.model().pending_prompt_ids());
+        assert_eq!(request[0].1, PLAN_TOOL);
+        entity.update(cx, |s, cx| s.approve_plan(&request[0].0, cx));
+        // A second permission prompt here would mean the mode did not switch.
+        wait(cx, &entity, "build", |s| {
+            assert_eq!(s.model().pending_prompts(), 0);
+            s.status() == Status::Idle
+        });
+        assert!(cwd.join("hello.txt").exists());
+        assert!(events.borrow().iter().any(|e| matches!(e, SessionEvent::ModeChanged(SessionMode::Auto))));
+        entity.update(cx, |s, _| s.kill_now());
     }
 }

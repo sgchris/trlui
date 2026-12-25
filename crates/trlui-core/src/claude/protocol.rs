@@ -38,6 +38,14 @@ pub fn allow_response(request_id: &str, updated_input: &Value) -> String {
     .to_string()
 }
 
+pub fn allow_response_with_mode(request_id: &str, updated_input: &Value, mode: &str) -> String {
+    json!({"type":"control_response","response":{
+        "subtype":"success","request_id":request_id,
+        "response":{"behavior":"allow","updatedInput":updated_input,
+            "updatedPermissions":[{"type":"setMode","mode":mode,"destination":"session"}]}}})
+    .to_string()
+}
+
 pub fn deny_response(request_id: &str, message: &str) -> String {
     json!({"type":"control_response","response":{
         "subtype":"success","request_id":request_id,
@@ -111,6 +119,10 @@ pub enum Incoming {
         model: Option<String>,
         session_id: String,
     },
+    /// The permission mode changed, by a tool or an approved plan.
+    ModeChanged {
+        mode: String,
+    },
     MessageStart {
         message_id: String,
         parent_tool_use_id: Option<String>,
@@ -163,6 +175,10 @@ impl Incoming {
                         model: str_of(v, "model"),
                         session_id,
                     },
+                    None => other(),
+                },
+                Some("status") => match str_of(v, "permissionMode") {
+                    Some(mode) => Incoming::ModeChanged { mode },
                     None => other(),
                 },
                 _ => other(),

@@ -16,6 +16,7 @@ fn sample() -> Config {
     c.defaults.branch_user_prefix = Some("greg".into());
     c.defaults.permission_mode = PermissionMode::AcceptEdits;
     c.projects.push(Project {
+        last_settings: Default::default(),
         id: ProjectId::new(),
         name: "p".into(),
         root_path: "/r".into(),
@@ -29,6 +30,7 @@ fn sample() -> Config {
             owns_branch: false,
             show_archived: false,
             sessions: vec![Session {
+                settings: Default::default(),
                 id: SessionId::new(),
                 claude_session_id: ClaudeSessionId::new(),
                 claude_session_started: true,
@@ -38,10 +40,48 @@ fn sample() -> Config {
                 created_at: now,
                 updated_at: now,
                 stats: SessionStats { turns: 3, last_model: Some("m".into()), ..Default::default() },
+                draft: "half typed".into(),
             }],
         }],
     });
     c
+}
+
+#[test]
+fn configs_without_drafts_or_workspace_still_load() {
+    let (_t, p) = paths();
+    let mut json = serde_json::to_value(Config::default()).unwrap();
+    json.as_object_mut().unwrap().remove("workspace");
+    std::fs::create_dir_all(p.config_path().parent().unwrap()).unwrap();
+    std::fs::write(p.config_path(), json.to_string()).unwrap();
+    match ConfigStore::load(&p).unwrap() {
+        LoadOutcome::Loaded(c) => assert_eq!(c.workspace, Default::default()),
+        _ => panic!("expected Loaded"),
+    }
+}
+
+#[test]
+fn workspace_round_trips() {
+    let (_t, p) = paths();
+    let (project, worktree) = (ProjectId::new(), WorktreeId::new());
+    let workspace = WorkspaceState {
+        selected: Some(SavedSelection::Terminal(0)),
+        target: Some((project.clone(), worktree.clone())),
+        collapsed: vec![project.clone()],
+        terminals: vec![SavedTerminal {
+            project,
+            worktree,
+            title: "cmd (1)".into(),
+            index: 1,
+            cwd: "/r/sub".into(),
+        }],
+    };
+    let c = Config { workspace, ..Config::default() };
+    ConfigStore::save_atomic(&p, &c).unwrap();
+    match ConfigStore::load(&p).unwrap() {
+        LoadOutcome::Loaded(back) => assert_eq!(back, c),
+        _ => panic!("expected Loaded"),
+    }
 }
 
 #[test]
@@ -159,4 +199,39 @@ fn save_overwrites_atomically() {
         _ => panic!(),
     }
     assert!(!p.base().join("config.json.tmp").exists());
+}
+
+#[test]
+fn session_settings_round_trip_and_default_to_none() {
+    use trlui_core::config::{Session, SessionMode, SessionSettings};
+    let old = r#"{"id":"sess_01J00000000000000000000000","claude_session_id":"d8f3a1c0-5b2e-4c1a-9f0e-2a7b6c3d4e5f",
+        "created_at":"2026-12-22T15:00:00Z","updated_at":"2026-12-22T15:00:00Z"}"#;
+    let mut s: Session = serde_json::from_str(old).unwrap();
+    assert_eq!(s.settings, SessionSettings::default());
+    s.settings = SessionSettings {
+        model: Some("opus".into()),
+        effort: Some("low".into()),
+        mode: Some(SessionMode::Plan),
+    };
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(json["settings"], serde_json::json!({"model":"opus","effort":"low","mode":"plan"}));
+    assert_eq!(serde_json::from_value::<Session>(json).unwrap(), s);
+}
+
+#[test]
+fn session_mode_maps_to_cli_mode() {
+    use trlui_core::config::{DefaultsConfig, SessionMode};
+    let mut d = DefaultsConfig::default();
+    assert_eq!(d.cli_mode(None), PermissionMode::BypassPermissions);
+    assert_eq!(d.cli_mode(Some(SessionMode::Auto)), PermissionMode::BypassPermissions);
+    assert_eq!(d.cli_mode(Some(SessionMode::Plan)), PermissionMode::Plan);
+    assert_eq!(d.session_mode(None), SessionMode::Auto);
+
+    d.permission_mode = PermissionMode::AcceptEdits;
+    assert_eq!(d.cli_mode(Some(SessionMode::Auto)), PermissionMode::AcceptEdits);
+
+    d.permission_mode = PermissionMode::Plan;
+    assert_eq!(d.cli_mode(None), PermissionMode::Plan);
+    assert_eq!(d.session_mode(None), SessionMode::Plan);
+    assert_eq!(d.cli_mode(Some(SessionMode::Auto)), PermissionMode::BypassPermissions);
 }

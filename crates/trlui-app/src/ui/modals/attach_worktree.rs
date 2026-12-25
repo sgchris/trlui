@@ -315,6 +315,7 @@ mod tests {
             f,
         ];
         let project = Project {
+            last_settings: Default::default(),
             id: ProjectId::new(),
             name: "p".into(),
             root_path: "/r/main".into(),
