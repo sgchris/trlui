@@ -6797,12 +6797,13 @@ dependencies = [
 
 [[package]]
 name = "trlui-app"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
  "chrono",
  "dirs 7.0.0",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -6822,7 +6823,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "nix",
  "serde_json",
@@ -6833,7 +6834,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "deunicode",

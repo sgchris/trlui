@@ -31,6 +31,9 @@ dirs.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[build-dependencies]
+embed-resource = "=3.0.12"
+
 [dev-dependencies]
 tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
