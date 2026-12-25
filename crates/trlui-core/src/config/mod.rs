@@ -77,6 +77,8 @@ pub struct UiConfig {
     pub composer_height: f32,
     pub window_bounds: Option<WindowBounds>,
     pub show_cost_estimate: bool,
+    /// Id of the window tab shown last.
+    pub active_tab: String,
 }
 
 impl Default for UiConfig {
@@ -87,6 +89,7 @@ impl Default for UiConfig {
             composer_height: 96.0,
             window_bounds: None,
             show_cost_estimate: false,
+            active_tab: "sessions".into(),
         }
     }
 }

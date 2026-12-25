@@ -11,3 +11,4 @@ alwaysApply: true
 - Only `DbState` writes `databases.json` and `queries/`.
 - Keep headless logic in `trlui-core`; UI and process entities stay in `trlui-app`.
 - Pin crate versions to Spec §2.2; do not bump without an explicit request.
+- Each tab is a `Screen` in its own module. Screens never refer to each other or to `Shell`'s internals; `Shell` never refers to a screen's types; only `main.rs` lists them.

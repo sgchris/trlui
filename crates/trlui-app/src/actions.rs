@@ -3,10 +3,10 @@
 use gpui::{Action, App, Entity, KeyBinding, Window, actions};
 use gpui_component::WindowExt as _;
 
+use crate::shell::quit::request_quit;
 use crate::state::AppState;
 use crate::ui::modals::{about, install_cli};
-use crate::ui::quit::request_quit;
-use crate::{MainWindow, platform};
+use crate::{MainShell, MainWindow, platform};
 
 actions!(
     trlui,
@@ -68,17 +68,17 @@ fn in_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
     });
 }
 
+fn quit_window(cx: &mut App) {
+    in_window(cx, |window, cx| {
+        if let Some(shell) = cx.try_global::<MainShell>().map(|s| s.0.clone()) {
+            request_quit(&shell, window, cx);
+        }
+    });
+}
+
 pub fn register_global(state: Entity<AppState>, cx: &mut App) {
-    let s = state.clone();
-    cx.on_action(move |_: &Quit, cx| {
-        let s = s.clone();
-        in_window(cx, move |window, cx| request_quit(&s, window, cx));
-    });
-    let s = state.clone();
-    cx.on_action(move |_: &CloseWindow, cx| {
-        let s = s.clone();
-        in_window(cx, move |window, cx| request_quit(&s, window, cx));
-    });
+    cx.on_action(|_: &Quit, cx| quit_window(cx));
+    cx.on_action(|_: &CloseWindow, cx| quit_window(cx));
     let s = state.clone();
     cx.on_action(move |_: &InstallCli, cx| {
         let s = s.clone();
