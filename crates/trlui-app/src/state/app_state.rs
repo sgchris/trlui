@@ -12,7 +12,10 @@ use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedStrin
 use trlui_core::TrluiPaths;
 use trlui_core::claude::StopBudgets;
 use trlui_core::claude::hints::claude_tool_message;
-use trlui_core::config::{Config, ConfigSaveError, ConfigStore, WindowBounds};
+use trlui_core::config::{
+    Config, ConfigSaveError, ConfigStore, SavedSelection, SavedTerminal, WindowBounds,
+    WorkspaceState,
+};
 use trlui_core::env::{
     EnvMap, ToolCheck, ToolchainStatus, check_toolchain, fallback_env, resolve_login_env,
 };
@@ -27,17 +30,20 @@ use super::quit::{
 use super::registry::{self, ProjectHealth};
 use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
 use super::session_model::apply_turn_stats;
+use super::terminal_cwd::process_cwds;
 use super::terminal_entity::{TerminalEntity, TerminalEvent};
 use super::terminal_model::{
-    TermStopBudget, next_terminal_index, shell_command, shell_name, terminal_env, terminal_title,
+    TermStatus, TermStopBudget, next_terminal_index, shell_command, shell_name, terminal_env, terminal_title,
 };
 use super::terminal_pty::{SpawnSpec, stops_in_flight};
-use crate::layout::{COMPOSER_MIN, SIDEBAR_MAX, SIDEBAR_MIN};
+use crate::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::platform;
 use crate::theme::Status;
 use crate::ui::banner::is_available;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// How often shell directories are recorded, in case the app is killed.
+const CWD_POLL: Duration = Duration::from_secs(5);
 
 pub enum ToolchainState {
     Resolving,
@@ -148,11 +154,13 @@ pub struct Toast {
     pub message: SharedString,
 }
 
-/// In-memory only; terminals are never written to the config.
+/// A live terminal row; saved as a `SavedTerminal`.
 struct TerminalRecord {
     id: TerminalRowId,
     pid: ProjectId,
     wid: WorktreeId,
+    /// Last directory the shell was seen in.
+    cwd: PathBuf,
     entity: Entity<TerminalEntity>,
     _sub: Subscription,
 }
@@ -186,10 +194,14 @@ pub struct AppState {
     statuses: HashMap<SessionId, Status>,
     terminals: Vec<TerminalRecord>,
     next_terminal_id: u64,
+    /// Saved terminals not yet reopened.
+    pending_terminals: Vec<SavedTerminal>,
     quitting: bool,
     quit_finished: bool,
     quit_prompt: Weak<()>,
     _head_task: Task<()>,
+    _cwd_task: Task<()>,
+    _workspace_sub: Subscription,
 }
 
 impl AppState {
@@ -227,11 +239,38 @@ impl AppState {
                 s.git = git;
                 s.toolchain.resolve(status);
                 s.validate_all(cx);
+                s.restore_terminals(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+
+        let cwd_task = cx.spawn(async move |this, cx| {
+            loop {
+                smol::Timer::after(CWD_POLL).await;
+                if this.update(cx, |s, cx| s.record_cwds(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let workspace_sub = cx.observe_self(|s, cx| s.sync_workspace(cx));
+
+        let saved = config.workspace.clone();
+        let target_worktree = saved
+            .target
+            .filter(|(p, w)| registry::find_worktree(&config, p, w).is_some());
+        let restored_session = match saved.selected {
+            Some(SavedSelection::Session(id))
+                if registry::session_location(&config, &id).is_some() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let active_view = restored_session
+            .clone()
+            .map_or(ActiveView::Empty, ActiveView::Session);
 
         Self {
             paths,
@@ -241,22 +280,25 @@ impl AppState {
             pending_save: None,
             save_error_shown: false,
             toasts: Vec::new(),
-            target_worktree: None,
-            active_view: ActiveView::Empty,
+            target_worktree,
+            active_view,
             git: None,
             branches: HashMap::new(),
             health: HashMap::new(),
-            collapsed: HashSet::new(),
+            collapsed: saved.collapsed.into_iter().collect(),
             watchers,
-            pending_composer_focus: None,
+            pending_composer_focus: restored_session,
             sessions: HashMap::new(),
             statuses: HashMap::new(),
             terminals: Vec::new(),
             next_terminal_id: 1,
+            pending_terminals: saved.terminals,
             quitting: false,
             quit_finished: false,
             quit_prompt: Weak::new(),
             _head_task: head_task,
+            _cwd_task: cwd_task,
+            _workspace_sub: workspace_sub,
         }
     }
 
@@ -403,11 +445,134 @@ impl AppState {
         self.update_config(cx, |c| c.ui.sidebar_visible = v);
     }
 
-    pub fn set_composer_height(&mut self, h: f32, cx: &mut Context<Self>) {
-        if !h.is_finite() || h < COMPOSER_MIN || self.config.ui.composer_height == h {
+    /// Composer text not yet sent in this session.
+    pub fn draft(&self, id: &SessionId) -> String {
+        self.config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .find(|s| &s.id == id)
+            .map(|s| s.draft.clone())
+            .unwrap_or_default()
+    }
+
+    /// Saves without notifying: it runs on every keystroke and nothing redraws from it.
+    pub fn set_draft(&mut self, id: &SessionId, text: String, cx: &mut Context<Self>) {
+        let session = self
+            .config
+            .projects
+            .iter_mut()
+            .flat_map(|p| &mut p.worktrees)
+            .flat_map(|w| &mut w.sessions)
+            .find(|s| &s.id == id);
+        if let Some(s) = session
+            && s.draft != text
+        {
+            s.draft = text;
+            self.mark_dirty(cx);
+        }
+    }
+
+    // ---- Workspace restore -----------------------------------------------------
+
+    fn workspace_state(&self, cx: &App) -> WorkspaceState {
+        let mut terminals: Vec<SavedTerminal> = self
+            .terminals
+            .iter()
+            .map(|t| {
+                let e = t.entity.read(cx);
+                SavedTerminal {
+                    project: t.pid.clone(),
+                    worktree: t.wid.clone(),
+                    title: e.title().to_string(),
+                    index: e.index(),
+                    cwd: t.cwd.clone(),
+                }
+            })
+            .collect();
+        let selected = match &self.active_view {
+            ActiveView::Session(id) => Some(SavedSelection::Session(id.clone())),
+            ActiveView::Terminal(id) => self
+                .terminals
+                .iter()
+                .position(|t| t.id == *id)
+                .map(|i| SavedSelection::Terminal(self.pending_terminals.len() + i)),
+            // Until the saved terminals are back, the saved choice still stands.
+            ActiveView::Empty if !self.pending_terminals.is_empty() => {
+                self.config.workspace.selected.clone()
+            }
+            ActiveView::Empty => None,
+        };
+        terminals.splice(0..0, self.pending_terminals.iter().cloned());
+        let mut collapsed: Vec<ProjectId> = self.collapsed.iter().cloned().collect();
+        collapsed.sort_by_key(|p| {
+            self.config.projects.iter().position(|x| &x.id == p)
+        });
+        WorkspaceState {
+            selected,
+            target: self.target_worktree.clone(),
+            collapsed,
+            terminals,
+        }
+    }
+
+    fn sync_workspace(&mut self, cx: &mut Context<Self>) {
+        let now = self.workspace_state(cx);
+        if now != self.config.workspace {
+            self.config.workspace = now;
+            if !self.quitting {
+                self.mark_dirty(cx);
+            }
+        }
+    }
+
+    fn record_cwds(&mut self, cx: &mut Context<Self>) {
+        let running: Vec<(TerminalRowId, u32)> = self
+            .terminals
+            .iter()
+            .filter_map(|t| match t.entity.read(cx).status() {
+                TermStatus::Running { pid: Some(pid) } => Some((t.id, *pid)),
+                _ => None,
+            })
+            .collect();
+        if running.is_empty() {
             return;
         }
-        self.update_config(cx, |c| c.ui.composer_height = h);
+        let pids: Vec<u32> = running.iter().map(|r| r.1).collect();
+        for ((id, _), cwd) in running.into_iter().zip(process_cwds(&pids)) {
+            if let Some(cwd) = cwd
+                && let Some(t) = self.terminals.iter_mut().find(|t| t.id == id)
+            {
+                t.cwd = cwd;
+            }
+        }
+        self.sync_workspace(cx);
+    }
+
+    /// Reopens saved terminals with fresh shells, once the login environment is known.
+    fn restore_terminals(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        let selected = match self.config.workspace.selected {
+            Some(SavedSelection::Terminal(i)) => Some(i),
+            _ => None,
+        };
+        let saved = std::mem::take(&mut self.pending_terminals);
+        for (position, t) in saved.into_iter().enumerate() {
+            let Some(root) = registry::find_worktree(&self.config, &t.project, &t.worktree)
+                .map(|w| w.path.clone())
+            else {
+                continue;
+            };
+            let cwd = if t.cwd.is_dir() { t.cwd } else { root };
+            let index = self.free_terminal_index(&t.worktree, Some(t.index), cx);
+            let id = self.add_terminal(t.project, t.worktree, cwd, index, Some(t.title), cx);
+            if selected == Some(position) && self.active_view == ActiveView::Empty {
+                self.select_terminal(id, cx);
+            }
+        }
     }
 
     // ---- Quit ------------------------------------------------------------------
@@ -441,6 +606,8 @@ impl AppState {
         if self.quitting {
             return;
         }
+        // While the shells are still alive to ask.
+        self.record_cwds(cx);
         self.quitting = true;
         self.pending_save = None;
         self.watchers.clear();
@@ -482,6 +649,7 @@ impl AppState {
 
     /// Synchronous fallback for quit paths that cannot wait (Dock menu, logout).
     pub fn emergency_stop(&mut self, cx: &mut Context<Self>) {
+        self.record_cwds(cx);
         self.quitting = true;
         self.pending_save = None;
         self.kill_sessions(cx);
@@ -498,6 +666,7 @@ impl AppState {
     }
 
     fn save_and_release(&mut self, cx: &mut Context<Self>) {
+        self.sync_workspace(cx);
         {
             let mut seq = self.sequencer.lock().unwrap_or_else(|e| e.into_inner());
             let generation = seq.next();
@@ -910,27 +1079,49 @@ impl AppState {
         else {
             return;
         };
-        let spec = self.terminal_spawn_spec(&cwd);
+        let index = self.free_terminal_index(wid, None, cx);
+        let id = self.add_terminal(pid.clone(), wid.clone(), cwd, index, None, cx);
+        self.select_terminal(id, cx);
+    }
+
+    /// `preferred` if no terminal in the worktree has it, else the smallest free number.
+    fn free_terminal_index(&self, wid: &WorktreeId, preferred: Option<u32>, cx: &App) -> u32 {
         let used: Vec<u32> = self
             .terminals
             .iter()
             .filter(|t| &t.wid == wid)
             .map(|t| t.entity.read(cx).index())
             .collect();
-        let index = next_terminal_index(used);
-        let title = terminal_title(&shell_name(&spec.program), index);
+        preferred
+            .filter(|i| !used.contains(i))
+            .unwrap_or_else(|| next_terminal_index(used))
+    }
+
+    fn add_terminal(
+        &mut self,
+        pid: ProjectId,
+        wid: WorktreeId,
+        cwd: PathBuf,
+        index: u32,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> TerminalRowId {
+        let spec = self.terminal_spawn_spec(&cwd);
+        let title = title.unwrap_or_else(|| terminal_title(&shell_name(&spec.program), index));
         let id = TerminalRowId(self.next_terminal_id);
         self.next_terminal_id += 1;
         let entity = cx.new(|cx| TerminalEntity::new(id, title, index, spec, cx));
         let sub = cx.subscribe(&entity, |_, _, _: &TerminalEvent, cx| cx.notify());
         self.terminals.push(TerminalRecord {
             id,
-            pid: pid.clone(),
-            wid: wid.clone(),
+            pid,
+            wid,
+            cwd,
             entity,
             _sub: sub,
         });
-        self.select_terminal(id, cx);
+        cx.notify();
+        id
     }
 
     pub fn select_terminal(&mut self, id: TerminalRowId, cx: &mut Context<Self>) {
@@ -1625,6 +1816,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trlui_core::config::LoadOutcome;
 
     fn status_ok() -> ToolchainStatus {
         ToolchainStatus {
@@ -1632,6 +1824,83 @@ mod tests {
             git: ToolCheck::Missing,
             claude: ToolCheck::Missing,
         }
+    }
+
+    #[gpui::test]
+    fn a_restart_brings_back_sessions_drafts_and_terminals(cx: &mut gpui::TestAppContext) {
+        // The toolchain probe and the shells run on real threads.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let inner = repo.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
+
+        let mut config = Config::default();
+        let res = trlui_core::git::OpenPathResolution {
+            main_path: repo.clone(),
+            matched_path: repo.clone(),
+            is_main: true,
+        };
+        let opened = registry::apply_open_path(&mut config, &res, registry::same_dir);
+        let (pid, wid) = (opened.project_id, opened.worktree_id);
+
+        let first = cx.new(|cx| AppState::new(paths.clone(), config, cx));
+        let (sid, term) = first.update(cx, |s, cx| {
+            let sid = s.new_session(&pid, &wid, cx).unwrap();
+            s.set_draft(&sid, "half a thought".into(), cx);
+            s.new_terminal(&pid, &wid, cx);
+            let term = s.terminals[0].id;
+            s.rename_terminal(term, "build", cx);
+            s.new_session(&pid, &wid, cx).unwrap();
+            s.select_session(sid.clone(), cx);
+            s.select_terminal(term, cx);
+            (sid, term)
+        });
+        let cd = if cfg!(windows) {
+            format!("cd /d \"{}\"\r", inner.display())
+        } else {
+            format!("cd '{}'\r", inner.display())
+        };
+        first.update(cx, |s, cx| {
+            let entity = s.terminal_entity(term).unwrap();
+            entity.update(cx, |e, _| e.write(cd.into_bytes()));
+        });
+        let want = std::fs::canonicalize(&inner).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !first.update(cx, |s, cx| {
+            s.record_cwds(cx);
+            std::fs::canonicalize(&s.terminals[0].cwd).is_ok_and(|c| c == want)
+        }) {
+            assert!(Instant::now() < end, "cwd never recorded");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        // Close: save, then stop the shells.
+        let saved = first.update(cx, |s, cx| {
+            s.stop_all_terminals(TermStopBudget::single(), cx).detach();
+            s.config.clone()
+        });
+        ConfigStore::save_atomic(&paths, &saved).unwrap();
+        let LoadOutcome::Loaded(loaded) = ConfigStore::load(&paths).unwrap() else {
+            panic!("expected Loaded");
+        };
+
+        let second = cx.new(|cx| AppState::new(paths.clone(), loaded, cx));
+        second.update(cx, |s, _| {
+            let sessions = &registry::find_worktree(&s.config, &pid, &wid).unwrap().sessions;
+            assert_eq!(sessions.len(), 2, "the unsent sessions are both there");
+            assert_eq!(s.draft(&sid), "half a thought");
+            assert!(s.terminals.is_empty(), "shells wait for the login environment");
+        });
+        second.update(cx, |s, cx| {
+            s.restore_terminals(cx);
+            let t = &s.terminals[0];
+            assert_eq!(std::fs::canonicalize(&t.cwd).unwrap(), want);
+            assert_eq!(s.terminals_for(&wid, cx)[0].title, "build");
+            assert_eq!(s.active_view, ActiveView::Terminal(t.id));
+            s.stop_all_terminals(TermStopBudget::single(), cx).detach();
+        });
     }
 
     #[test]

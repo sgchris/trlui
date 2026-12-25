@@ -38,10 +38,48 @@ fn sample() -> Config {
                 created_at: now,
                 updated_at: now,
                 stats: SessionStats { turns: 3, last_model: Some("m".into()), ..Default::default() },
+                draft: "half typed".into(),
             }],
         }],
     });
     c
+}
+
+#[test]
+fn configs_without_drafts_or_workspace_still_load() {
+    let (_t, p) = paths();
+    let mut json = serde_json::to_value(Config::default()).unwrap();
+    json.as_object_mut().unwrap().remove("workspace");
+    std::fs::create_dir_all(p.config_path().parent().unwrap()).unwrap();
+    std::fs::write(p.config_path(), json.to_string()).unwrap();
+    match ConfigStore::load(&p).unwrap() {
+        LoadOutcome::Loaded(c) => assert_eq!(c.workspace, Default::default()),
+        _ => panic!("expected Loaded"),
+    }
+}
+
+#[test]
+fn workspace_round_trips() {
+    let (_t, p) = paths();
+    let (project, worktree) = (ProjectId::new(), WorktreeId::new());
+    let workspace = WorkspaceState {
+        selected: Some(SavedSelection::Terminal(0)),
+        target: Some((project.clone(), worktree.clone())),
+        collapsed: vec![project.clone()],
+        terminals: vec![SavedTerminal {
+            project,
+            worktree,
+            title: "cmd (1)".into(),
+            index: 1,
+            cwd: "/r/sub".into(),
+        }],
+    };
+    let c = Config { workspace, ..Config::default() };
+    ConfigStore::save_atomic(&p, &c).unwrap();
+    match ConfigStore::load(&p).unwrap() {
+        LoadOutcome::Loaded(back) => assert_eq!(back, c),
+        _ => panic!("expected Loaded"),
+    }
 }
 
 #[test]

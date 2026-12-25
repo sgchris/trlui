@@ -125,6 +125,7 @@ pub fn new_empty_session(now: DateTime<Utc>) -> Session {
         created_at: now,
         updated_at: now,
         stats: SessionStats::default(),
+        draft: String::new(),
     }
 }
 

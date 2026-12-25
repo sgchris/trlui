@@ -4,6 +4,8 @@ mod item_row;
 mod project_row;
 mod worktree_row;
 
+pub(crate) use item_row::status_node;
+
 use gpui_kit_assets::IconName;
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,

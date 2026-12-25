@@ -11,8 +11,9 @@ pub const SIDEBAR_MAX: f32 = 520.0;
 pub const MAIN_MIN: f32 = 480.0;
 pub const HANDLE_HIT: f32 = 4.0;
 pub const HANDLE_VISIBLE: f32 = 1.0;
-pub const COMPOSER_MIN: f32 = 64.0;
-pub const COMPOSER_DEFAULT: f32 = 96.0;
+/// The composer grows with its text between these many lines.
+pub const COMPOSER_MIN_LINES: usize = 3;
+pub const COMPOSER_MAX_LINES: usize = 8;
 
 fn contains(outer: &Bounds<Pixels>, inner: &Bounds<Pixels>) -> bool {
     let (ox, oy) = (f32::from(outer.origin.x), f32::from(outer.origin.y));
@@ -61,15 +62,6 @@ pub fn clamp_sidebar_width(requested: f32, window_width: f32) -> f32 {
     }
     let upper = SIDEBAR_MAX.min(window_width - MAIN_MIN - HANDLE_VISIBLE);
     requested.clamp(SIDEBAR_MIN, upper.max(SIDEBAR_MIN))
-}
-
-/// Composer height within `[COMPOSER_MIN, 50 % of the chat panel]` (never below the minimum).
-pub fn clamp_composer_height(requested: f32, panel_height: f32) -> f32 {
-    if !requested.is_finite() {
-        return COMPOSER_DEFAULT;
-    }
-    let upper = (panel_height * 0.5).max(COMPOSER_MIN);
-    requested.clamp(COMPOSER_MIN, upper)
 }
 
 #[cfg(test)]
@@ -145,13 +137,5 @@ mod tests {
     fn to_saved_rounds() {
         let b = Bounds::new(point(px(10.4), px(20.6)), size(px(1280.5), px(819.5)));
         assert_eq!(to_saved(b), wb(10, 21, 1281, 820));
-    }
-
-    #[test]
-    fn composer_clamp() {
-        assert_eq!(clamp_composer_height(10.0, 800.0), 64.0);
-        assert_eq!(clamp_composer_height(500.0, 800.0), 400.0);
-        assert_eq!(clamp_composer_height(500.0, 100.0), 64.0);
-        assert_eq!(clamp_composer_height(f32::NAN, 800.0), 96.0);
     }
 }

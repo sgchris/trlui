@@ -26,6 +26,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub defaults: DefaultsConfig,
     pub projects: Vec<Project>,
+    pub workspace: WorkspaceState,
 }
 
 impl Default for Config {
@@ -35,8 +36,37 @@ impl Default for Config {
             ui: UiConfig::default(),
             defaults: DefaultsConfig::default(),
             projects: Vec::new(),
+            workspace: WorkspaceState::default(),
         }
     }
+}
+
+/// What was on screen, restored on the next start.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceState {
+    pub selected: Option<SavedSelection>,
+    pub target: Option<(ProjectId, WorktreeId)>,
+    pub collapsed: Vec<ProjectId>,
+    pub terminals: Vec<SavedTerminal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedSelection {
+    Session(SessionId),
+    /// Position in `WorkspaceState::terminals`.
+    Terminal(usize),
+}
+
+/// A terminal row; the next start opens a fresh shell in `cwd`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedTerminal {
+    pub project: ProjectId,
+    pub worktree: WorktreeId,
+    pub title: String,
+    pub index: u32,
+    pub cwd: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,6 +197,9 @@ pub struct Session {
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub stats: SessionStats,
+    /// Composer text not yet sent.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

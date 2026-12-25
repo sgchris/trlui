@@ -82,6 +82,7 @@ pub struct TranscriptModel {
     pub tools: HashMap<String, ToolCard>,
     msg_rows: HashMap<String, usize>,
     tool_rows: HashMap<String, usize>,
+    last_turn: Option<TurnStatus>,
 }
 
 impl TranscriptModel {
@@ -178,7 +179,20 @@ impl TranscriptModel {
         parent.filter(|p| self.tools.contains_key(*p)).map(str::to_string)
     }
 
+    /// How the latest turn ended; `None` before any turn or while one is open.
+    pub fn last_turn(&self) -> Option<TurnStatus> {
+        self.last_turn
+    }
+
     pub fn apply(&mut self, r: &TranscriptRecord) -> ListChange {
+        match r {
+            TranscriptRecord::User { .. } => self.last_turn = None,
+            TranscriptRecord::TurnEnd { status, .. } => self.last_turn = Some(*status),
+            TranscriptRecord::Divider { kind: DividerKind::Interrupted } => {
+                self.last_turn = Some(TurnStatus::Interrupted)
+            }
+            _ => {}
+        }
         match r {
             TranscriptRecord::User { text } => self.push(Item::User { text: text.clone() }),
             TranscriptRecord::Assistant { message_id, text, parent_tool_use_id } => {
@@ -651,6 +665,27 @@ mod tests {
     }
     fn card(id: &str) -> PromptCard {
         PromptCard { request_id: id.into(), tool_name: "Write".into(), input: json!({}), resolved: None }
+    }
+
+    #[test]
+    fn last_turn_follows_the_latest_turn() {
+        let user = TranscriptRecord::User { text: "hi".into() };
+        let end = TranscriptRecord::TurnEnd {
+            status: TurnStatus::Ok,
+            duration_ms: 0,
+            error: None,
+            usage: Default::default(),
+            cost_usd: None,
+        };
+        let mut m = TranscriptModel::default();
+        assert_eq!(m.last_turn(), None);
+        m.apply(&user);
+        m.apply(&end);
+        assert_eq!(m.last_turn(), Some(TurnStatus::Ok));
+        m.apply(&user);
+        assert_eq!(m.last_turn(), None);
+        m.apply(&TranscriptRecord::Divider { kind: DividerKind::Interrupted });
+        assert_eq!(m.last_turn(), Some(TurnStatus::Interrupted));
     }
 
     #[test]

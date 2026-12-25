@@ -21,7 +21,7 @@ use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 use crate::ui::{icon, icon_button, modals};
 
 /// The session's node on the branch rail: its shape and colour are the status.
-fn status_node(id: &SessionId, status: Status) -> AnyElement {
+pub(crate) fn status_node(id: &SessionId, status: Status) -> AnyElement {
     let dot = || div().size(px(9.0)).rounded_full();
     match status {
         Status::Idle => dot()

@@ -6813,6 +6813,7 @@ dependencies = [
  "same-file",
  "serde_json",
  "smol",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.24",
  "tracing",

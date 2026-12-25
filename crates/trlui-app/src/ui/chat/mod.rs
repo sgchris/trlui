@@ -5,37 +5,33 @@ mod error_card;
 pub mod format;
 mod message_block;
 mod prompt_card;
+mod session_state;
 mod status_bar;
 mod tool_card;
 mod transcript;
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit_assets::IconName;
 use gpui::{
-    App, AppContext as _, Bounds, Context, DragMoveEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
-    FontWeight, MouseButton, MouseUpEvent, ParentElement, Pixels, Render, StyleRefinement, Styled,
-    Subscription, Window, canvas, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, StyleRefinement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_component::{h_flex, v_flex};
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
-use composer::{Composer, DraggedComposer};
+use composer::Composer;
 use prompt_card::PromptForm;
 
-use crate::layout::{COMPOSER_DEFAULT, clamp_composer_height};
 use crate::state::session_model::ListChange;
 use crate::state::{AppState, SessionEntity, SessionEvent, registry};
 use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, color, tokens};
 use crate::ui::icon;
 use crate::ui::sidebar::branch_label;
 
-pub(super) const STATUS_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 44.0;
 /// Widest the transcript and composer grow.
 pub(super) const CONTENT_MAX_W: f32 = 760.0;
@@ -49,7 +45,6 @@ pub struct ChatView {
     expanded: HashSet<String>,
     prompt_forms: HashMap<String, PromptForm>,
     composer: Composer,
-    panel_bounds: Rc<Cell<Bounds<Pixels>>>,
     copied_until: Option<Instant>,
     _subs: Vec<Subscription>,
 }
@@ -64,7 +59,8 @@ impl ChatView {
     ) -> Self {
         let count = session.read(cx).model().items.len();
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
-        let composer = Composer::new(window, cx);
+        let draft = app_state.read(cx).draft(&session_id);
+        let composer = Composer::new(draft, window, cx);
         let session_sub = cx.subscribe_in(&session, window, |this, _, ev: &SessionEvent, _, cx| {
             match ev {
                 SessionEvent::Transcript(change) => this.on_list_change(*change, cx),
@@ -82,7 +78,6 @@ impl ChatView {
             expanded: HashSet::new(),
             prompt_forms: HashMap::new(),
             composer,
-            panel_bounds: Rc::new(Cell::new(Bounds::default())),
             copied_until: None,
             _subs: vec![session_sub, observe_app, observe_session],
         }
@@ -188,6 +183,7 @@ impl ChatView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
+                    .children(self.render_session_state(cx))
                     .children(chip),
             )
     }
@@ -202,28 +198,11 @@ impl ChatView {
                 s.remeasure_items(row..row + 1, cx);
             });
     }
-
-    fn finish_composer_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(h) = self.composer.live_height.take() {
-            self.app_state
-                .update(cx, |state, cx| state.set_composer_height(h, cx));
-            cx.notify();
-        }
-    }
 }
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loaded = self.session.read(cx).is_loaded();
-        let bounds_cell = self.panel_bounds.clone();
-        let panel_h = f32::from(self.panel_bounds.get().size.height);
-        let stored = self.app_state.read(cx).config().ui.composer_height;
-        let stored = if stored.is_finite() { stored } else { COMPOSER_DEFAULT };
-        let composer_h = clamp_composer_height(
-            self.composer.live_height.unwrap_or(stored),
-            if panel_h > 0.0 { panel_h } else { 800.0 },
-        );
-
         let body = if loaded {
             let view = cx.entity();
             MessageScroller::new("chat-scroller", self.scroller.clone(), move |ix, window, cx| {
@@ -244,39 +223,17 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        let composer = self.render_composer(composer_h, window, cx);
+        let composer = self.render_composer(window, cx);
         let status_bar = self.render_status_bar(cx);
         let header = self.render_header(cx);
-        let handle = self.render_composer_handle(cx);
 
         v_flex()
             .size_full()
             .relative()
             .bg(color(tokens::SURFACE))
             .key_context("ChatView")
-            .on_drag_move(cx.listener(
-                |this, e: &DragMoveEvent<DraggedComposer>, _, cx| {
-                    let b = this.panel_bounds.get();
-                    let panel_h = f32::from(b.size.height);
-                    let bottom = f32::from(b.bottom()) - STATUS_BAR_HEIGHT;
-                    let raw = bottom - f32::from(e.event.position.y);
-                    this.composer.live_height = Some(clamp_composer_height(raw, panel_h));
-                    cx.notify();
-                },
-            ))
-            .on_drop(cx.listener(|this, _: &DraggedComposer, _, cx| this.finish_composer_drag(cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_composer_drag(cx)),
-            )
-            .child(
-                canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .child(handle)
             .child(composer)
             .child(status_bar)
     }
