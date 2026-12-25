@@ -1,10 +1,10 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 1 · 2026-12-25 · Status: **draft, awaiting approval**
+Spec revision 2 · 2026-12-25 · Status: **draft, awaiting approval**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
-Items marked **[Default]** are proposals the owner has not confirmed yet. §16 lists them together.
+Items marked **[Default]** are proposals the owner has seen and not objected to, but not explicitly confirmed. §16 lists all decisions.
 
 ## 1. Overview
 
@@ -20,10 +20,10 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 
 ### 1.3 Non-goals for this version
 - Databases other than SQLite and PostgreSQL.
-- SSH tunnels. **[Default]**
+- SSH tunnels.
 - A tree of tables, or any schema browser. **[Default]**
 - Editing data in the results grid or value panel. **[Default]**
-- Several query tabs per connection. **[Default]**
+- Several query tabs per connection.
 - Running a whole script or a text selection; one run is one query.
 - Query history, saved snippets, query parameters, charts, SQL formatting.
 - Giving Claude sessions access to connections.
@@ -31,6 +31,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 ### 1.4 What would make it a failure
 - Running a different query from the one the user meant.
 - Losing query text.
+- A download that silently misses rows.
 - Writing a password to a file or log.
 - Freezing the window during a slow query or a large result.
 
@@ -52,7 +53,7 @@ New crate **`crates/trlui-db`**: headless, depends on `trlui-core`, and never on
 | `futures-util` **0.3** | `trlui-db` | Reading row streams. |
 | `keyring` **4.2.0** | `trlui-db` | Passwords in the OS credential store. |
 | `url` **2** | `trlui-db` | Parsing a pasted `postgres://` URL. |
-| `gpui-component` features `tree-sitter-sql`, `tree-sitter-json` | `trlui-app` | Highlighting. |
+| `gpui-component` feature `tree-sitter-json` | `trlui-app` | JSON highlighting. SQL uses Trlui's own lexer (§5.2). |
 
 ### 2.3 Modules
 ```text
@@ -62,9 +63,11 @@ crates/trlui-db/src/
 ├── secrets.rs       # SecretStore trait, OS implementation, in-memory one for tests
 ├── sql/lexer.rs     # tokens with byte ranges; dialect-aware
 ├── sql/statements.rs# splitting, query at caret (§6.1, §6.2)
+├── sql/highlight.rs # token kinds for colouring (§5.2)
 ├── sql/classify.rs  # read-only, destructive, schema-changing (§6.3)
 ├── sql/complete.rs  # suggestions (§7)
 ├── driver/{mod,sqlite,postgres}.rs  # connect, run, cancel, load schema
+├── spool.rs         # temporary file for rows past the display limit (§6.5)
 └── export.rs        # CSV, JSON, TSV writers
 crates/trlui-app/src/
 ├── state/db_state.rs    # DbState: connections, selection, single writer of §11 files
@@ -98,7 +101,7 @@ crates/trlui-app/src/
 │ 2                                                                 │
 │ 3  SELECT id, name FROM customers                                 │
 ├═══════════════════════════════════════════════════════════════════┤
-│ [Table|JSON]  1,000 rows · 42 ms  [Load more]          [Download] │
+│ [Table|JSON]  First 500 rows · 42 ms                   [Download] │
 ├───────────────────────────────────────────────┬───────────────────┤
 │ id │ name      │ created_at                    ║ name          [×] │
 │  1 │ Ada       │ 2026-01-02 10:00              ║ Ada               │
@@ -117,6 +120,7 @@ The top bar is a fixed 44 px. It is the only region that doesn't resize.
 
 - Selecting a connection connects to it. At startup the last one is selected, but it connects only when the Database tab is first shown.
 - A connection stays open until it is edited, deleted or the app quits. The selector menu also has **Disconnect**.
+- Any number of connections can exist, including several of the same type, such as two PostgreSQL and two SQLite. Each has its own query text, result and state, tied to its ID and not its type, name or address.
 - With no saved connections, the tab shows an empty state with a **New connection** button.
 - **Refresh** reloads the schema used for suggestions (§7.4). **[Default]**
 - While a transaction is open, the bar shows an amber "Transaction open" label (§6.6).
@@ -179,20 +183,34 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 
 ## 5. Query editor
 - `gpui-component`'s `Editor` in SQL mode: monospace 13 px, line numbers, undo and redo, find, no line wrapping, scroll bars on both axes when needed.
-- Each connection has its own text. **[Default]** It is saved 500 ms after the last change, when switching connection and at quit. Running a query never changes it. The caret position is restored too.
+- **Each connection has its own text**, holding all of its queries. Changing the connection saves the current text and shows the other connection's text exactly as it was left, with its caret and scroll position. Its last result comes back too, for as long as the app runs.
+- Text is saved 500 ms after the last change, when switching connection and at quit. Running a query never changes it.
 - The editor works while disconnected and while a query runs.
 - The query that would run (§6.2) has a thin accent bar beside its lines, so the user sees the target before running it. There is no bar when nothing would run.
 
 ### 5.1 Keys
 | Key | Action |
 | :--- | :--- |
-| `Ctrl+Enter` (`Cmd+Enter` on macOS) | Run the query at the caret **[Default]** |
-| `Enter` | New line, or accept the highlighted suggestion |
+| `Ctrl+Enter` (`Cmd+Enter` on macOS) | Run the query at the caret |
+| `Enter` | New line, always. If suggestions are open, they close and nothing is inserted |
+| `Tab` | Accept the highlighted suggestion. With no suggestions open, indent |
+| `Up` / `Down` | Move through suggestions while they are open |
 | `Ctrl+Space` | Show suggestions |
 | `Escape` | Close suggestions |
 | `Ctrl+.` (`Cmd+.`) | Stop the running query |
 
-The request said "Enter". Plain `Enter` can't both run a query and start a new line, so running uses the usual modifier.
+The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds both keys in a deeper key context for this editor: with the list open, `Tab` passes the component's accept action to `route_overlay_action`, and indents if that reports nothing open; `Enter` calls `dismiss_completion_overlay` and then inserts a line.
+
+### 5.2 Syntax highlighting
+- **Each query is coloured on its own.** An unfinished or invalid query never affects the ones around it. Here both lines are coloured correctly:
+  ```sql
+  select * from
+
+  update my_table set x = '10'
+  ```
+- Highlighting uses the lexer from §6.1, installed with the editor's `set_highlighter_factory`. It doesn't use a SQL grammar, because a grammar parses the whole text and lets one broken query spoil the next. The lexer needs no valid SQL, and it starts fresh after every blank line, so an unclosed quote is contained as well.
+- Token kinds: keyword, function, string, number, comment, quoted identifier, parameter, operator, plain name. Keywords are coloured in any letter case, using the connection's dialect.
+- Colours come from the theme (`theme.rs`), with comments muted. Only the text between the blank lines around an edit is lexed again, so typing stays fast in long texts.
 
 ## 6. Running queries
 
@@ -200,8 +218,10 @@ The request said "Enter". Plain `Enter` can't both run a query and start a new l
 A query ends at a **semicolon** or a **blank line** (a line with only whitespace).
 - A semicolon doesn't split inside a string, a quoted identifier, a comment, or a PostgreSQL dollar-quoted body (`$$…$$`, `$tag$…$tag$`).
 - A semicolon doesn't split inside the body of `CREATE TRIGGER … BEGIN … END` (SQLite) or `BEGIN ATOMIC … END` (PostgreSQL). `CASE … END` nesting is counted.
-- A blank line **always** splits, even inside a string or function body. This is the owner's rule, and it means an unclosed quote can't swallow the queries below it.
-- Comments belong to the query that follows them. A block with only comments isn't a query.
+- A blank line **always** splits, even inside a string, block comment or function body. This is the owner's rule, and it means an unclosed quote can't swallow the queries below it.
+- **Comments** are supported: `--` to the end of the line, and `/* … */` (which can nest in PostgreSQL). Quotes and semicolons inside a comment mean nothing, so `-- don't; stop` is safe.
+- A line with only a comment is not a blank line, so it doesn't split a query.
+- A comment belongs to the query that follows it, or to the query before it when it starts on the same line as that query's end (`SELECT 1; -- note`). A block with only comments isn't a query.
 - The text sent excludes the final semicolon and surrounding whitespace.
 
 ### 6.2 Which query runs
@@ -210,7 +230,7 @@ Rules, in order; the first match decides:
    - Exactly one has text: run the query nearest the caret on that side, meaning the last query of the line above or the first of the line below.
    - Both have text: run nothing. Message: "The caret is between two queries. Move it into the one you want to run."
    - Neither has text: run nothing. Message: "No query at the caret."
-2. **Caret inside a query**, from its first character to just after its semicolon: run it.
+2. **Caret inside a query**, from its first character to just after its semicolon, or in a comment that belongs to it: run it.
 3. **Caret elsewhere on a line with text**: run the nearest query before it on that line, otherwise the nearest after it on that line.
 4. Otherwise run nothing: "No query at the caret."
 
@@ -227,19 +247,21 @@ If the chosen side holds only comments, the result is "No query at the caret."
 | (blank) ⏎ `\|` ⏎ `SELECT 2` | `SELECT 2` |
 | `SELECT 1` ⏎ (blank) ⏎ `\|` ⏎ (blank) ⏎ `SELECT 2` | Nothing |
 | `SELECT ';\|'` | `SELECT ';'` |
+| `-- newest\| first` ⏎ `SELECT 1` | `SELECT 1` |
+| `SELECT 1; -- no\|te` ⏎ `SELECT 2` | `SELECT 1` |
 
 Messages appear in the results bar, not as dialogs. The previous result stays.
 
 ### 6.3 Query classes
 Decided from tokens, ignoring strings, comments and quoted identifiers:
-- **Replayable** (safe to run again for more rows): starts with `SELECT`, `VALUES`, `TABLE` or `WITH`, and contains none of `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO`. A match such as `FOR UPDATE` makes a query non-replayable, which is the safe side.
+- **Replayable** (safe to run again for a download): starts with `SELECT`, `VALUES`, `TABLE` or `WITH`, and contains none of `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO`. A match such as `FOR UPDATE` makes a query non-replayable, which is the safe side.
 - **Destructive:** `DROP`, `TRUNCATE`, or a `DELETE` or `UPDATE` statement with no `WHERE` at its own nesting level, including inside a `WITH`.
 - **Schema-changing:** starts with `CREATE`, `ALTER` or `DROP`.
 
-A `SELECT` can call a function that writes. Trlui can't detect that, so **Load more** and a full download would call it again. Their tooltips say "Runs the query again".
+A `SELECT` can call a function that writes. Trlui can't detect that, so downloading a cut result would call it again. The button's tooltip then says "Runs the query again to save every row".
 
 ### 6.4 Safety
-- Destructive queries ask first: "This deletes every row in `orders`. Run it?", with **Run anyway** and **Cancel**. **[Default]**
+- Destructive queries ask first: "This deletes every row in `orders`. Run it?", with **Run anyway** and **Cancel**. **Cancel** has the focus.
 - **Read-only connections** open SQLite in read-only mode, and set `default_transaction_read_only=on` for PostgreSQL. The database reports the error. This guards against accidents; it isn't a permission system, since a PostgreSQL user can turn the setting off with SQL.
 
 ### 6.5 Execution
@@ -250,13 +272,13 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so **Load m
 2. Run it with `sqlx::raw_sql`. Values arrive as they are stored (SQLite) or as PostgreSQL's own text, so every type can be displayed, including extensions and enums.
 3. If `prepare` fails because the database can't prepare that kind of statement, run it directly and take columns from the first row. Any other error is the query's error.
 
-**Row limit** **[Default]:** 1,000 rows are loaded at first.
-- **SQLite:** read 1,001 rows and drop the stream.
-- **PostgreSQL, replayable:** run `DECLARE trlui_cur NO SCROLL CURSOR FOR <query>`, `FETCH FORWARD 1001`, `CLOSE`, wrapped in `BEGIN … COMMIT` when no transaction is open. On any error in a transaction Trlui opened, `ROLLBACK`. In the user's own transaction, never `COMMIT` or `ROLLBACK`.
-- **Not replayable, but returns rows** (such as `RETURNING`): read to the end so the statement completes. Keep the first 100,000 rows and count the rest.
-- The extra row shows whether more exist and is not displayed.
-- **Load more** runs a replayable query again with a limit of 10,000, then 100,000. Nothing stays open on the server between loads, so no locks are held. Rows may have changed in between. At 100,000 the bar suggests **Download**.
-- Loading also stops at 200 MB of values, with a notice.
+**Row limit:** the first **500 rows** are shown and the rest is cut. There is no paging; **Download** saves every row (§8.5).
+- **SQLite, replayable:** read 501 rows and drop the stream.
+- **PostgreSQL, replayable:** run `DECLARE trlui_cur NO SCROLL CURSOR FOR <query>`, `FETCH FORWARD 501`, `CLOSE`, wrapped in `BEGIN … COMMIT` when no transaction is open. On any error in a transaction Trlui opened, `ROLLBACK`. In the user's own transaction, never `COMMIT` or `ROLLBACK`.
+- The 501st row only shows that more exist; it is not displayed.
+- **Not replayable, but returns rows** (such as `UPDATE … RETURNING`, `EXPLAIN` or `PRAGMA`): the query can't be repeated for a download, so it is read to the end once. Rows after the first 500 go to a temporary **spool file**, `~/.trlui/tmp/<ulid>.rows` (mode `0600` on Unix). It is deleted when the result is replaced, the connection is deleted, or the app quits; leftovers are deleted at startup.
+- If the spool file can't be written, the query still finishes. The bar says why, and **Download** is disabled, since the file would be incomplete.
+- At most 200 MB of values are kept in memory. Past that, fewer than 500 rows are shown, with a notice, and downloads still have every row.
 
 **Stop**
 - **SQLite:** a progress handler, called every 1,000 steps, checks a cancel flag and interrupts the query.
@@ -275,7 +297,7 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so **Load m
 ### 6.7 Outcomes
 | Outcome | Shown |
 | :--- | :--- |
-| Rows | Grid or JSON; "1,000 rows · 42 ms", plus "more available" when limited |
+| Rows | Grid or JSON; "42 rows · 12 ms", or "First 500 rows · 42 ms" when cut. When the total is known from a spool file: "First 500 of 8,120 rows" |
 | No rows | Column headers and "No rows" |
 | Data changed | "3 rows affected · 12 ms" |
 | Other statement | "Done · 5 ms" |
@@ -288,7 +310,7 @@ An error replaces the previous result. A success after a schema-changing query a
 ### 7.1 When they appear
 - While typing a word; right after `.`; after the space following `FROM`, `JOIN`, `UPDATE`, `INTO` or `TABLE`; and on `Ctrl+Space`.
 - Never inside a string or comment.
-- The list hides when the only match is exactly what was typed, so `Enter` still makes a new line.
+- The first item is highlighted, so `Tab` alone accepts it. `Enter` never accepts (§5.1).
 
 ### 7.2 What is suggested
 Only the current query's tokens are used, including those after the caret, so `SELECT | FROM orders` suggests the columns of `orders`. Half-written SQL is normal, so this is a token scan and not a full parser.
@@ -324,15 +346,15 @@ Only the current query's tokens are used, including those after the caret, so `S
 ## 8. Results
 
 ### 8.1 Results bar
-From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per connection for this run), the outcome text, **Load more** when available. On the right: **Download**.
+From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per connection for this run), the outcome text. On the right: **Download**.
 
 ### 8.2 Table view
 - `gpui-component`'s `DataTable` with virtual rows and columns, a fixed header and a row-number column that isn't part of the data.
-- **Rows:** 28 px, alternating white (`SURFACE`) and light grey (`CHROME`).
+- **Rows:** 28 px with zebra backgrounds (§8.6). No lines between rows; columns are separated by a 1 px `BORDER` line.
 - **Header:** column name, with its type in a tooltip.
 - **Cells** are one line; line breaks show as spaces, and long text ends in `…`. Numbers align right. `NULL` is muted italic, unlike the text "NULL" or an empty string. Binary shows as `0x` and up to 32 bytes, then the size.
 - **Initial column width:** the widest of the header and the first 200 rows, measured in the cell font, plus 24 px padding, kept between **48 and 400 px**. An ID column with one-digit values is narrow, and a description column is wide.
-- **Resizing** by dragging: 48 to 1,200 px. Double-clicking the border returns to the initial width. **Load more** keeps the user's widths.
+- **Resizing** by dragging: 48 to 1,200 px. Double-clicking the border returns to the initial width.
 
 ### 8.3 Selecting and copying **[Default]**
 | Action | Selects |
@@ -347,27 +369,53 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 - `DataTable` selects only one cell, so the block selection lives in Trlui's table delegate, which draws it and handles the mouse and keys. Dragging past an edge scrolls.
 
 ### 8.4 JSON view
-- A read-only editor with JSON highlighting, selection and copy, showing an array of objects, indented by two spaces.
-- Values:
+- **Each row is one JSON object:** the property name is the column name, and the value is the cell's value. Objects follow one another, indented by two spaces, with no surrounding array:
+  ```json
+  {
+    "id": 1,
+    "name": "Ada",
+    "address": {
+      "city": "London",
+      "tags": ["home", "billing"]
+    }
+  }
+  {
+    "id": 2,
+    "name": "Grace",
+    "address": null
+  }
+  ```
+- **JSON values are nested**, not shown as quoted strings. This covers PostgreSQL `json` and `jsonb`, and any text value that parses as a JSON object or array, because SQLite stores JSON as text. Text such as `123` or `true` stays a string, since it is probably just text. Digits and key order are kept as stored.
+- **Zebra by record:** every line of a record has the same background, and it alternates from one record to the next (§8.6).
+- Other values:
   - Numbers are written digit for digit, so big integers and decimals keep their precision. Values that aren't valid JSON numbers, such as `NaN`, are strings.
-  - Booleans and `NULL` map to JSON. `json` and `jsonb` are embedded as JSON.
-  - Binary is a `0x…` string. Everything else is a string.
+  - Booleans and `NULL` map to JSON. Binary is a `0x…` string. Everything else is a string.
 - Repeated column names get `_2`, `_3`.
-- The view shows at most 5 MB, with a notice. Download isn't affected.
+- It is a read-only editor with JSON highlighting, so text can be selected and copied across records. The backgrounds use the editor's line decorations.
+- The view shows at most 5 MB, cut at a whole record, with a notice. Download isn't affected.
 
 ### 8.5 Download
 - **Table view saves CSV; JSON view saves JSON.** A save dialog suggests `<connection>-<YYYYMMDD-HHMMSS>.csv` or `.json`.
-- If every row is loaded, the file is written from memory.
-- If more rows exist and the query is replayable, Trlui **runs it again and saves the full result**, streaming to disk. The bar shows the row count and **Cancel**, and the connection is busy meanwhile. **[Default]**
-- If more rows exist but the query isn't replayable, only the kept rows are saved, and the message says so.
+- **The file always has every row of the result**, not only the 500 shown:
+  - Nothing was cut: written from memory.
+  - Cut, and the query is replayable: Trlui runs it again and streams the full result to disk. Rows may have changed since the query first ran.
+  - Cut, and not replayable: written from memory plus the spool file. The query is not run again.
+- The bar shows the row count and **Cancel** while saving. If the query runs again, the connection is busy meanwhile. If saving fails partway, no file is left, so a partial file can't pass for a full one.
 - The query text is the one that produced the result, even if the editor changed since.
 - Data goes to `<file>.part`, renamed when complete. Cancel or failure deletes the `.part` file and leaves any existing file alone.
+- **JSON:** one array of the objects in §8.4, so the file is valid JSON.
 - **CSV:** UTF-8 without a byte-order mark, header row, commas, CRLF, quoting per RFC 4180. `NULL` is an empty field and an empty string is `""`. Trlui has its own small writer, because the `csv` crate can't write those two differently.
+
+### 8.6 Zebra colour
+- Odd records are `SURFACE` (`#FFFFFF`). Even records use a new token, **`STRIPE` = `#F8F8FB`**: a very light grey with the cool tint of the other greys, and lighter than the chrome (`#F5F5F9`). It should separate records without drawing the eye.
+- The table and JSON views use the same token. The table gets it through the theme's `table_even`.
+- Selection (`SELECTION_BG`) and hover (`HOVER`) paint over the stripe and stay clearly stronger than it.
+- Check it on a screenshot on both a Windows and a macOS display. If the stripe can't be seen, darken it, but never past `CHROME`.
 
 ## 9. Value panel
 - Double-clicking a cell, or pressing `Enter` on it, opens the panel to the right of the grid or updates it. While it is open, selecting another single cell updates it.
 - The header shows the column name, type, **Copy** and **Close**. `Escape` in the grid or panel closes it.
-- The full value is shown read-only, selectable, wrapped and in monospace. JSON values are formatted and highlighted, with **Copy** giving the original. Binary is a hex dump of the first 64 KB. `NULL` is muted.
+- The full value is shown read-only, selectable, wrapped and in monospace. JSON values, by the rule in §8.4, are formatted and highlighted, with **Copy** giving the original. Binary is a hex dump of the first 64 KB. `NULL` is muted.
 - A new result closes the panel. The JSON view doesn't have one.
 
 ## 10. Panel sizes
@@ -386,7 +434,8 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 ```text
 ~/.trlui/
 ├── databases.json       # connections and Database tab state
-└── queries/<db_id>.sql  # one per connection
+├── queries/<db_id>.sql  # one per connection
+└── tmp/<ulid>.rows      # spool files, never kept across runs (§6.5)
 ```
 ```json
 {
@@ -395,7 +444,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
   "ui": { "editor_fraction": 0.4, "value_panel_fraction": 0.25 },
   "connections": [
     {
-      "id": "db_01JG...", "name": "shop-dev", "caret": 42,
+      "id": "db_01JG...", "name": "shop-dev", "caret": 42, "scroll_line": 0,
       "kind": "postgres",
       "host": "localhost", "port": 5432, "database": "shop", "username": "gregory",
       "save_password": true, "ssl_mode": "prefer",
@@ -403,7 +452,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
       "connect_timeout_secs": 10, "read_only": false
     },
     {
-      "id": "db_01JH...", "name": "app.sqlite", "caret": 0,
+      "id": "db_01JH...", "name": "app.sqlite", "caret": 0, "scroll_line": 0,
       "kind": "sqlite",
       "path": "/Users/gregory/dev/app/app.sqlite",
       "create_if_missing": false, "read_only": false,
@@ -423,12 +472,12 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 Main §11.2 gains:
 1. The confirmation also counts running queries, exports and open transactions.
 2. Stop queries and exports in parallel with the Claude processes, within the same 6 s, then close connections.
-3. Flush `databases.json` and query files along with `config.json`.
+3. Flush `databases.json` and query files along with `config.json`, and delete spool files.
 
 ## 13. Changes to the main spec and rules
 Made in the same commits as the code:
 - **Main §1, §2.2, §2.3:** mention the Database tab, the crates and `trlui-db`.
-- **Main §7:** window tabs; the resizable panels in §10; the shortcuts in §3 and §5.1.
+- **Main §7:** the `STRIPE` token (§8.6), also added to `theme.rs` and `.claude/rules/ui-style.md`; window tabs; the resizable panels in §10; the shortcuts in §3 and §5.1.
 - **Main §10, §11.2:** the new files, `ui.active_tab`, and quit steps.
 - **Main §14:** "No code editor" becomes "No code editor for project files". "No settings UI" stays; the connection form isn't app settings.
 - **`.claude/rules/architecture.md`:** `trlui-db` is headless and has the same dependency bans; `DbState` is the only writer of the §11 files.
@@ -439,13 +488,16 @@ Made in the same commits as the code:
 
 ### 14.1 Automated
 - **Splitting and caret:** every row in §6.2 and every rule in §6.1, for both dialects, plus empty text, CRLF, non-ASCII text, and the caret at both ends.
+- **Highlighting:** the example in §5.2; an unclosed quote, bracket and block comment, each followed by a blank line and a valid query; keywords in any case; `--` comments containing quotes and semicolons; and edits giving the same colours as a fresh pass.
 - **Classes:** each keyword in a string, comment and quoted name; `WITH … DELETE`; `UPDATE` with `WHERE` only in a subquery.
 - **Suggestions:** a table of text, caret, expected first items and items that must be absent. It must include "after `FROM` there are no columns".
 - **SQLite driver,** on temporary files: all storage types, empty results with columns, the row limit, stopping an endless query within 1 s, read-only, missing file, locked file.
 - **PostgreSQL driver:** the same, plus every SSL mode that can be tested, enums, arrays, `numeric`, `jsonb`, cursors inside and outside a user transaction. These run when `TRLUI_TEST_POSTGRES_URL` is set and otherwise print that they were skipped.
+- **Full downloads:** a 2,000-row result saves 2,000 rows in both formats, for a `SELECT` and for `INSERT … RETURNING`; the second must insert only once.
+- **JSON:** nested `jsonb`, nested SQLite text, text that only looks like a number, invalid JSON text.
 - **Export:** quoting, `NULL` versus empty, big numbers, repeated names, and cancel leaving an existing file intact.
 - **Store:** round trip, corrupt file, newer version untouched, and no password in the saved file or `Debug` output.
-- **UI (`gpui` tests):** form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
+- **UI (`gpui` tests):** `Tab` accepts and `Enter` doesn't; switching among two PostgreSQL and two SQLite connections restores each text; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
 
 Tests use `TrluiPaths::from_base` and the in-memory `SecretStore`. They never touch `~/.trlui/` or the real keychain.
 
@@ -461,17 +513,18 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 | 6 | PostgreSQL: the cursor steps in §6.5 work through `raw_sql` | **Not run** |
 | 7 | PostgreSQL: `pg_cancel_backend` from a second connection stops the query and leaves the first usable | **Not run** |
 | 8 | PostgreSQL: the transaction test in §6.6 | **Not run** |
+| 9 | The editor accepts a custom highlighter and per-line backgrounds; `Tab` and `Enter` can be rebound around the suggestion list | Read in the source, **not run** |
 
 `sqlx`'s own `is_in_transaction()` doesn't notice a `BEGIN` sent as SQL, so it must not be used.
 
-Checks 5–8 need a PostgreSQL server and are the first work of milestone 3. If one fails, update this spec before continuing.
+Checks 5–8 need a PostgreSQL server and are the first work of milestone 3. Check 9 is the first work of milestone 5. If one fails, update this spec before continuing.
 
 ### 14.3 By hand
-On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 100,000 rows by 50 columns; run a slow query while a Claude session works; restart and find the text, sizes and connection restored.
+On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the text, sizes and connection restored.
 
 ## 15. Milestones
 Each one is a task in `.tasks/`, leaves the app working and has its own tests.
-1. **SQL core** (`trlui-db`: lexer, splitting, caret, classes). No UI.
+1. **SQL core** (`trlui-db`: lexer, splitting, caret, highlighting, classes). No UI.
 2. **Storage and SQLite driver:** §11, secrets, connect, run, stop, limit, schema.
 3. **PostgreSQL driver:** checks 5–8 first, then the same features plus TLS and transactions.
 4. **Tabs, top bar and connection form:** §3, §4.
@@ -482,17 +535,20 @@ Each one is a task in `.tasks/`, leaves the app working and has its own tests.
 
 1 comes first, then 2. After 2, milestones 3 and 4 can run in parallel: the driver interface and stored types are settled in 2, so the PostgreSQL form is built against them and works live once 3 lands. 5 needs 4; 6 and 7 need 5 and can run in parallel; 8 is last. Milestone 3 needs a PostgreSQL server.
 
-## 16. Defaults awaiting confirmation
-| # | Topic | Default |
-| :--- | :--- | :--- |
-| 1 | Run key | `Ctrl+Enter` / `Cmd+Enter`; `Enter` is a new line (§5.1) |
-| 2 | Passwords | OS credential store, with a "Save password" option (§4.3) |
-| 3 | Destructive queries | Ask before `DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without `WHERE` (§6.4) |
-| 4 | Large results | 1,000 rows, then **Load more**; download runs the query again for the full result (§6.5, §8.5) |
-| 5 | Query text | One text per connection, no query tabs (§5) |
-| 6 | Copying | Cells, blocks and rows, tab-separated (§8.3) |
-| 7 | Connection form | Dialog, with the fields in §4.2 |
-| 8 | SSH tunnel | Not in this version (§1.3) |
-| 9 | Table list | None; a **Refresh** button for the schema (§1.3, §4.1) |
-| 10 | Value panel | View and copy only (§9, §1.3) |
-| 11 | Connections | Shared by all projects (§11) |
+## 16. Decisions
+| # | Topic | Decision | Status |
+| :--- | :--- | :--- | :--- |
+| 1 | Keys | `Ctrl+Enter` / `Cmd+Enter` runs, `Enter` is a new line, `Tab` accepts a suggestion (§5.1) | Confirmed |
+| 2 | Query text | One text per connection, restored on return; several connections of one type (§4.1, §5) | Confirmed |
+| 3 | Large results | Show the first 500 rows; download always saves all (§6.5, §8.5) | Confirmed |
+| 4 | Dangerous queries | Ask before `DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without `WHERE` (§6.4) | Confirmed |
+| 5 | SSH tunnel | Out of scope (§1.3) | Confirmed |
+| 6 | Highlighting | Each query on its own; `--` comments supported (§5.2, §6.1) | Confirmed |
+| 7 | JSON view | One object per row, nested JSON, zebra by record (§8.4) | Confirmed |
+| 8 | Zebra | Subtle light grey, `#F8F8FB` (§8.6) | Look confirmed; exact shade proposed |
+| 9 | Passwords | OS credential store, with a "Save password" option (§4.3) | Default |
+| 10 | Copying | Cells, blocks and rows, tab-separated (§8.3) | Default |
+| 11 | Connection form | Dialog, with the fields in §4.2 | Default |
+| 12 | Table list | None; a **Refresh** button for the schema (§1.3, §4.1) | Default |
+| 13 | Value panel | View and copy only (§9, §1.3) | Default |
+| 14 | Connections | Shared by all projects (§11) | Default |
