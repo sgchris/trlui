@@ -7,6 +7,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::table::{Column, TableDelegate, TableState};
 use gpui_component::tooltip::Tooltip;
 use trlui_db::model::{Cell, Outcome, ResultSet, RunReport};
@@ -19,10 +20,13 @@ const CELL_CHARS: usize = 300;
 const BINARY_BYTES: usize = 32;
 /// Rows looked at for the initial widths.
 const MEASURED_ROWS: usize = 200;
-/// The longest texts of a column that are measured.
-const MEASURED_TEXTS: usize = 5;
+/// No character is wider than this.
+const MAX_CHAR_WIDTH: f32 = 1.5 * UI_FONT_SIZE;
 /// Each side of a cell's text.
 const CELL_PADDING: f32 = 12.0;
+/// The table keeps this much at a header's right for a sort icon, on columns
+/// that have their own padding.
+const HEADER_RESERVE: f32 = 8.0;
 const MIN_WIDTH: f32 = 48.0;
 const MAX_INITIAL_WIDTH: f32 = 400.0;
 const MAX_WIDTH: f32 = 1_200.0;
@@ -86,17 +90,31 @@ pub fn initial_widths(result: &ResultSet, measure: impl Fn(&str) -> f32) -> Vec<
                 .filter_map(|row| row.get(column).map(cell_text))
                 .collect();
             texts.sort_by_cached_key(|t| std::cmp::Reverse(t.chars().count()));
-            texts.truncate(MEASURED_TEXTS);
-            let widest = texts
-                .iter()
-                .map(|t| measure(t))
-                .fold(measure(&result.columns[column].name), f32::max);
+            texts.dedup();
+            let mut widest = measure(&result.columns[column].name) + HEADER_RESERVE;
+            for text in &texts {
+                // Neither this text nor a shorter one can widen the column.
+                let bound = text.chars().count() as f32 * MAX_CHAR_WIDTH;
+                if bound <= widest || widest >= MAX_INITIAL_WIDTH - 2.0 * CELL_PADDING {
+                    break;
+                }
+                widest = widest.max(measure(text));
+            }
             (widest + 2.0 * CELL_PADDING).clamp(MIN_WIDTH, MAX_INITIAL_WIDTH)
         })
         .collect()
 }
 
-/// The width of one line of cell text in the window's font.
+/// The theme's UI font, which the table draws with. While a view renders, the
+/// window's text style doesn't carry it yet.
+fn cell_font(window: &Window, cx: &App) -> Font {
+    Font {
+        family: cx.theme().font_family.clone(),
+        ..window.text_style().font()
+    }
+}
+
+/// The width of one line of cell text.
 fn measure(text: &str, font: &Font, window: &Window) -> f32 {
     let run = TextRun {
         len: text.len(),
@@ -124,8 +142,8 @@ pub struct GridDelegate {
 
 impl GridDelegate {
     /// `report` must hold rows.
-    pub fn new(report: Arc<RunReport>, window: &Window) -> Self {
-        let font = window.text_style().font();
+    pub fn new(report: Arc<RunReport>, window: &Window, cx: &App) -> Self {
+        let font = cell_font(window, cx);
         let measure = |text: &str| measure(text, &font, window);
         let (widths, rows) = match &report.outcome {
             Outcome::Rows(set) => (initial_widths(set, measure), set.rows.len()),
@@ -153,7 +171,9 @@ fn boxed() -> gpui::Div {
         .size_full()
         .flex()
         .items_center()
-        .px(px(CELL_PADDING))
+        .pl(px(CELL_PADDING))
+        // The line takes one of the pixels.
+        .pr(px(CELL_PADDING - 1.0))
         .border_r_1()
         .border_color(color(tokens::BORDER))
 }
@@ -289,6 +309,25 @@ mod tests {
     }
 
     #[test]
+    fn the_widest_text_counts_among_equally_long_ones() {
+        let measure = |text: &str| {
+            text.chars().map(|c| if c == '0' { 20.0 } else { 10.0 }).sum()
+        };
+        let rows = (11..=19)
+            .chain([20])
+            .map(|i| vec![Cell::Number(format!("{i}.5"))])
+            .collect();
+        assert_eq!(initial_widths(&set(&["n"], rows), measure), [74.0]);
+    }
+
+    #[test]
+    fn a_header_has_room_beside_the_sort_icon_space() {
+        let result = set(&["total"], vec![vec![Cell::Number("1".into())]]);
+        // 40 of name, 24 of padding, 8 the table keeps at the header's right.
+        assert_eq!(initial_widths(&result, eight_px), [72.0]);
+    }
+
+    #[test]
     fn widths_for_many_and_repeated_columns() {
         let mut names = vec!["id", "id"];
         names.resize(250, "value");
@@ -296,6 +335,16 @@ mod tests {
         assert_eq!(widths.len(), 250);
         assert_eq!(widths[0], widths[1]);
         assert!(initial_widths(&set(&[], vec![]), eight_px).is_empty());
+    }
+
+    #[gpui::test]
+    fn widths_are_measured_in_the_font_the_cells_are_drawn_in(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            gpui_component::Theme::update(cx, |theme| theme.font_family = "Cell Font".into());
+            assert_eq!(cell_font(window, cx).family, "Cell Font");
+        });
     }
 
     #[test]

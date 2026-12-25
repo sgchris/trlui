@@ -80,7 +80,7 @@ impl ResultsView {
         {
             return table.clone();
         }
-        let delegate = GridDelegate::new(report.clone(), window);
+        let delegate = GridDelegate::new(report.clone(), window, cx);
         let table = cx.new(|cx| {
             TableState::new(delegate, window, cx)
                 .col_movable(false)

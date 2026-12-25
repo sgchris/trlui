@@ -94,6 +94,8 @@ fn blank_after(text: &str, at: usize) -> usize {
 /// Colours from Trlui's own lexer, which needs no valid SQL.
 pub struct SqlHighlighter {
     dialect: Dialect,
+    /// Length of the text `spans` colour.
+    len: usize,
     spans: Vec<(Range<usize>, Highlight)>,
 }
 
@@ -101,6 +103,7 @@ impl SqlHighlighter {
     pub fn new(dialect: Dialect) -> Self {
         Self {
             dialect,
+            len: 0,
             spans: Vec::new(),
         }
     }
@@ -108,6 +111,12 @@ impl SqlHighlighter {
     /// `edit` is the replaced range and the new end. Only the text between the
     /// blank lines around it is lexed again.
     fn apply(&mut self, edit: Option<(usize, usize, usize)>, text: String) {
+        // An edit that doesn't lead from the coloured text to this one, such as
+        // the first report of a new text, needs a full pass.
+        let previous = std::mem::replace(&mut self.len, text.len());
+        let edit = edit.filter(|(_, old_end, new_end)| {
+            *old_end <= previous && previous + new_end == text.len() + old_end
+        });
         let Some((start, old_end, new_end)) = edit else {
             self.spans = merged(highlight(&text, 0..text.len(), self.dialect));
             return;
@@ -435,6 +444,16 @@ mod tests {
             text.replace_range(start..old_end, piece);
             incremental.apply(Some((start, old_end, start + piece.len())), text.clone());
             assert_eq!(incremental.spans, fresh(&text), "edit {edit} at {start}: {piece:?}");
+        }
+    }
+
+    /// The component first reports an empty edit at the caret of a new text.
+    #[test]
+    fn the_first_report_colours_the_whole_text() {
+        for caret in [0, 20, SAMPLE.len()] {
+            let mut highlighter = SqlHighlighter::new(Dialect::Postgres);
+            highlighter.apply(Some((caret, caret, caret)), SAMPLE.to_string());
+            assert_eq!(highlighter.spans, fresh(SAMPLE), "caret {caret}");
         }
     }
 
