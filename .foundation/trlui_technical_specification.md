@@ -324,10 +324,15 @@ The panel has a header with the session title, the session state and the live br
 
      Each line has an icon for the tool type and a result mark. Two or more consecutive `Read` calls collapse into one "Read N files" line that expands to the individual cards. A failed tool result shows the card's mark in red. Messages from subagents (`parent_tool_use_id` set) appear inside the parent `Task` card, not in the main transcript.
    - **Question / permission cards** are interactive (§8.4).
+   - **Plans:** an `ExitPlanMode` call is shown open, as a bordered markdown block labelled "Plan". While it waits, a card below offers **Approve plan** and **Keep planning**.
    - **Error cards:** the error text, the last 4 KB of stderr, and hints for known cases: not logged in, bypass mode disabled by policy (§8.6).
    - **Dividers:** "Interrupted" and "Session resumed".
    - **Scrolling:** the view auto-scrolls while it is at the bottom; scrolling up pauses auto-scroll.
 2. **Composer:**
+   - **Session settings:** under the text, three menus: model, effort and mode. They are disabled while a turn runs or waits. A change applies from the next prompt, which restarts the process with `--resume`.
+     - The models and their effort levels come from the CLI's `initialize` answer, read once per app run by a process that sends no prompt (`--no-session-persistence --strict-mcp-config`). Earlier models sit in an **Older models** submenu. The effort menu is hidden for a model without effort levels.
+     - Mode is **Auto** (`defaults.permission_mode`, or `bypassPermissions` if that is `plan`) or **Plan** (`plan`).
+     - A pick is saved on the session and as `projects[].last_settings`, which every new session of the project copies. With no pick, no `--model` or `--effort` is passed and the mode follows `defaults.permission_mode`.
    - 3 lines tall, growing and shrinking with the text (wrapped lines included) up to 8 lines, then scrolling.
    - Unsent text is kept per session and saved (`sessions[].draft`).
    - Multi-line text input. `Enter` sends and `Shift+Enter` inserts a newline.
@@ -370,7 +375,10 @@ claude -p \
   --output-format stream-json \
   --verbose \
   --include-partial-messages \
-  --permission-mode <defaults.permission_mode> \
+  --permission-mode <the session's mode, §7.4> \
+  --model <session model>             # only when one was picked
+  --effort <session effort>           # only when one was picked
+  --allow-dangerously-skip-permissions  # in Plan, when Auto is bypassPermissions
   --permission-prompts host \
   --session-id <claude_session_id>    # when claude_session_started == false
   # or: --resume <claude_session_id>  # when claude_session_started == true
@@ -430,6 +438,8 @@ The response goes to stdin:
 {"type":"control_response","response":{"subtype":"success","request_id":"<rid>","response":{"behavior":"allow","updatedInput":{...}}}}
 ```
 After answering, the status goes back to `Running`. The card stays in the transcript showing the decision (a `permission` record, §10.2). Persistent "always allow" rules are out of scope (§14).
+
+**Plans (`tool_name == "ExitPlanMode"`):** **Approve plan** answers `allow` with the original input and `"updatedPermissions":[{"type":"setMode","mode":"<Auto mode>","destination":"session"}]`; without it the CLI falls back to `default` and asks before every tool. The session's mode becomes Auto; the project's last pick does not change. **Keep planning** answers `deny` with a message asking Claude to wait for feedback. The CLI reports mode changes as `system` / `status` with `permissionMode` (verified on 2.1.358), and the session's mode follows them.
 
 ### 8.5 Stop (Interrupt)
 1. Deny any pending `can_use_tool` request.
@@ -517,6 +527,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
       "root_path": "/Users/gregory/dev/hibob",
       "base_remote": null,
       "default_branch": null,
+      "last_settings": { "model": "opus", "effort": "low", "mode": "auto" },
       "worktrees": [
         {
           "id": "wt_01JG...",
@@ -554,7 +565,8 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
                 "cost_usd_estimate": 0.14,
                 "last_model": "claude-sonnet-4-5"
               },
-              "draft": "Also cover the tenant-less case"
+              "draft": "Also cover the tenant-less case",
+              "settings": { "model": "sonnet", "effort": "high", "mode": "plan" }
             }
           ]
         }
@@ -584,6 +596,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
   - `null` in `branch_user_prefix`, `base_remote`, or `default_branch` means auto-detect (§5.1, §5.2).
   - `null` in `claude_path` or `git_path` means look the binary up on the resolved `PATH`.
 - **Stats:** `last_model` is `null` until the first `system/init` event. Other stats start at 0.
+- **Settings:** `settings` and `last_settings` are optional on load, as is every field in them. `model` is a `--model` value, `effort` an `--effort` level, `mode` is `plan` or `auto`.
 - **Not stored:** branch names (live, §5.6) and session status (§6.2).
 
 ---

@@ -6,6 +6,7 @@ pub mod format;
 mod message_block;
 mod prompt_card;
 mod session_state;
+mod settings_bar;
 mod status_bar;
 mod tool_card;
 mod transcript;
@@ -57,6 +58,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        app_state.update(cx, |s, cx| s.load_models(cx));
         let count = session.read(cx).model().items.len();
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
         let draft = app_state.read(cx).draft(&session_id);

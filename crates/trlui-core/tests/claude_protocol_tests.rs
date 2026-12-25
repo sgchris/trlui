@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 use smol::channel::Receiver;
 use tempfile::TempDir;
+use trlui_core::claude::models::fetch_models;
 use trlui_core::claude::protocol::{AssistantBlock, Incoming};
 use trlui_core::claude::{
     ClaudeError, ClaudeEvent, ClaudeProcess, ExitInfo, ExitIntent, SessionArg, SpawnOptions,
@@ -577,5 +578,57 @@ fn dropping_spawn_future_kills_child() {
         let pid = wait_for_pid(&h.file("self.txt")).await;
         drop(task);
         assert!(wait_dead(pid).await, "child {pid} survived a cancelled spawn");
+    });
+}
+
+#[test]
+fn model_effort_and_bypass_flags_are_passed_only_when_set() {
+    let h = Harness::new();
+    let mut o = h.opts(None, SessionArg::New(ClaudeSessionId::new()));
+    let plain = o.build_args().join(" ");
+    for flag in ["--model", "--effort", "--allow-dangerously-skip-permissions"] {
+        assert!(!plain.contains(flag), "{plain}");
+    }
+    o.model = Some("opus".into());
+    o.effort = Some("low".into());
+    o.allow_bypass = true;
+    let args = o.build_args().join(" ");
+    assert!(args.contains("--model opus --effort low"), "{args}");
+    assert!(args.contains("--allow-dangerously-skip-permissions"), "{args}");
+}
+
+#[test]
+fn fetch_models_reads_the_handshake() {
+    run(async {
+        let h = Harness::new();
+        let models = fetch_models(PathBuf::from(FAKE), h.env(None), h.dir.path().to_path_buf())
+            .await
+            .unwrap();
+        assert_eq!(models[0].value, "default");
+        assert_eq!(models[1].value, "opus");
+        assert_eq!(models[1].display_name, "Opus");
+        assert_eq!(models[1].effort_levels, ["low", "high"]);
+        assert!(!models[1].older);
+        assert!(models[2].older && models[2].effort_levels.is_empty());
+        let args = read_lines(&h.file("args.txt"));
+        assert!(args[0].contains("--no-session-persistence"), "{args:?}");
+        assert!(args[0].contains("--strict-mcp-config"), "{args:?}");
+        assert_eq!(h.log(), ["control_request:initialize"]);
+    });
+}
+
+#[test]
+fn approving_a_plan_switches_the_mode() {
+    run(async {
+        let h = Harness::new();
+        let (p, rx) = h.spawn().await;
+        p.send_prompt("plan it").unwrap();
+        until(&rx, |e| matches!(e, ClaudeEvent::Message(Incoming::CanUseTool { .. }))).await;
+        p.allow_with_mode("plan-1", &json!({"plan":"do it"}), PermissionMode::BypassPermissions)
+            .unwrap();
+        let events = until(&rx, is_result).await;
+        assert!(msgs(&events).iter().any(|m| matches!(m,
+            Incoming::ModeChanged { mode } if mode == "bypassPermissions")));
+        p.stop(tiny_budgets()).await;
     });
 }

@@ -138,9 +138,9 @@ impl ChatView {
                     .child(r),
             );
         }
-        let field = h_flex()
+        let settings = self.render_settings_bar(running, cx);
+        let field = v_flex()
             .w_full()
-            .items_end()
             .gap_1()
             .p(px(4.0))
             .rounded(px(12.0))
@@ -153,7 +153,7 @@ impl ChatView {
             .border_color(color(if focused { tokens::ACCENT_SOFT } else { tokens::BORDER }))
             .bg(color(if disabled && !running { tokens::CHROME } else { tokens::SURFACE }))
             .child(
-                div().flex_1().min_w_0().child(
+                div().w_full().min_w_0().child(
                     // On the textarea itself: its own default size wins over a parent's.
                     Textarea::new(&self.composer.input)
                         .text_size(px(CHAT_FONT_SIZE))
@@ -161,7 +161,21 @@ impl ChatView {
                         .disabled(disabled && !running),
                 ),
             )
-            .child(button);
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .items_center()
+                    .justify_between()
+                    // A click on a picker must not pull focus to the textarea.
+                    .child(
+                        div()
+                            .min_w_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(settings),
+                    )
+                    .child(button),
+            );
         div()
             .w_full()
             .flex_none()

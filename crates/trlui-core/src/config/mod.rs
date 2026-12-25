@@ -130,6 +130,29 @@ impl PermissionMode {
     }
 }
 
+/// The mode picked for a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMode {
+    /// Claude's plan mode.
+    Plan,
+    /// Work without asking: `defaults.permission_mode`.
+    Auto,
+}
+
+/// Model, effort and mode of a session. `None` leaves the choice to Claude
+/// (model, effort) or to `defaults.permission_mode` (mode).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SessionMode>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DefaultsConfig {
@@ -138,6 +161,31 @@ pub struct DefaultsConfig {
     pub claude_idle_timeout_minutes: u32,
     pub claude_path: Option<PathBuf>,
     pub git_path: Option<PathBuf>,
+}
+
+impl DefaultsConfig {
+    /// The mode a session is in, given what was picked for it.
+    pub fn session_mode(&self, picked: Option<SessionMode>) -> SessionMode {
+        picked.unwrap_or(match self.permission_mode {
+            PermissionMode::Plan => SessionMode::Plan,
+            _ => SessionMode::Auto,
+        })
+    }
+
+    /// What `Auto` stands for, and what an approved plan switches to.
+    pub fn auto_mode(&self) -> PermissionMode {
+        match self.permission_mode {
+            PermissionMode::Plan => PermissionMode::BypassPermissions,
+            other => other,
+        }
+    }
+
+    pub fn cli_mode(&self, picked: Option<SessionMode>) -> PermissionMode {
+        match self.session_mode(picked) {
+            SessionMode::Plan => PermissionMode::Plan,
+            SessionMode::Auto => self.auto_mode(),
+        }
+    }
 }
 
 impl Default for DefaultsConfig {
@@ -163,6 +211,9 @@ pub struct Project {
     pub default_branch: Option<String>,
     #[serde(default)]
     pub worktrees: Vec<Worktree>,
+    /// The last settings picked in any session here; new sessions copy them.
+    #[serde(default)]
+    pub last_settings: SessionSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,6 +251,8 @@ pub struct Session {
     /// Composer text not yet sent.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub draft: String,
+    #[serde(default)]
+    pub settings: SessionSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

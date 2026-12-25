@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
 use trlui_core::TrluiPaths;
-use trlui_core::claude::StopBudgets;
+use trlui_core::claude::{ModelInfo, StopBudgets, fetch_models};
 use trlui_core::claude::hints::claude_tool_message;
 use trlui_core::config::{
-    Config, ConfigSaveError, ConfigStore, SavedSelection, SavedTerminal, WindowBounds,
-    WorkspaceState,
+    Config, ConfigSaveError, ConfigStore, DefaultsConfig, SavedSelection, SavedTerminal,
+    SessionSettings, WindowBounds, WorkspaceState,
 };
 use trlui_core::env::{
     EnvMap, ToolCheck, ToolchainStatus, check_toolchain, fallback_env, resolve_login_env,
@@ -28,7 +28,7 @@ use super::quit::{
     ProcessGuards, QUIT_DRAIN_CAP, QUIT_KILL_AT, drain_with_deadline, refuse_while_quitting,
 };
 use super::registry::{self, ProjectHealth};
-use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
+use super::session_entity::{SessionEntity, SessionEvent, LaunchSettings, SpawnContext};
 use super::session_model::apply_turn_stats;
 use super::terminal_cwd::process_cwds;
 use super::terminal_entity::{TerminalEntity, TerminalEvent};
@@ -174,10 +174,31 @@ impl TerminalRecord {
     }
 }
 
+/// The flags a session's process gets, given what was picked for it.
+fn launch_settings(
+    picked: &SessionSettings,
+    models: &[ModelInfo],
+    defaults: &DefaultsConfig,
+) -> LaunchSettings {
+    // `default` in the CLI's list means: pass no `--model`.
+    let model = picked.model.clone().filter(|m| m != DEFAULT_MODEL);
+    let listed = models.iter().find(|m| m.value == model.as_deref().unwrap_or(DEFAULT_MODEL));
+    let effort = picked
+        .effort
+        .clone()
+        .filter(|e| listed.is_none_or(|m| m.effort_levels.contains(e)));
+    LaunchSettings { model, effort, permission_mode: defaults.cli_mode(picked.mode) }
+}
+
+pub const DEFAULT_MODEL: &str = "default";
+
 pub struct AppState {
     paths: TrluiPaths,
     config: Config,
     toolchain: ToolchainGate,
+    /// What `claude` offers; empty until [`AppState::load_models`] answers.
+    models: Vec<ModelInfo>,
+    models_requested: bool,
     sequencer: Arc<Mutex<SaveSequencer>>,
     pending_save: Option<Task<()>>,
     save_error_shown: bool,
@@ -276,6 +297,8 @@ impl AppState {
             paths,
             config,
             toolchain: ToolchainGate::new(),
+            models: Vec::new(),
+            models_requested: false,
             sequencer: Arc::new(Mutex::new(SaveSequencer::default())),
             pending_save: None,
             save_error_shown: false,
@@ -383,6 +406,73 @@ impl AppState {
     ) -> impl Future<Output = Option<Arc<ToolchainStatus>>> + 'static + use<> {
         let rx = self.toolchain.wait();
         async move { rx.recv().await.ok() }
+    }
+
+    pub fn models(&self) -> &[ModelInfo] {
+        &self.models
+    }
+
+    /// Ask `claude` for its models, once; a failed attempt is retried next call.
+    pub fn load_models(&mut self, cx: &mut Context<Self>) {
+        if self.models_requested {
+            return;
+        }
+        self.models_requested = true;
+        let ready = self.wait_for_toolchain();
+        let cwd = self.paths.base().to_path_buf();
+        cx.spawn(async move |this, cx| {
+            let Some(status) = ready.await else { return };
+            let ToolCheck::Ok { path, .. } = &status.claude else {
+                this.update(cx, |s, _| s.models_requested = false).ok();
+                return;
+            };
+            let (path, env) = (path.clone(), status.env.clone());
+            let fetched = cx
+                .background_spawn(async move {
+                    // Neutral directory: no project settings or hooks apply.
+                    let _ = std::fs::create_dir_all(&cwd);
+                    fetch_models(path, env, cwd).await
+                })
+                .await;
+            this.update(cx, |s, cx| match fetched {
+                Ok(models) => {
+                    s.models = models;
+                    cx.notify();
+                }
+                Err(e) => {
+                    tracing::warn!(%e, "could not list claude's models");
+                    s.models_requested = false;
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn defaults(&self) -> &DefaultsConfig {
+        &self.config.defaults
+    }
+
+    pub fn session_settings(&self, id: &SessionId) -> SessionSettings {
+        self.config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .find(|s| &s.id == id)
+            .map(|s| s.settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// The user's pick for a session, also the project's default from now on.
+    pub fn set_session_settings(
+        &mut self,
+        id: &SessionId,
+        settings: SessionSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_config(cx, |c| registry::set_session_settings(c, id, settings));
+        cx.notify();
     }
 
     pub fn target_worktree(&self) -> Option<&(ProjectId, WorktreeId)> {
@@ -859,6 +949,9 @@ impl AppState {
                             .unwrap_or(false)
                     })
                 });
+                if let Some(sid) = &reuse {
+                    s.update_config(cx, |c| registry::apply_last_settings(c, &pid, sid));
+                }
                 if let Some(sid) = reuse.or_else(|| s.create_session_record(&pid, &wid, cx)) {
                     s.select_session(sid.clone(), cx);
                     s.pending_composer_focus = Some(sid);
@@ -1368,6 +1461,7 @@ impl AppState {
                 w.sessions.push(session);
                 found = true;
             }
+            registry::apply_last_settings(c, pid, &id);
         });
         found.then_some(id)
     }
@@ -1455,10 +1549,12 @@ impl AppState {
             .iter()
             .find(|s| &s.id == id)
             .ok_or_else(|| "This session no longer exists.".to_string())?;
+        let defaults = &self.config.defaults;
         Ok(SpawnContext {
             claude_path: path.clone(),
             env: status.env.clone(),
-            permission_mode: self.config.defaults.permission_mode,
+            launch: launch_settings(&session.settings, &self.models, defaults),
+            auto_mode: defaults.auto_mode(),
             idle_minutes: self.config.defaults.claude_idle_timeout_minutes,
             worktree: wt.path.clone(),
             claude_session_id: session.claude_session_id,
@@ -1525,6 +1621,14 @@ impl AppState {
                     .is_some_and(|s| s.stats.last_model.as_deref() == Some(m.as_str()));
                 if !same {
                     self.with_session(&id, cx, |s| s.stats.last_model = Some(m));
+                }
+            }
+            SessionEvent::ModeChanged(mode) => {
+                let mode = *mode;
+                // The session only: the project's default stays what was picked.
+                if self.config.defaults.session_mode(self.session_settings(&id).mode) != mode {
+                    self.with_session(&id, cx, |s| s.settings.mode = Some(mode));
+                    cx.notify();
                 }
             }
             SessionEvent::TurnFinished { usage, duration_ms, count_usage } => {
@@ -1816,6 +1920,43 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_settings_drop_what_the_model_cannot_take() {
+        let models = [
+            model("default", &["low", "high"]),
+            model("opus", &["low", "high"]),
+            model("claude-old", &[]),
+        ];
+        let defaults = DefaultsConfig::default();
+        let pick = |model: Option<&str>, effort: Option<&str>| {
+            let settings = SessionSettings {
+                model: model.map(String::from),
+                effort: effort.map(String::from),
+                mode: None,
+            };
+            let l = launch_settings(&settings, &models, &defaults);
+            (l.model, l.effort)
+        };
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(pick(None, None), (None, None));
+        assert_eq!(pick(Some("default"), Some("low")), (None, s("low")));
+        assert_eq!(pick(Some("opus"), Some("high")), (s("opus"), s("high")));
+        assert_eq!(pick(Some("claude-old"), Some("high")), (s("claude-old"), None));
+        assert_eq!(pick(Some("opus"), Some("max")), (s("opus"), None));
+        // Without the list the saved pick is passed on as it is.
+        let settings = SessionSettings { effort: s("max"), ..Default::default() };
+        assert_eq!(launch_settings(&settings, &[], &defaults).effort, s("max"));
+    }
+
+    fn model(value: &str, efforts: &[&str]) -> ModelInfo {
+        ModelInfo {
+            value: value.into(),
+            display_name: value.into(),
+            effort_levels: efforts.iter().map(|e| e.to_string()).collect(),
+            older: false,
+        }
+    }
     use trlui_core::config::LoadOutcome;
 
     fn status_ok() -> ToolchainStatus {

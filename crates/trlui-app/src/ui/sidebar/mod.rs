@@ -366,6 +366,7 @@ mod tests {
 
     fn project(worktrees: Vec<Worktree>) -> Project {
         Project {
+            last_settings: Default::default(),
             id: ProjectId::new(),
             name: "p".into(),
             root_path: "/r".into(),

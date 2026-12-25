@@ -9,8 +9,11 @@ use gpui_kit_assets::IconName;
 
 use super::format::{tool_header, tool_icon};
 use super::{ChatView, message_block};
+use crate::state::session_entity::PLAN_TOOL;
 use crate::state::session_model::{Child, Item, ReadRun, ToolCard};
-use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};
+use crate::theme::{
+    CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens,
+};
 use crate::ui::icon;
 
 const TRUNCATION_NOTE: &str = "Output truncated at 64 KB";
@@ -25,6 +28,11 @@ pub(super) fn render_tool_card(
     let Some(card) = view.session.read(cx).model().tools.get(tool_id).cloned() else {
         return div().into_any_element();
     };
+    if card.name == PLAN_TOOL
+        && let Some(plan) = card.input["plan"].as_str()
+    {
+        return render_plan(tool_id, plan);
+    }
     let worktree = view.worktree_path(cx);
     let expanded = view.expanded.contains(tool_id);
     let header = tool_header(&card.name, &card.input, &worktree);
@@ -64,6 +72,36 @@ pub(super) fn render_tool_card(
         root = root.child(render_body(view, &card, depth, cx));
     }
     root.into_any_element()
+}
+
+/// A proposed plan is for reading, so it is shown open and as markdown.
+fn render_plan(tool_id: &str, plan: &str) -> AnyElement {
+    div()
+        .w_full()
+        .border_1()
+        .border_color(color(tokens::BORDER))
+        .rounded(px(10.0))
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(META_FONT_SIZE))
+                .text_color(color(tokens::TEXT_MUTED))
+                .child(icon(IconName::ListTodo, tokens::TEXT_MUTED).size(px(14.0)))
+                .child("Plan"),
+        )
+        .child(
+            div()
+                .text_size(px(CHAT_FONT_SIZE))
+                .line_height(px(CHAT_LINE_HEIGHT))
+                .child(message_block::markdown(format!("plan-{tool_id}"), plan)),
+        )
+        .into_any_element()
 }
 
 /// The clickable line shared by tool cards and read groups.

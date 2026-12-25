@@ -19,6 +19,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [ ] | **07** | [Embedded Terminal Engine & Terminal View](./07-embedded-terminal.md) | 4 | 05 | 06 | In Progress |
 | [ ] | **08** | [Shortcuts, Menu, 6 s Quit, macOS Bundle & CLI Installer](./08-shortcuts-quit-macos-packaging.md) | 5 | 06, 07 | — | In Progress |
 | [x] | **09** | [Visual Redesign](./09-visual-redesign.md) | 6 | 06, 07, 08 | — | Done |
+| [x] | **10** | [Per-session Model, Effort & Mode](./10-session-model-effort-mode.md) | 7 | 06, 09 | — | Done |
 
 ---
 

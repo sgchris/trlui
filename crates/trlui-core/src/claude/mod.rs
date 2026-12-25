@@ -1,6 +1,7 @@
 //! Claude Code subprocess runtime: stream-json protocol, lifecycle, shutdown.
 
 pub mod hints;
+pub mod models;
 pub mod process;
 pub mod protocol;
 pub mod ring_buffer;
@@ -10,6 +11,7 @@ pub mod title;
 use std::time::Duration;
 
 pub use hints::{ActionHint, FailureHint, classify_failure_hints};
+pub use models::{ModelInfo, fetch_models};
 pub use process::{ClaudeProcess, SessionArg, SpawnOptions};
 pub use protocol::{Incoming, StatsMode, TurnResult, TurnStatsAccumulator, TurnUsage};
 pub use shutdown::{StopOutcome, StopStage};
