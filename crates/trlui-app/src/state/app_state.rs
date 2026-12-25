@@ -557,6 +557,11 @@ impl AppState {
         self.git.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_git_for_test(&mut self, git: GitEngine) {
+        self.git = Some(git);
+    }
+
     pub fn branch(&self, wid: &WorktreeId) -> Option<&LiveBranch> {
         self.branches.get(wid)
     }
