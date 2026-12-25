@@ -322,7 +322,10 @@ mod tests {
         assert_eq!(configs[0].dialect(), Dialect::Postgres);
         assert_eq!(configs[1].dialect(), Dialect::Sqlite);
         assert_eq!(configs[0].short_target(), "localhost:5432/shop");
-        assert_eq!(configs[1].short_target(), "/Users/gregory/dev/app/app.sqlite");
+        assert_eq!(
+            configs[1].short_target(),
+            "/Users/gregory/dev/app/app.sqlite"
+        );
     }
 
     #[test]
@@ -344,7 +347,12 @@ mod tests {
             panic!("not postgres");
         };
         assert_eq!(
-            (pg.port, pg.ssl_mode, pg.connect_timeout_secs, pg.save_password),
+            (
+                pg.port,
+                pg.ssl_mode,
+                pg.connect_timeout_secs,
+                pg.save_password
+            ),
             (5432, SslMode::Prefer, 10, true)
         );
         assert_eq!((config.caret, config.scroll_line), (0, 0));
@@ -352,7 +360,10 @@ mod tests {
 
     #[test]
     fn ssl_modes_are_kebab_case() {
-        assert_eq!(serde_json::to_string(&SslMode::VerifyFull).unwrap(), r#""verify-full""#);
+        assert_eq!(
+            serde_json::to_string(&SslMode::VerifyFull).unwrap(),
+            r#""verify-full""#
+        );
     }
 
     #[test]
@@ -365,7 +376,10 @@ mod tests {
             Cell::Json("{}".into()),
             Cell::Binary(vec![0, 255]),
         ];
-        assert_eq!(cells.iter().map(Cell::size).collect::<Vec<_>>(), [0, 3, 3, 1, 2, 2]);
+        assert_eq!(
+            cells.iter().map(Cell::size).collect::<Vec<_>>(),
+            [0, 3, 3, 1, 2, 2]
+        );
         let line = serde_json::to_string(&cells).unwrap();
         assert!(!line.contains('\n'));
         assert_eq!(serde_json::from_str::<Vec<Cell>>(&line).unwrap(), cells);

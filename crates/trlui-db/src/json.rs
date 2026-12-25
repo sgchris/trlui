@@ -157,9 +157,7 @@ fn value(cell: &Cell, indent: usize) -> String {
             true => n.clone(),
             false => string(n),
         },
-        Cell::Text(s) if is_json_container(s) => {
-            pretty(s, indent).unwrap_or_else(|| string(s))
-        }
+        Cell::Text(s) if is_json_container(s) => pretty(s, indent).unwrap_or_else(|| string(s)),
         Cell::Json(s) => pretty(s, indent).unwrap_or_else(|| string(s)),
         Cell::Text(s) => string(s),
         Cell::Binary(_) => string(&plain(cell)),
@@ -248,7 +246,11 @@ mod tests {
     #[test]
     fn pretty_keeps_order_escapes_and_digits() {
         assert_eq!(
-            pretty(r#" { "z" : 1.50 , "a":"\u00e9 { , }", "e":{}, "l":[ ] } "#, 0).unwrap(),
+            pretty(
+                r#" { "z" : 1.50 , "a":"\u00e9 { , }", "e":{}, "l":[ ] } "#,
+                0
+            )
+            .unwrap(),
             "{\n  \"z\": 1.50,\n  \"a\": \"\\u00e9 { , }\",\n  \"e\": {},\n  \"l\": []\n}"
         );
         assert_eq!(pretty("[[1],2]", 0).unwrap(), "[\n  [1],\n  2\n]");

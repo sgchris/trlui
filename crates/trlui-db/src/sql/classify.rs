@@ -62,10 +62,11 @@ impl Code<'_> {
         self.tokens.get(i).map(|t| t.kind)
     }
 
+    /// SQLite also takes a string, as in `DELETE FROM 't'`.
     fn is_name(&self, i: usize) -> bool {
         matches!(
             self.kind(i),
-            Some(TokenKind::Word | TokenKind::QuotedIdent)
+            Some(TokenKind::Word | TokenKind::QuotedIdent | TokenKind::Str)
         )
     }
 
@@ -132,16 +133,44 @@ impl Code<'_> {
 
     fn destructive(&self) -> Option<Destructive> {
         const OBJECTS: &[&str] = &[
-            "AGGREGATE", "COLLATION", "COLUMN", "CONCURRENTLY", "CONSTRAINT", "DATABASE",
-            "DOMAIN", "EXISTS", "EXTENSION", "FOREIGN", "FUNCTION", "IF", "INDEX", "LANGUAGE",
-            "MATERIALIZED", "OWNED", "BY", "POLICY", "PROCEDURE", "PUBLICATION", "ROLE", "RULE",
-            "SCHEMA", "SEQUENCE", "SERVER", "SUBSCRIPTION", "TABLE", "TABLESPACE", "TEMP",
-            "TEMPORARY", "TRIGGER", "TYPE", "USER", "VIEW", "VIRTUAL",
+            "AGGREGATE",
+            "COLLATION",
+            "COLUMN",
+            "CONCURRENTLY",
+            "CONSTRAINT",
+            "DATABASE",
+            "DOMAIN",
+            "EXISTS",
+            "EXTENSION",
+            "FOREIGN",
+            "FUNCTION",
+            "IF",
+            "INDEX",
+            "LANGUAGE",
+            "MATERIALIZED",
+            "OWNED",
+            "BY",
+            "POLICY",
+            "PROCEDURE",
+            "PUBLICATION",
+            "ROLE",
+            "RULE",
+            "SCHEMA",
+            "SEQUENCE",
+            "SERVER",
+            "SUBSCRIPTION",
+            "TABLE",
+            "TABLESPACE",
+            "TEMP",
+            "TEMPORARY",
+            "TRIGGER",
+            "TYPE",
+            "USER",
+            "VIEW",
+            "VIRTUAL",
         ];
         if self.is(0, "TRUNCATE") {
-            return self
-                .name(1, &["TABLE", "ONLY"])
-                .map(Destructive::Truncate);
+            return self.name(1, &["TABLE", "ONLY"]).map(Destructive::Truncate);
         }
         if self.is(0, "DROP") {
             return self.name(1, OBJECTS).map(Destructive::Drop);
@@ -223,7 +252,10 @@ mod tests {
             ("select \"update\" from t -- into x", true),
             ("select * into x from t", false),
             ("select 1 for update", false),
-            ("with d as (delete from t returning *) select * from d", false),
+            (
+                "with d as (delete from t returning *) select * from d",
+                false,
+            ),
             ("insert into t select 1", false),
             ("explain select 1", false),
             ("pragma table_info(t)", false),
@@ -262,7 +294,10 @@ mod tests {
             Some(UpdateAll("public.t".into()))
         );
         assert_eq!(q("update only t set a = 1 where b"), None);
-        assert_eq!(q("drop table if exists \"My T\""), Some(Drop("\"My T\"".into())));
+        assert_eq!(
+            q("drop table if exists \"My T\""),
+            Some(Drop("\"My T\"".into()))
+        );
         assert_eq!(q("drop table type"), Some(Drop("type".into())));
         assert_eq!(q("truncate table t"), Some(Truncate("t".into())));
         assert_eq!(q("truncate only a, b"), Some(Truncate("a".into())));
@@ -270,14 +305,29 @@ mod tests {
             q("with d as (delete from t returning *) select * from d where 1=1"),
             Some(DeleteAll("t".into()))
         );
-        assert_eq!(q("with a as (select 1) update t set x = 1"), Some(UpdateAll("t".into())));
-        assert_eq!(q("explain analyze delete from t"), Some(DeleteAll("t".into())));
+        assert_eq!(
+            q("with a as (select 1) update t set x = 1"),
+            Some(UpdateAll("t".into()))
+        );
+        assert_eq!(
+            q("explain analyze delete from t"),
+            Some(DeleteAll("t".into()))
+        );
         assert_eq!(q("alter table t drop column c"), Some(Drop("c".into())));
-        assert_eq!(q("alter table t alter c drop not null"), Some(Drop("not null".into())));
-        assert_eq!(q("insert into t values (1) on conflict (id) do update set a = 1"), None);
+        assert_eq!(
+            q("alter table t alter c drop not null"),
+            Some(Drop("not null".into()))
+        );
+        assert_eq!(
+            q("insert into t values (1) on conflict (id) do update set a = 1"),
+            None
+        );
         assert_eq!(q("select * from t for update"), None);
         assert_eq!(q("create temp table x (a int) on commit drop"), None);
-        assert_eq!(q("create table c (p int references p on delete cascade on update cascade)"), None);
+        assert_eq!(
+            q("create table c (p int references p on delete cascade on update cascade)"),
+            None
+        );
         assert_eq!(q("select 'drop table t'"), None);
         assert_eq!(
             classify(
@@ -301,8 +351,14 @@ mod tests {
     #[test]
     fn questions() {
         let t = || "orders".to_string();
-        assert_eq!(Destructive::Drop(t()).question(), "This drops `orders`. Run it?");
-        assert_eq!(Destructive::Truncate(t()).question(), "This empties `orders`. Run it?");
+        assert_eq!(
+            Destructive::Drop(t()).question(),
+            "This drops `orders`. Run it?"
+        );
+        assert_eq!(
+            Destructive::Truncate(t()).question(),
+            "This empties `orders`. Run it?"
+        );
         assert_eq!(
             Destructive::DeleteAll(t()).question(),
             "This deletes every row in `orders`. Run it?"
@@ -330,5 +386,33 @@ mod tests {
         ] {
             assert_eq!(pg(sql).tx, want, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_table_named_like_a_string_is_still_flagged() {
+        use Destructive::*;
+        let q = |s| classify(s, Dialect::Sqlite).destructive;
+        assert_eq!(q("delete from 't'"), Some(DeleteAll("'t'".into())));
+        assert_eq!(
+            q("delete from main.'t'"),
+            Some(DeleteAll("main.'t'".into()))
+        );
+        assert_eq!(q("update 't' set a = 1"), Some(UpdateAll("'t'".into())));
+        assert_eq!(q("drop table 'z'"), Some(Drop("'z'".into())));
+    }
+
+    #[test]
+    fn a_bom_hides_nothing() {
+        for d in [Dialect::Sqlite, Dialect::Postgres] {
+            assert!(classify("\u{FEFF}delete from t", d).destructive.is_some());
+            assert_eq!(classify("\u{FEFF}begin", d).tx, Some(TxCommand::Begin));
+        }
+    }
+
+    #[test]
+    fn a_lone_carriage_return_ends_a_comment_only_in_postgres() {
+        let sql = "delete from t -- old\r where id = 1";
+        assert!(classify(sql, Dialect::Sqlite).destructive.is_some());
+        assert!(classify(sql, Dialect::Postgres).destructive.is_none());
     }
 }

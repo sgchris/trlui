@@ -230,7 +230,11 @@ pub fn tsv(columns: Option<&[Column]>, rows: &[&[Cell]]) -> String {
             .collect::<Vec<_>>()
             .join("\t")
     });
-    header.into_iter().chain(lines).collect::<Vec<_>>().join("\n")
+    header
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

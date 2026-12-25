@@ -49,7 +49,7 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
             }
             closed = None;
         }
-        if t.kind == TokenKind::Semicolon && body.depth == 0 {
+        if t.kind == TokenKind::Semicolon && !body.open {
             if let (Some(start), true) = (start, body.has_code()) {
                 closed = Some(out.len());
                 out.push(Statement {
@@ -85,9 +85,10 @@ struct Body {
     create: bool,
     trigger: bool,
     after_begin: bool,
-    after_dot: bool,
-    /// `BEGIN` and `CASE` levels not yet closed by `END`.
-    depth: usize,
+    /// Inside a body and not yet at its `END`.
+    open: bool,
+    /// The last token is a `;` of the body, or opened it.
+    at_statement: bool,
 }
 
 impl Body {
@@ -96,14 +97,12 @@ impl Body {
     }
 
     fn feed(&mut self, src: &str, t: &Token, d: Dialect) {
-        // `new.end` is a column, not the end of a body.
-        let word = |w| !self.after_dot && t.is_word(src, w);
-        if self.depth > 0 {
-            if word("CASE") {
-                self.depth += 1;
-            } else if word("END") {
-                self.depth -= 1;
-            }
+        let word = |w| t.is_word(src, w);
+        let mut opened = false;
+        if self.open {
+            // Only an `END` in place of a statement closes the body; elsewhere it
+            // ends a `CASE` or is a name, such as `SET end = 1`.
+            self.open = !(self.at_statement && word("END"));
         } else if d == Dialect::Sqlite {
             if self.count == 0 {
                 self.create = word("CREATE");
@@ -111,13 +110,14 @@ impl Body {
                 self.trigger = word("TRIGGER");
                 self.create = self.trigger || word("TEMP") || word("TEMPORARY");
             } else if self.trigger && word("BEGIN") {
-                self.depth = 1;
+                self.open = true;
             }
         } else if self.after_begin && word("ATOMIC") {
-            self.depth = 1;
+            self.open = true;
+            opened = true;
         }
-        self.after_begin = t.is_word(src, "BEGIN");
-        self.after_dot = t.kind == TokenKind::Dot;
+        self.at_statement = opened || t.kind == TokenKind::Semicolon;
+        self.after_begin = word("BEGIN");
         self.count += 1;
     }
 }
@@ -129,7 +129,8 @@ pub fn at_caret(text: &str, caret: usize, d: Dialect) -> AtCaret {
     }
     let statements = split(text, d);
     let line = line_at(text, caret);
-    let on = |line: &Range<usize>, s: &Statement| s.span.start < line.end && s.span.end > line.start;
+    let on =
+        |line: &Range<usize>, s: &Statement| s.span.start < line.end && s.span.end > line.start;
 
     if !is_blank(text, &line) {
         let found = statements
@@ -212,9 +213,15 @@ mod tests {
             ("\n|\nSELECT 2", Some("SELECT 2")),
             ("SELECT 1\n\n|\n\nSELECT 2", None),
             ("SELECT ';|'", Some("SELECT ';'")),
-            ("-- newest| first\nSELECT 1", Some("-- newest first\nSELECT 1")),
+            (
+                "-- newest| first\nSELECT 1",
+                Some("-- newest first\nSELECT 1"),
+            ),
             ("SELECT 1; -- no|te\nSELECT 2", Some("SELECT 1")),
-            ("SELECT a,\n  b|\nFROM t\n\nSELECT 2", Some("SELECT a,\n  b\nFROM t")),
+            (
+                "SELECT a,\n  b|\nFROM t\n\nSELECT 2",
+                Some("SELECT a,\n  b\nFROM t"),
+            ),
             ("-- only a comment|", None),
             ("-- only a comment\n|", None),
             ("|", None),
@@ -247,7 +254,10 @@ mod tests {
         assert_eq!(run("SELECT 1;\n-- note\n|"), None);
         assert_eq!(run("|\n-- note"), None);
         // A comment above a query belongs to it.
-        assert_eq!(run("|\n-- note\nSELECT 2").as_deref(), Some("-- note\nSELECT 2"));
+        assert_eq!(
+            run("|\n-- note\nSELECT 2").as_deref(),
+            Some("-- note\nSELECT 2")
+        );
         // Without a semicolon the query hasn't ended, so the comment is inside it.
         assert_eq!(run("SELECT 1\n-- note|").as_deref(), Some("SELECT 1"));
     }
@@ -258,9 +268,15 @@ mod tests {
         assert_eq!(sqls("SELECT 1 -- a", Dialect::Sqlite), ["SELECT 1"]);
         assert_eq!(sqls(";;\n;", Dialect::Sqlite), [""; 0]);
         assert_eq!(sqls("-- a; b\n/* c; */", Dialect::Sqlite), [""; 0]);
-        assert_eq!(sqls("SELECT 1; ; SELECT 2;", Dialect::Sqlite), ["SELECT 1", "SELECT 2"]);
+        assert_eq!(
+            sqls("SELECT 1; ; SELECT 2;", Dialect::Sqlite),
+            ["SELECT 1", "SELECT 2"]
+        );
         let t = "SELECT 1; /* a */ -- b\n-- c\nSELECT 2; -- d";
-        let spans: Vec<&str> = split(t, Dialect::Sqlite).into_iter().map(|s| &t[s.span]).collect();
+        let spans: Vec<&str> = split(t, Dialect::Sqlite)
+            .into_iter()
+            .map(|s| &t[s.span])
+            .collect();
         assert_eq!(spans, ["SELECT 1; /* a */ -- b", "-- c\nSELECT 2; -- d"]);
     }
 
@@ -268,7 +284,8 @@ mod tests {
     fn trigger_bodies_stay_whole() {
         let t = "CREATE TRIGGER x AFTER INSERT ON t BEGIN UPDATE t SET a = CASE WHEN 1 THEN 2 END; DELETE FROM u; END; SELECT 1";
         assert_eq!(split(t, Dialect::Sqlite).len(), 2);
-        let t = "create temp trigger if not exists x before delete on t begin select 1; end; SELECT 1";
+        let t =
+            "create temp trigger if not exists x before delete on t begin select 1; end; SELECT 1";
         assert_eq!(split(t, Dialect::Sqlite).len(), 2);
     }
 
@@ -286,7 +303,10 @@ mod tests {
 
     #[test]
     fn non_ascii_and_crlf() {
-        assert_eq!(run("SELECT 'שלום 🎉';\r\n\r\nSELECT |2").as_deref(), Some("SELECT 2"));
+        assert_eq!(
+            run("SELECT 'שלום 🎉';\r\n\r\nSELECT |2").as_deref(),
+            Some("SELECT 2")
+        );
         assert_eq!(run("SELECT 'é';\r\n|\r\n").as_deref(), Some("SELECT 'é'"));
     }
 
@@ -296,5 +316,16 @@ mod tests {
         for caret in 0..=t.len() + 3 {
             at_caret(t, caret, Dialect::Sqlite);
         }
+    }
+
+    #[test]
+    fn a_column_named_end_does_not_close_a_body() {
+        let t = "CREATE TRIGGER x AFTER INSERT ON t BEGIN UPDATE t SET end = id WHERE id = new.id; DELETE FROM t WHERE id = 77; END; SELECT 1";
+        assert_eq!(split(t, Dialect::Sqlite).len(), 2);
+        let t =
+            "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1 AS end; SELECT 2; END; SELECT 3";
+        assert_eq!(split(t, Dialect::Postgres).len(), 2);
+        let t = "CREATE FUNCTION f() RETURNS void BEGIN ATOMIC END; SELECT 3";
+        assert_eq!(split(t, Dialect::Postgres).len(), 2);
     }
 }

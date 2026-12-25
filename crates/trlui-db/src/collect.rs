@@ -139,7 +139,11 @@ mod tests {
         ]
     }
 
-    fn collect(replayable: bool, tmp: &std::path::Path, n: u32) -> (Vec<Flow>, Vec<Vec<Cell>>, Rest) {
+    fn collect(
+        replayable: bool,
+        tmp: &std::path::Path,
+        n: u32,
+    ) -> (Vec<Flow>, Vec<Vec<Cell>>, Rest) {
         let mut c = RowCollector::new(replayable, tmp.to_path_buf()).with_limits(3, 1 << 20);
         let flows = (0..n).map(|i| c.push(row(i))).collect();
         let (rows, rest, size_limited) = c.finish();
@@ -151,7 +155,10 @@ mod tests {
     fn replayable_stops_after_limit() {
         let tmp = tempfile::tempdir().unwrap();
         let (flows, rows, rest) = collect(true, tmp.path(), 4);
-        assert_eq!(flows, [Flow::Continue, Flow::Continue, Flow::Continue, Flow::Stop]);
+        assert_eq!(
+            flows,
+            [Flow::Continue, Flow::Continue, Flow::Continue, Flow::Stop]
+        );
         assert_eq!((rows.len(), rest), (3, Rest::More));
         assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
     }
@@ -205,7 +212,10 @@ mod tests {
         let (flows, rows, rest) = collect(false, file.path(), 10);
         assert!(flows.iter().all(|f| *f == Flow::Continue));
         assert_eq!(rows.len(), 3);
-        assert!(matches!(rest, Rest::Lost { total: 10, ref reason } if !reason.is_empty()), "{rest:?}");
+        assert!(
+            matches!(rest, Rest::Lost { total: 10, ref reason } if !reason.is_empty()),
+            "{rest:?}"
+        );
     }
 
     #[test]
@@ -218,7 +228,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let entry = tmp.path().read_dir().unwrap().next().unwrap().unwrap();
-            assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                entry.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         drop(rest);
         assert_eq!(count(), 0);

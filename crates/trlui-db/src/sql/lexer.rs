@@ -68,7 +68,8 @@ pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token
     let mut out = Vec::new();
     let mut at = 0;
     while let Some(c) = src[at..].chars().next() {
-        if c.is_whitespace() {
+        // SQLite skips a byte order mark, so it mustn't hide the word after it.
+        if c.is_whitespace() || c == '\u{FEFF}' {
             at += c.len_utf8();
             continue;
         }
@@ -88,7 +89,7 @@ fn next_token(s: &str, c: char, d: Dialect) -> (TokenKind, usize) {
     let pg = d == Dialect::Postgres;
     let second = s[c.len_utf8()..].chars().next();
     match c {
-        '-' if second == Some('-') => (LineComment, s.find(['\r', '\n']).unwrap_or(s.len())),
+        '-' if second == Some('-') => (LineComment, line_comment(s, pg)),
         '/' if second == Some('*') => (BlockComment, block_comment(s, pg)),
         '\'' => (Str, quoted(s, 0, '\'', false)),
         '"' => (QuotedIdent, quoted(s, 0, '"', false)),
@@ -126,6 +127,15 @@ fn next_token(s: &str, c: char, d: Dialect) -> (TokenKind, usize) {
         c if is_op_char(c) => (Op, operator(s, pg)),
         c => (Op, c.len_utf8()),
     }
+}
+
+/// PostgreSQL ends a `--` comment at `\r` or `\n`, SQLite only at `\n`.
+fn line_comment(s: &str, pg: bool) -> usize {
+    if pg {
+        return s.find(['\r', '\n']).unwrap_or(s.len());
+    }
+    let line = s.find('\n').map_or(s, |end| &s[..end]);
+    line.strip_suffix('\r').unwrap_or(line).len()
 }
 
 fn is_word_start(c: char) -> bool {
@@ -269,20 +279,33 @@ mod tests {
 
     #[test]
     fn strings_and_dollar_quotes() {
-        assert_eq!(kinds("'it''s; ok'", Dialect::Sqlite), owned(&[(Str, "'it''s; ok'")]));
-        assert_eq!(kinds(r"E'a\'b'", Dialect::Postgres), owned(&[(Str, r"E'a\'b'")]));
+        assert_eq!(
+            kinds("'it''s; ok'", Dialect::Sqlite),
+            owned(&[(Str, "'it''s; ok'")])
+        );
+        assert_eq!(
+            kinds(r"E'a\'b'", Dialect::Postgres),
+            owned(&[(Str, r"E'a\'b'")])
+        );
         assert_eq!(
             kinds("$f$ a; $$ b $f$", Dialect::Postgres),
             owned(&[(Str, "$f$ a; $$ b $f$")])
         );
-        assert_eq!(kinds("U&'d; e' x'ff'", Dialect::Postgres), owned(&[(Str, "U&'d; e'"), (Str, "x'ff'")]));
+        assert_eq!(
+            kinds("U&'d; e' x'ff'", Dialect::Postgres),
+            owned(&[(Str, "U&'d; e'"), (Str, "x'ff'")])
+        );
     }
 
     #[test]
     fn quoted_names_per_dialect() {
         assert_eq!(
             kinds("\"a\"\";b\" `c;` [d;]", Dialect::Sqlite),
-            owned(&[(QuotedIdent, "\"a\"\";b\""), (QuotedIdent, "`c;`"), (QuotedIdent, "[d;]")])
+            owned(&[
+                (QuotedIdent, "\"a\"\";b\""),
+                (QuotedIdent, "`c;`"),
+                (QuotedIdent, "[d;]")
+            ])
         );
         assert_eq!(kinds("a[1]", Dialect::Postgres)[1], (Op, "[".to_string()));
     }
@@ -290,7 +313,10 @@ mod tests {
     #[test]
     fn block_comments_nest_only_in_postgres() {
         assert_eq!(kinds("/* a /* b */ c */", Dialect::Postgres).len(), 1);
-        assert_eq!(kinds("/* a /* b */ c", Dialect::Sqlite)[1], (Word, "c".to_string()));
+        assert_eq!(
+            kinds("/* a /* b */ c", Dialect::Sqlite)[1],
+            (Word, "c".to_string())
+        );
     }
 
     #[test]
@@ -300,19 +326,37 @@ mod tests {
         for open in ["\"a", "/* a", "$$ a", "E'a\\", "[a", "`a"] {
             for d in [Dialect::Sqlite, Dialect::Postgres] {
                 let t = format!("{open}\n\nzz");
-                assert_eq!(kinds(&t, d).last().unwrap(), &(Word, "zz".to_string()), "{t:?}");
+                assert_eq!(
+                    kinds(&t, d).last().unwrap(),
+                    &(Word, "zz".to_string()),
+                    "{t:?}"
+                );
             }
         }
     }
 
     #[test]
     fn casts_and_params() {
-        assert_eq!(kinds("a::int", Dialect::Postgres)[1], (Op, "::".to_string()));
+        assert_eq!(
+            kinds("a::int", Dialect::Postgres)[1],
+            (Op, "::".to_string())
+        );
         assert_eq!(kinds("$1", Dialect::Postgres), owned(&[(Param, "$1")]));
-        assert_eq!(kinds(":id ?", Dialect::Sqlite), owned(&[(Param, ":id"), (Param, "?")]));
+        assert_eq!(
+            kinds(":id ?", Dialect::Sqlite),
+            owned(&[(Param, ":id"), (Param, "?")])
+        );
         assert_eq!(
             kinds("a=?1,@b,$c", Dialect::Sqlite),
-            owned(&[(Word, "a"), (Op, "="), (Param, "?1"), (Comma, ","), (Param, "@b"), (Comma, ","), (Param, "$c")])
+            owned(&[
+                (Word, "a"),
+                (Op, "="),
+                (Param, "?1"),
+                (Comma, ","),
+                (Param, "@b"),
+                (Comma, ","),
+                (Param, "$c")
+            ])
         );
     }
 
@@ -320,13 +364,23 @@ mod tests {
     fn punctuation_numbers_and_words() {
         assert_eq!(
             kinds("(t.a$1);", Dialect::Postgres),
-            owned(&[(LParen, "("), (Word, "t"), (Dot, "."), (Word, "a$1"), (RParen, ")"), (Semicolon, ";")])
+            owned(&[
+                (LParen, "("),
+                (Word, "t"),
+                (Dot, "."),
+                (Word, "a$1"),
+                (RParen, ")"),
+                (Semicolon, ";")
+            ])
         );
         assert_eq!(
             kinds(".5 1.5e-3 0x1F", Dialect::Sqlite),
             owned(&[(Number, ".5"), (Number, "1.5e-3"), (Number, "0x1F")])
         );
-        assert_eq!(kinds("שלום_1 🎉", Dialect::Sqlite), owned(&[(Word, "שלום_1"), (Word, "🎉")]));
+        assert_eq!(
+            kinds("שלום_1 🎉", Dialect::Sqlite),
+            owned(&[(Word, "שלום_1"), (Word, "🎉")])
+        );
         assert_eq!(
             kinds("a<=-- c", Dialect::Sqlite),
             owned(&[(Word, "a"), (Op, "<="), (LineComment, "-- c")])

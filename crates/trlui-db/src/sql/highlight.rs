@@ -115,7 +115,12 @@ mod tests {
         let kind = |w| kind_of(t, w, Dialect::Sqlite);
         assert_eq!(
             (kind("update"), kind("my_table"), kind("set"), kind("'10'")),
-            (Highlight::Keyword, Highlight::Plain, Highlight::Keyword, Highlight::Str)
+            (
+                Highlight::Keyword,
+                Highlight::Plain,
+                Highlight::Keyword,
+                Highlight::Str
+            )
         );
     }
 

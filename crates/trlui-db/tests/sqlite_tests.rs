@@ -55,7 +55,10 @@ impl Fixture {
     }
 
     async fn run(&mut self, sql: &str) -> RunReport {
-        self.db.run(sql).await.unwrap_or_else(|e| panic!("{sql}: {e}"))
+        self.db
+            .run(sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
     }
 
     async fn fail(&mut self, sql: &str) -> DbError {
@@ -104,8 +107,10 @@ fn number(n: &str) -> Cell {
 fn all_value_types() {
     smol::block_on(async {
         let mut f = open().await;
-        f.run("create table t(i integer, r real, s text, b blob, n text)").await;
-        f.run("insert into t values (-9223372036854775808, 2.0, 'שלום', x'00ff', null)").await;
+        f.run("create table t(i integer, r real, s text, b blob, n text)")
+            .await;
+        f.run("insert into t values (-9223372036854775808, 2.0, 'שלום', x'00ff', null)")
+            .await;
         let result = f.rows("select *, 1+1, null from t").await;
         assert_eq!(
             result.rows,
@@ -209,11 +214,10 @@ fn export_reads_everything() {
         let mut f = open().await;
         let mut out = Vec::new();
         let progress = AtomicU64::new(0);
-        let written = f
-            .db
-            .export(&numbers(2000), &mut CsvSink::new(&mut out), &progress)
-            .await
-            .unwrap();
+        let written =
+            f.db.export(&numbers(2000), &mut CsvSink::new(&mut out), &progress)
+                .await
+                .unwrap();
         assert_eq!((written, progress.load(Ordering::Relaxed)), (2000, 2000));
         assert_eq!(String::from_utf8(out).unwrap().lines().count(), 2001);
     });
@@ -226,10 +230,9 @@ fn export_never_repeats_a_change() {
         f.run("create table t(a)").await;
         let mut out = Vec::new();
         let sql = "insert into t values (1) returning a";
-        let result = f
-            .db
-            .export(sql, &mut CsvSink::new(&mut out), &AtomicU64::new(0))
-            .await;
+        let result =
+            f.db.export(sql, &mut CsvSink::new(&mut out), &AtomicU64::new(0))
+                .await;
         assert_eq!(result.unwrap_err().kind, ErrorKind::Query);
         assert_eq!(f.scalar("select count(*) from t").await, number("0"));
     });
@@ -240,10 +243,14 @@ fn export_can_be_cancelled() {
     smol::block_on(async {
         let mut f = open().await;
         let cancel = f.cancel_soon();
-        let endless = "with recursive x(n) as (select 1 union all select n+1 from x) select n from x";
-        let error = f
-            .db
-            .export(endless, &mut CsvSink::new(std::io::sink()), &AtomicU64::new(0))
+        let endless =
+            "with recursive x(n) as (select 1 union all select n+1 from x) select n from x";
+        let error =
+            f.db.export(
+                endless,
+                &mut CsvSink::new(std::io::sink()),
+                &AtomicU64::new(0),
+            )
             .await
             .unwrap_err();
         cancel.await;
@@ -288,7 +295,10 @@ fn affected_and_done() {
         let report = f.run("update t set a = a + 1").await;
         assert_eq!(report.outcome, Outcome::Affected(3));
         assert!(!report.changes_schema);
-        assert_eq!(f.run("delete from t where 0").await.outcome, Outcome::Affected(0));
+        assert_eq!(
+            f.run("delete from t where 0").await.outcome,
+            Outcome::Affected(0)
+        );
     });
 }
 
@@ -363,7 +373,10 @@ fn missing_file_is_an_error() {
             .map(|_| ())
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Connect);
-        assert!(error.message.starts_with("The file doesn't exist: "), "{error}");
+        assert!(
+            error.message.starts_with("The file doesn't exist: "),
+            "{error}"
+        );
         assert!(!file.exists());
     });
 }
@@ -373,8 +386,11 @@ fn not_a_database_is_an_error() {
     smol::block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.txt");
-        std::fs::write(&file, "just some text, long enough to not look like a database ".repeat(20))
-            .unwrap();
+        std::fs::write(
+            &file,
+            "just some text, long enough to not look like a database ".repeat(20),
+        )
+        .unwrap();
         let error = Database::connect(&config(&file, |_| {}), dir.path().to_path_buf())
             .await
             .map(|_| ())
@@ -459,7 +475,15 @@ fn schema_lists_tables_views_columns_and_keys() {
                 .map(|c| format!("{} {}", c.name, c.type_name))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(columns("orders"), ["id INTEGER", "customer_id INTEGER", "total REAL", "double REAL"]);
+        assert_eq!(
+            columns("orders"),
+            [
+                "id INTEGER",
+                "customer_id INTEGER",
+                "total REAL",
+                "double REAL"
+            ]
+        );
         assert_eq!(columns("we\"ird"), ["x "]);
         assert_eq!(columns("v"), ["name TEXT"]);
         assert!(columns("broken").is_empty());
@@ -483,6 +507,34 @@ fn postgres_is_not_available_yet() {
         config.target = Target::Postgres(Default::default());
         let error = Database::test(&config).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Connect);
-        assert_eq!(error.message, "PostgreSQL support isn't available in this build");
+        assert_eq!(
+            error.message,
+            "PostgreSQL support isn't available in this build"
+        );
+    });
+}
+
+#[test]
+fn a_nul_character_is_refused_not_hung_on() {
+    smol::block_on(async {
+        let mut f = open().await;
+        let timeout = async {
+            smol::Timer::after(Duration::from_secs(5)).await;
+            panic!("the query never ended");
+        };
+        smol::future::or(
+            async {
+                let error = f.fail("select 1\0").await;
+                assert_eq!(error.kind, ErrorKind::Query);
+                let mut out = CsvSink::new(std::io::sink());
+                let export =
+                    f.db.export("select 1\0", &mut out, &AtomicU64::new(0))
+                        .await;
+                assert_eq!(export.unwrap_err().kind, ErrorKind::Query);
+                assert_eq!(f.scalar("select 1").await, number("1"));
+            },
+            timeout,
+        )
+        .await;
     });
 }

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use futures_util::TryStreamExt;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::{
-    AssertSqlSafe, Column as _, ConnectOptions, Connection, Either, Executor, Row, SqliteConnection,
-    Statement, TypeInfo, ValueRef,
+    AssertSqlSafe, Column as _, ConnectOptions, Connection, Either, Executor, Row,
+    SqliteConnection, Statement, TypeInfo, ValueRef,
 };
 
 use crate::Dialect;
@@ -227,9 +227,18 @@ impl SqliteDb {
 
     /// Column names and declared types, known even for an empty result.
     async fn columns(&mut self, sql: &str) -> Result<Vec<Column>, DbError> {
+        // sqlx never finishes preparing text with a NUL, and Stop can't end it.
+        if sql.contains('\0') {
+            return Err(DbError::new(
+                ErrorKind::Query,
+                "The query contains a NUL character",
+            ));
+        }
         let columns = {
             let statement = (&mut self.conn)
-                .prepare(sqlx::SqlSafeStr::into_sql_str(AssertSqlSafe(sql.to_string())))
+                .prepare(sqlx::SqlSafeStr::into_sql_str(AssertSqlSafe(
+                    sql.to_string(),
+                )))
                 .await
                 .map_err(error)?;
             statement
@@ -345,11 +354,7 @@ impl SqliteDb {
     }
 
     /// Columns and foreign keys of one table, and its primary key.
-    async fn describe(
-        &mut self,
-        table: &mut Table,
-        schema: &str,
-    ) -> Result<Vec<String>, DbError> {
+    async fn describe(&mut self, table: &mut Table, schema: &str) -> Result<Vec<String>, DbError> {
         let name = table.name.clone();
         let mut primary = Vec::new();
         for row in self

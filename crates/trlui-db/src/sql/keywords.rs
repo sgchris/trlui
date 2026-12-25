@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 
 use crate::Dialect;
 
+#[rustfmt::skip]
 const SQLITE_KEYWORDS: &[&str] = &[
     "ABORT", "ACTION", "ADD", "AFTER", "ALL", "ALTER", "ALWAYS", "ANALYZE", "AND", "AS", "ASC",
     "ATTACH", "AUTOINCREMENT", "BEFORE", "BEGIN", "BETWEEN", "BY", "CASCADE", "CASE", "CAST",
@@ -25,6 +26,7 @@ const SQLITE_KEYWORDS: &[&str] = &[
     "WINDOW", "WITH", "WITHIN", "WITHOUT",
 ];
 
+#[rustfmt::skip]
 const POSTGRES_KEYWORDS: &[&str] = &[
     "ABORT", "ABSENT", "ABSOLUTE", "ACCESS", "ACTION", "ADD", "ADMIN", "AFTER", "AGGREGATE",
     "ALL", "ALSO", "ALTER", "ALWAYS", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC",
@@ -89,6 +91,7 @@ const POSTGRES_KEYWORDS: &[&str] = &[
 ];
 
 /// PostgreSQL keywords that can't be used as a bare name.
+#[rustfmt::skip]
 const POSTGRES_RESERVED: &[&str] = &[
     "ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC",
     "AUTHORIZATION", "BETWEEN", "BIGINT", "BINARY", "BIT", "BOOLEAN", "BOTH", "CASE", "CAST",
@@ -113,6 +116,7 @@ const POSTGRES_RESERVED: &[&str] = &[
     "XMLSERIALIZE", "XMLTABLE",
 ];
 
+#[rustfmt::skip]
 const SQLITE_FUNCTIONS: &[&str] = &[
     "ABS", "AVG", "CEIL", "CHANGES", "CHAR", "COALESCE", "CONCAT", "CONCAT_WS", "COUNT",
     "CUME_DIST", "DATE", "DATETIME", "DENSE_RANK", "EXP", "FIRST_VALUE", "FLOOR", "FORMAT",
@@ -127,6 +131,7 @@ const SQLITE_FUNCTIONS: &[&str] = &[
     "TRIM", "TYPEOF", "UNHEX", "UNICODE", "UNIXEPOCH", "UPPER", "ZEROBLOB",
 ];
 
+#[rustfmt::skip]
 const POSTGRES_FUNCTIONS: &[&str] = &[
     "ABS", "AGE", "ARRAY_AGG", "ARRAY_APPEND", "ARRAY_LENGTH", "ARRAY_TO_STRING", "AVG",
     "BOOL_AND", "BOOL_OR", "BTRIM", "CAST", "CEIL", "CHAR_LENGTH", "CLOCK_TIMESTAMP",
@@ -145,7 +150,9 @@ const POSTGRES_FUNCTIONS: &[&str] = &[
 
 fn contains(list: &[&str], word: &str) -> bool {
     list.binary_search_by(|probe| -> Ordering {
-        probe.bytes().cmp(word.bytes().map(|b| b.to_ascii_uppercase()))
+        probe
+            .bytes()
+            .cmp(word.bytes().map(|b| b.to_ascii_uppercase()))
     })
     .is_ok()
 }
@@ -181,8 +188,11 @@ mod tests {
     #[test]
     fn lists_are_sorted_and_upper_case() {
         for list in [
-            SQLITE_KEYWORDS, POSTGRES_KEYWORDS, POSTGRES_RESERVED,
-            functions(Dialect::Sqlite), functions(Dialect::Postgres),
+            SQLITE_KEYWORDS,
+            POSTGRES_KEYWORDS,
+            POSTGRES_RESERVED,
+            functions(Dialect::Sqlite),
+            functions(Dialect::Postgres),
         ] {
             assert!(list.windows(2).all(|w| w[0] < w[1]), "not sorted");
             assert!(list.iter().all(|w| *w == w.to_ascii_uppercase()));

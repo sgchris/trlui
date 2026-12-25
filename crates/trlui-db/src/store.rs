@@ -269,7 +269,11 @@ mod tests {
         let file = loaded(&paths);
         assert_eq!(file, DatabasesFile::default());
         assert_eq!(
-            (file.version, file.ui.editor_fraction, file.ui.value_panel_fraction),
+            (
+                file.version,
+                file.ui.editor_fraction,
+                file.ui.value_panel_fraction
+            ),
             (1, 0.4, 0.25)
         );
     }
