@@ -48,6 +48,18 @@ pub fn branch_checkbox(insp: &DeleteInspection) -> BranchCheckbox {
     }
 }
 
+fn summary(insp: &DeleteInspection, live_count: usize) -> Vec<String> {
+    if insp.leftover {
+        return vec!["Left over from an earlier delete. Only the folder remains.".into()];
+    }
+    vec![
+        format!("Branch: {}", branch_label(Some(&insp.branch))),
+        format!("{} uncommitted changes", insp.uncommitted_changes),
+        format!("{} unpushed commits", insp.unpushed_commits),
+        format!("{live_count} running sessions and terminals"),
+    ]
+}
+
 enum Phase {
     Inspecting,
     Failed(String),
@@ -222,10 +234,7 @@ impl Render for DeleteWorktreeModal {
                 let mut col = v_flex()
                     .gap_2()
                     .child(insp.path.display().to_string())
-                    .child(format!("Branch: {}", branch_label(Some(&insp.branch))))
-                    .child(format!("{} uncommitted changes", insp.uncommitted_changes))
-                    .child(format!("{} unpushed commits", insp.unpushed_commits))
-                    .child(format!("{} running sessions and terminals", self.live_count))
+                    .children(summary(insp, self.live_count))
                     .child(
                         gpui::div().text_color(muted).child(
                             "The folder, its uncommitted changes, and the sessions and terminals under it will be removed.",
@@ -287,6 +296,7 @@ mod tests {
             unpushed_commits: unpushed,
             locked: None,
             branch_delete: st,
+            leftover: false,
         }
     }
 
@@ -320,6 +330,21 @@ mod tests {
             BranchDeleteState::DisabledDefaultBranch,
         ));
         assert!(!c.enabled && !c.checked);
+    }
+
+    #[test]
+    fn summary_of_a_leftover_folder_says_only_the_folder_remains() {
+        let mut i = insp(
+            LiveBranch::Detached("unknown".into()),
+            0,
+            BranchDeleteState::DisabledDetached,
+        );
+        assert_eq!(summary(&i, 0)[0], "Branch: (detached) unknown");
+        i.leftover = true;
+        assert_eq!(
+            summary(&i, 0),
+            vec!["Left over from an earlier delete. Only the folder remains.".to_string()]
+        );
     }
 
     #[test]

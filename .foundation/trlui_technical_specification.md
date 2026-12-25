@@ -38,6 +38,7 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | IDs & Time | `ulid` **3.0**, `uuid` **1.29** (`v4`), `chrono` **0.4** | Trlui IDs, Claude session UUIDs, RFC 3339 timestamps. |
 | Paths | `dirs` **7.0**, `same-file` **1.0.6**, `which` **8.0** | Home dir; identity-based path comparison; binary lookup on the resolved `PATH`. |
 | Text | `deunicode` **1.6** | ASCII-folding for the branch user prefix (§5.1). |
+| Process Inspection | `sysinfo` **0.31.4** | Shell working directories, and which processes use a folder (§5.5). |
 | Unix Processes | `nix` **0.32** (`signal`, `process`) | `killpg` for process-group signalling. |
 | Errors & Logs | `anyhow` **1.0**, `thiserror` **2.0**, `tracing` **0.1** | Logs to `~/.trlui/logs/trlui.log` (rotated at 5 MB, 3 files kept). |
 | Bundling | `cargo-bundle` **0.12** (dev tool) | Produces `Trlui.app`. |
@@ -201,6 +202,8 @@ All commands run with the resolved environment (§3.3), `GIT_TERMINAL_PROMPT=0`,
   4. If the checkbox is checked, run `git -C <main> branch -D <branch>`. A failure here only shows a warning toast and the remaining steps still run.
   5. `git -C <main> worktree prune`.
   6. Delete the worktree's transcript files and remove its config entry.
+- **Folder in use.** When step 2 or 3 is refused (permission denied, access denied, resource busy), the error names every process found using the folder, as `name (PID n)`: its working directory or executable is inside it, or it holds an open handle there (`ntdll` on Windows, `/proc` on Linux, `lsof` on macOS). If none is found, it says so.
+- **Retry.** Git unregisters a worktree even when it can't delete the folder. A folder Git no longer lists and that isn't a repository of its own is a leftover: the modal says only the folder remains, and deletion skips step 2. The step 3 limits still apply. Its **Missing** row offers `🗑` in place of **Prune**.
 
 ### 5.6 Live Branch Names
 Branch names are not stored in config; they are read from Git:

@@ -1,10 +1,12 @@
 //! Worktree inspection and deletion (Spec §5.5 steps 2–5). The caller stops
 //! processes first and removes transcripts/config afterwards.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::{CmdKind, GitEngine, GitError, LiveBranch, same_dir};
+use super::{CmdKind, GitEngine, GitError, LiveBranch, WorktreeRecord, same_dir};
 use crate::config::Worktree;
+use crate::holders::{Holder, find_holders};
 use crate::paths::is_strict_descendant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,12 +31,20 @@ pub struct DeleteInspection {
     pub unpushed_commits: usize,
     pub locked: Option<LockInfo>,
     pub branch_delete: BranchDeleteState,
+    /// Git no longer lists it; only the folder of an unfinished delete remains.
+    pub leftover: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeleteError {
     #[error("The main worktree can't be deleted")]
     MainWorktree,
+    /// The folder couldn't be deleted because access to it was refused.
+    #[error("{}", blocked_message(holders, message))]
+    Blocked {
+        holders: Vec<Holder>,
+        message: String,
+    },
     #[error(transparent)]
     Git(#[from] GitError),
 }
@@ -70,6 +80,19 @@ impl GitEngine {
         }
         let path = &wt.path;
 
+        let records = self.list_worktrees(main_path).await?;
+        if is_leftover(path, &records) {
+            return Ok(DeleteInspection {
+                path: path.clone(),
+                branch: LiveBranch::Detached("unknown".into()),
+                uncommitted_changes: 0,
+                unpushed_commits: 0,
+                locked: None,
+                branch_delete: BranchDeleteState::DisabledDetached,
+                leftover: true,
+            });
+        }
+
         let status = self
             .runner
             .exec(
@@ -86,7 +109,6 @@ impl GitEngine {
 
         let unpushed_commits = self.count_unpushed(path).await?;
         let branch = self.read_live_branch(path).await?;
-        let records = self.list_worktrees(main_path).await?;
         let own = records.iter().find(|r| same_dir(&r.path, path));
         let locked = own.filter(|r| r.locked).map(|r| LockInfo {
             reason: r.lock_reason.clone(),
@@ -117,6 +139,7 @@ impl GitEngine {
             unpushed_commits,
             locked,
             branch_delete,
+            leftover: false,
         })
     }
 
@@ -157,22 +180,41 @@ impl GitEngine {
         }
         let mut outcome = DeleteOutcome::default();
 
-        // Step 2.
-        let mut args = args!["-C", req.main_path, "worktree", "remove", "--force"];
-        if req.force_unlock {
-            args.push("--force".into());
+        let records = self.list_worktrees(req.main_path).await?;
+        let leftover = is_leftover(req.worktree_path, &records);
+
+        // Step 2. Git unregisters a worktree even when it can't delete the
+        // folder, so a retry has only the folder left.
+        if !leftover {
+            let mut args = args!["-C", req.main_path, "worktree", "remove", "--force"];
+            if req.force_unlock {
+                args.push("--force".into());
+            }
+            args.push(req.worktree_path.into());
+            if let Err(e) = self.runner.exec(args, CmdKind::Local, None).await {
+                return Err(match &e {
+                    GitError::Failed { stderr, .. } if is_access_refusal(stderr) => {
+                        blocked(req.worktree_path, e.to_string()).await
+                    }
+                    _ => e.into(),
+                });
+            }
         }
-        args.push(req.worktree_path.into());
-        self.runner.exec(args, CmdKind::Local, None).await?;
 
         // Step 3.
         if req.worktree_path.exists() {
             let container = worktrees_container(req.main_path);
-            if let Some(w) = remove_residual_dir(
-                req.worktree_path,
-                container.as_deref(),
-                req.created_by_trlui,
-            ) {
+            let path = req.worktree_path.to_path_buf();
+            let created = req.created_by_trlui;
+            let warning = smol::unblock(move || {
+                remove_residual_dir(&path, container.as_deref(), created)
+            })
+            .await;
+            if let Some(w) = warning {
+                // On a retry, keep the config entry so it can be tried again.
+                if leftover && req.created_by_trlui && req.worktree_path.exists() {
+                    return Err(blocked(req.worktree_path, w).await);
+                }
                 outcome.warnings.push(w);
             }
         }
@@ -235,6 +277,72 @@ pub fn remove_residual_dir(
     }
     match std::fs::remove_dir_all(path) {
         Ok(()) => None,
-        Err(e) => Some(format!("Couldn't remove {}: {e}", path.display())),
+        Err(e) => {
+            let message = format!("Couldn't remove {}: {e}", path.display());
+            // 32 is Windows' sharing violation.
+            let refused = matches!(
+                e.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ResourceBusy
+            ) || (cfg!(windows) && e.raw_os_error() == Some(32));
+            Some(if refused {
+                blocked_message(&find_holders(path), &message)
+            } else {
+                message
+            })
+        }
     }
+}
+
+/// A folder Git no longer lists and that isn't a repository of its own.
+fn is_leftover(path: &Path, records: &[WorktreeRecord]) -> bool {
+    if !path.is_dir() || records.iter().any(|r| same_dir(&r.path, path)) {
+        return false;
+    }
+    match std::fs::read_to_string(path.join(".git")) {
+        Ok(link) => link
+            .strip_prefix("gitdir:")
+            .is_some_and(|dir| !path.join(dir.trim()).exists()),
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    }
+}
+
+fn is_access_refusal(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    [
+        "permission denied",
+        "access is denied",
+        "used by another process",
+        "resource busy",
+        "failed to delete",
+    ]
+    .iter()
+    .any(|s| stderr.contains(s))
+}
+
+async fn blocked(path: &Path, message: String) -> DeleteError {
+    let path = path.to_path_buf();
+    let holders = smol::unblock(move || find_holders(&path)).await;
+    DeleteError::Blocked { holders, message }
+}
+
+fn blocked_message(holders: &[Holder], message: &str) -> String {
+    // The residual-folder warning already carries its own list.
+    if message.contains("\nUsed by: ") || message.contains("\nNo app using") {
+        return message.to_owned();
+    }
+    if holders.is_empty() {
+        return format!(
+            "{message}\nNo app using the folder was found. It may belong to another user, or \
+             its files may not be writable."
+        );
+    }
+    let apps: Vec<String> = holders
+        .iter()
+        .map(|h| format!("{} (PID {})", h.name, h.pid))
+        .collect();
+    format!(
+        "{message}\nUsed by: {}. Close {} and try again.",
+        apps.join(", "),
+        if holders.len() == 1 { "it" } else { "them" }
+    )
 }

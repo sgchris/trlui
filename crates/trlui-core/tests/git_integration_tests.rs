@@ -750,3 +750,75 @@ fn residual_cleanup_honors_ownership_and_container() {
     assert!(remove_residual_dir(&inside, Some(&container), true).is_none());
     assert!(!inside.exists());
 }
+
+/// Make `wt` undeletable in the way the OS allows; the returned child works inside it.
+fn block_delete(wt: &Path) -> std::process::Child {
+    let sub = wt.join("held");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("f"), "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = Command::new("ping");
+        c.args(["-n", "60", "127.0.0.1"]);
+        c
+    };
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut c = Command::new("sleep");
+        c.arg("60");
+        c
+    };
+    cmd.current_dir(&sub)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn blocked_delete_names_the_process_and_can_be_retried() {
+    let sb = Sandbox::new();
+    let repo = sb.repo("d9", "main");
+    let e = sb.engine();
+    let (wt, _) = new_wt(&sb, &repo, "held");
+    let mut child = block_delete(&wt.path);
+    std::thread::sleep(Duration::from_millis(500));
+
+    let req = DeleteRequest {
+        main_path: &repo,
+        worktree_path: &wt.path,
+        created_by_trlui: true,
+        delete_branch: None,
+        default_branch: Some("main"),
+        force_unlock: false,
+    };
+    let first = run(e.execute_worktree_delete(&req));
+    let pid = child.id();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let err = first.unwrap_err();
+    let DeleteError::Blocked { holders, .. } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(holders.iter().any(|h| h.pid == pid), "{err}");
+    assert!(err.to_string().contains(&format!("(PID {pid})")), "{err}");
+    assert!(wt.path.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let sub = wt.path.join("held");
+        std::fs::set_permissions(sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Git has already unregistered it; inspection and deletion still work.
+    let i = run(e.inspect_worktree_for_delete(&repo, &wt, Some("main"))).unwrap();
+    assert!(i.leftover, "{i:?}");
+    assert_eq!(i.branch_delete, BranchDeleteState::DisabledDetached);
+    let out = run(e.execute_worktree_delete(&req)).unwrap();
+    assert!(out.warnings.is_empty(), "{out:?}");
+    assert!(!wt.path.exists());
+}

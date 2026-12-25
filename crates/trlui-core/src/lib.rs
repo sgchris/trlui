@@ -5,6 +5,7 @@ pub mod config;
 pub mod env;
 pub mod error;
 pub mod git;
+pub mod holders;
 pub mod ids;
 pub mod ipc;
 pub mod logging;

@@ -21,7 +21,7 @@ impl SidebarView {
         wid: &WorktreeId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (label, path, full, is_main, missing, is_target, selected) = {
+        let (label, path, full, is_main, missing, leftover, is_target, selected) = {
             let st = self.app_state.read(cx);
             let Some(wt) = st
                 .config()
@@ -46,6 +46,8 @@ impl SidebarView {
                 wt.path.display().to_string(),
                 wt.is_main,
                 st.is_worktree_missing(pid, wid),
+                // A folder an unfinished delete left behind has no `.git`.
+                !wt.is_main && wt.path.is_dir() && !wt.path.join(".git").exists(),
                 is_target,
                 is_target && !in_session,
             )
@@ -78,7 +80,33 @@ impl SidebarView {
             .child(name)
             .child(path_el);
 
+        let delete_button = || {
+            icon_button(format!("del-{wid}"), IconName::Trash)
+                .tooltip("Delete worktree")
+                .on_click({
+                    let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
+                    move |_, window, cx| {
+                        modals::delete_worktree::open(s.clone(), p.clone(), w.clone(), window, cx)
+                    }
+                })
+        };
+
         let icons = if missing {
+            let cleanup = if leftover {
+                delete_button()
+            } else {
+                Button::new(format!("prune-{wid}"))
+                    .ghost()
+                    .compact()
+                    .small()
+                    .label("Prune")
+                    .on_click({
+                        let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
+                        move |_, _, cx| {
+                            s.update(cx, |s, cx| s.prune_and_remove(&p, &w, cx).detach())
+                        }
+                    })
+            };
             h_flex()
                 .gap_0p5()
                 .child(
@@ -106,19 +134,7 @@ impl SidebarView {
                             }
                         }),
                 )
-                .child(
-                    Button::new(format!("prune-{wid}"))
-                        .ghost()
-                        .compact()
-                        .small()
-                        .label("Prune")
-                        .on_click({
-                            let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
-                            move |_, _, cx| {
-                                s.update(cx, |s, cx| s.prune_and_remove(&p, &w, cx).detach())
-                            }
-                        }),
-                )
+                .child(cleanup)
         } else {
             let mut icons = h_flex()
                 .gap_0p5()
@@ -145,22 +161,7 @@ impl SidebarView {
                         }),
                 );
             if !is_main {
-                icons = icons.child(
-                    icon_button(format!("del-{wid}"), IconName::Trash)
-                        .tooltip("Delete worktree")
-                        .on_click({
-                            let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
-                            move |_, window, cx| {
-                                modals::delete_worktree::open(
-                                    s.clone(),
-                                    p.clone(),
-                                    w.clone(),
-                                    window,
-                                    cx,
-                                )
-                            }
-                        }),
-                );
+                icons = icons.child(delete_button());
             }
             if is_target || focused {
                 icons
