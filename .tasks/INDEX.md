@@ -21,7 +21,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **09** | [Visual Redesign](./09-visual-redesign.md) | 6 | 06, 07, 08 | — | Done |
 | [x] | **10** | [Per-session Model, Effort & Mode](./10-session-model-effort-mode.md) | 7 | 06, 09 | — | Done |
 | [x] | **11** | [Database Engine and SQLite](./11-database-engine-sqlite.md) | 8 | 01 | — | Done |
-| [ ] | **12** | [Independent Screens and Database Tab](./12-database-tab-ui.md) | 9 | 11 | 13 | Not Started |
+| [ ] | **12** | [Independent Screens and Database Tab](./12-database-tab-ui.md) | 9 | 11 | 13 | In Progress |
 | [ ] | **13** | [PostgreSQL Driver](./13-database-postgresql.md) (needs a test server) | 9 | 11 | 12 | Not Started |
 | [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | Not Started |
 

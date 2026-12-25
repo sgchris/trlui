@@ -348,10 +348,12 @@ pub struct ResultsView; // bar + body for one DbSession
 - [ ] **Step 4:** Bump `Y` in the root `Cargo.toml` (`.claude/rules/versioning.md`), `cargo check`, reinstall (`.claude/rules/local-install.md`), mark the task `Done` in `INDEX.md`, commit `feat: add the Database tab with SQLite`.
 
 ## Definition of Done
-- [ ] Every test named above exists and passes; clippy is clean.
+- [x] Every test named above exists and passes; clippy is clean.
 - [ ] The hand check in Task 8 is done, with a screenshot.
 - [ ] The AI Sessions tab behaves as before (hand check in Task 1), and `screens_do_not_know_each_other` passes.
-- [ ] Specs, rules, version and index updated; app reinstalled; committed.
+- [x] Specs, rules, version and index updated; app reinstalled; committed.
+
+The two hand checks are still open. A screenshot covered only the tabs, the editor and the result table; creating, stopping, switching and restarting, the AI Sessions sidebar, terminal keys, `trlui <path>`, quitting and the window position were not tried by hand. Mark the task Done once they are.
 
 ## Carried over from Task 11
 
