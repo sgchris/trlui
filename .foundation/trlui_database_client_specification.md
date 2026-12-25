@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 4 · 2026-12-25 · Status: **draft, awaiting approval**
+Spec revision 4 · 2026-12-25 · Status: **approved, not yet implemented**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -521,23 +521,21 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 
 `sqlx`'s own `is_in_transaction()` doesn't notice a `BEGIN` sent as SQL, so it must not be used.
 
-Checks 5–8 need a PostgreSQL server and are the first work of milestone 3. Check 9 is the first work of milestone 5. If one fails, update this spec before continuing.
+Checks 5–8 need a PostgreSQL server and are the first work of task 13. Check 9 is the first work in the editor step of task 12. If one fails, update this spec before continuing.
 
 ### 14.3 By hand
 On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the text, sizes and connection restored.
 
-## 15. Milestones
-Each one is a task in `.tasks/`, leaves the app working and has its own tests.
-1. **SQL core** (`trlui-db`: lexer, splitting, caret, highlighting, classes). No UI.
-2. **Storage and SQLite driver:** §11, connect, run, stop, limit, schema.
-3. **PostgreSQL driver:** checks 5–8 first, then the same features plus TLS and transactions.
-4. **Tabs, top bar and connection form:** §3, §4.
-5. **Editor and running:** §5, §6, with a plain result list.
-6. **Results:** grid, selection, JSON view, value panel, download (§8–§10).
-7. **Suggestions:** §7.
-8. **Quit, docs and hand testing:** §12, §13, §14.3.
+## 15. Implementation tasks
+Four tasks in `.tasks/`, each with its own plan and tests:
+| Task | Covers | Needs |
+| :--- | :--- | :--- |
+| [11](../.tasks/11-database-engine-sqlite.md) | `trlui-db`: SQL text, storage, SQLite, export writers | — |
+| [12](../.tasks/12-database-tab-ui.md) | Tabs, connection form, editor, running, results table | 11 |
+| [13](../.tasks/13-database-postgresql.md) | PostgreSQL; checks 5–8 first | 11 and a PostgreSQL server |
+| [14](../.tasks/14-database-results-suggestions.md) | Suggestions, copying, value panel, JSON view, download, quit, final checks | 12, 13 |
 
-1 comes first, then 2. After 2, milestones 3 and 4 can run in parallel: the driver interface and stored types are settled in 2, so the PostgreSQL form is built against them and works live once 3 lands. 5 needs 4; 6 and 7 need 5 and can run in parallel; 8 is last. Milestone 3 needs a PostgreSQL server.
+12 and 13 can run in parallel.
 
 ## 16. Decisions
 | # | Topic | Decision | Status |

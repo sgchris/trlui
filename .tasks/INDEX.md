@@ -20,6 +20,12 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [ ] | **08** | [Shortcuts, Menu, 6 s Quit, macOS Bundle & CLI Installer](./08-shortcuts-quit-macos-packaging.md) | 5 | 06, 07 | — | In Progress |
 | [x] | **09** | [Visual Redesign](./09-visual-redesign.md) | 6 | 06, 07, 08 | — | Done |
 | [x] | **10** | [Per-session Model, Effort & Mode](./10-session-model-effort-mode.md) | 7 | 06, 09 | — | Done |
+| [ ] | **11** | [Database Engine and SQLite](./11-database-engine-sqlite.md) | 8 | 01 | — | Not Started |
+| [ ] | **12** | [Database Tab](./12-database-tab-ui.md) | 9 | 11 | 13 | Not Started |
+| [ ] | **13** | [PostgreSQL Driver](./13-database-postgresql.md) (needs a test server) | 9 | 11 | 12 | Not Started |
+| [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | Not Started |
+
+Tasks 11–14 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
 
 ---
 
@@ -94,6 +100,12 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 - **Run:** `08` once **both `06` and `07`** are merged.
 - **Why:** Wires global shortcuts across sidebar/chat/terminal, implements the unified 6 s parallel Quit flow across all Claude sessions and terminals, builds the signed `Trlui.app` bundle, adds the `'trlui'` CLI installer modal, and executes the final macOS acceptance QA pass.
 
+### Waves 8–10 — Database client
+- **Wave 8:** `11` alone. It creates `crates/trlui-db` and the interfaces the others build on.
+- **Wave 9:** `12` and `13` can run at the same time, in separate worktrees. `12` owns `crates/trlui-app/`; `13` owns `crates/trlui-db/src/driver/postgres.rs`, its tests and `scripts/test-postgres.sh`.
+- **Merge touchpoints:** the version in `Cargo.toml` and `Cargo.lock` (whichever merges second bumps from the merged value), this index, and the spec's check table.
+- **Wave 10:** `14` once both are merged.
+
 ---
 
 ## Core Architectural Invariants (Apply to Every Task)
@@ -130,3 +142,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | §11.1–§11.2 | Process stop escalation & bounded 6 s Quit flow | 03, 07, 08 |
 | §12.1–§12.2 | `scripts/bundle-macos.sh`, `Trlui.app`, `'trlui'` shell command installer | 08 |
 | §15 | 5 mandatory live Claude CLI protocol checks | 03 |
+| DB spec §2, §6, §7.4, §8.4–§8.5 (writers), §11 | SQL text handling, storage, SQLite, export writers | 11 |
+| DB spec §3–§6, §8.2, §8.6, §10 | Tabs, connections, editor, running, results table | 12 |
+| DB spec §4.2–§4.3, §6.4–§6.6, §7.4, §14.2 | PostgreSQL | 13 |
+| DB spec §7–§9, §12, §14.3 | Suggestions, copying, value panel, JSON view, download, quit | 14 |
