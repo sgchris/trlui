@@ -1,11 +1,17 @@
 //! PostgreSQL tests. They need `TRLUI_TEST_POSTGRES_URL`, from
 //! `scripts/test-postgres.sh`; without it each one says it was skipped.
 
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use sqlx::postgres::{PgConnectOptions, PgRow, PgValueFormat};
 use sqlx::{AssertSqlSafe, ConnectOptions, Executor, PgConnection, Row, TypeInfo, ValueRef};
+use trlui_core::ids::ConnectionId;
+use trlui_db::driver::Database;
+use trlui_db::model::{
+    ConnectionConfig, DbError, ErrorKind, Password, PostgresConfig, ServerInfo, SslMode, Target,
+};
 
 const URL: &str = "TRLUI_TEST_POSTGRES_URL";
 
@@ -155,5 +161,233 @@ fn check8_transaction_probe() {
         assert_eq!(sql_state(&failed), "25P02");
         rows(&mut conn, "rollback").await;
         assert_eq!(text(&rows(&mut conn, probe).await[0], 0), "f");
+    });
+}
+
+const PASSWORD: &str = "s3cret p@ss";
+
+/// The trust database of the test server, without TLS.
+fn config(url: &str, change: impl FnOnce(&mut PostgresConfig)) -> ConnectionConfig {
+    let url = url::Url::parse(url).unwrap();
+    let mut pg = PostgresConfig {
+        host: url.host_str().unwrap().into(),
+        port: url.port().unwrap(),
+        database: "trlui_trust".into(),
+        username: Some("trlui".into()),
+        ssl_mode: SslMode::Disable,
+        ..Default::default()
+    };
+    change(&mut pg);
+    ConnectionConfig {
+        id: ConnectionId::new(),
+        name: "test".into(),
+        caret: 0,
+        scroll_line: 0,
+        target: Target::Postgres(pg),
+    }
+}
+
+fn password_login(pg: &mut PostgresConfig) {
+    pg.database = "trlui_test".into();
+    pg.username = Some("trlui_pw".into());
+    pg.password = Some(Password::new(PASSWORD));
+}
+
+fn cert(name: &str) -> Option<PathBuf> {
+    let dir = std::env::var("TRLUI_TEST_POSTGRES_CERTS").expect("TRLUI_TEST_POSTGRES_CERTS");
+    Some(PathBuf::from(dir).join(name))
+}
+
+async fn test_connection(
+    url: &str,
+    change: impl FnOnce(&mut PostgresConfig),
+) -> Result<ServerInfo, DbError> {
+    Database::test(&config(url, change)).await
+}
+
+#[test]
+fn trust_without_password() {
+    let url = server!();
+    smol::block_on(async {
+        let info = test_connection(&url, |_| {}).await.unwrap();
+        let version = info.version.strip_prefix("PostgreSQL ").unwrap();
+        assert!(
+            version.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "{version}"
+        );
+    });
+}
+
+#[test]
+fn password_login_works() {
+    let url = server!();
+    smol::block_on(async {
+        test_connection(&url, password_login).await.unwrap();
+    });
+}
+
+#[test]
+fn wrong_password_is_auth() {
+    let url = server!();
+    smol::block_on(async {
+        let e = test_connection(&url, |pg| {
+            password_login(pg);
+            pg.password = Some(Password::new("not-the-password"));
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Auth, "{e:?}");
+        assert!(!format!("{e:?}").contains("not-the-password"), "{e:?}");
+    });
+}
+
+#[test]
+fn missing_password_is_auth() {
+    let url = server!();
+    smol::block_on(async {
+        let e = test_connection(&url, |pg| {
+            password_login(pg);
+            pg.password = None;
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Auth, "{e:?}");
+    });
+}
+
+#[test]
+fn environment_password_is_ignored() {
+    let url = server!();
+    // Changing this process's environment isn't safe, so a child has it.
+    if std::env::var_os("PGPASSWORD").is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "environment_password_is_ignored", "--nocapture"])
+            .env("PGPASSWORD", PASSWORD)
+            .env("PGUSER", "trlui_pw")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{out}");
+        assert!(out.contains("1 passed"), "{out}");
+        return;
+    }
+    smol::block_on(async {
+        let e = test_connection(&url, |pg| {
+            password_login(pg);
+            pg.password = None;
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Auth, "{e:?}");
+    });
+}
+
+#[test]
+fn unknown_host_names_the_host() {
+    let url = server!();
+    smol::block_on(async {
+        let e = test_connection(&url, |pg| pg.host = "nowhere.invalid".into())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Connect, "{e:?}");
+        assert!(e.message.contains("nowhere.invalid:54329"), "{e:?}");
+    });
+}
+
+#[test]
+fn connect_times_out() {
+    let url = server!();
+    // It accepts, by the backlog, and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    smol::block_on(async {
+        let started = Instant::now();
+        let e = test_connection(&url, |pg| {
+            pg.host = "127.0.0.1".into();
+            pg.port = port;
+            pg.connect_timeout_secs = 1;
+        })
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(e.kind, ErrorKind::Connect, "{e:?}");
+        assert_eq!(e.message, format!("No answer from 127.0.0.1:{port} after 1 s"));
+    });
+}
+
+#[test]
+fn ssl_modes() {
+    let url = server!();
+    smol::block_on(async {
+        for mode in [SslMode::Disable, SslMode::Prefer, SslMode::Require] {
+            test_connection(&url, |pg| pg.ssl_mode = mode)
+                .await
+                .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        }
+        let with_ca = |mode, ca: &str, host: &str| {
+            let ca = cert(ca);
+            let host = host.to_string();
+            let url = url.clone();
+            async move {
+                test_connection(&url, |pg| {
+                    pg.ssl_mode = mode;
+                    pg.ssl_root_cert = ca;
+                    pg.host = host;
+                })
+                .await
+            }
+        };
+        // A CA file makes every encrypting mode check the certificate.
+        for mode in [SslMode::Require, SslMode::VerifyCa, SslMode::VerifyFull] {
+            with_ca(mode, "ca.crt", "localhost")
+                .await
+                .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+            let e = with_ca(mode, "other-ca.crt", "localhost")
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Connect, "{mode:?}: {e:?}");
+        }
+        // The server certificate names only `localhost`.
+        with_ca(SslMode::VerifyCa, "ca.crt", "127.0.0.1")
+            .await
+            .unwrap();
+        let e = with_ca(SslMode::VerifyFull, "ca.crt", "127.0.0.1")
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Connect, "{e:?}");
+    });
+}
+
+#[test]
+fn client_certificate_login() {
+    let url = server!();
+    smol::block_on(async {
+        let login = |pg: &mut PostgresConfig| {
+            pg.username = Some("trlui_cert".into());
+            pg.ssl_mode = SslMode::Require;
+        };
+        test_connection(&url, |pg| {
+            login(pg);
+            pg.ssl_client_cert = cert("client.crt");
+            pg.ssl_client_key = cert("client.key");
+        })
+        .await
+        .unwrap();
+        test_connection(&url, login).await.unwrap_err();
+    });
+}
+
+#[test]
+fn a_missing_certificate_is_named() {
+    let url = server!();
+    smol::block_on(async {
+        let e = test_connection(&url, |pg| {
+            pg.ssl_mode = SslMode::VerifyFull;
+            pg.ssl_root_cert = Some("no-such-ca.crt".into());
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Connect, "{e:?}");
+        assert_eq!(e.message, "The CA certificate wasn't found: no-such-ca.crt");
     });
 }

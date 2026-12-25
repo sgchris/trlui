@@ -1,6 +1,7 @@
 //! One `Database` type over every driver, so callers never know which one they
 //! talk to. Each value is a single connection.
 
+mod postgres;
 mod sqlite;
 
 use std::path::PathBuf;
@@ -11,10 +12,12 @@ use crate::export::RowSink;
 use crate::model::{
     ConnectionConfig, DbError, ErrorKind, RunReport, Schema, ServerInfo, Target, TxState,
 };
+use postgres::PostgresDb;
 use sqlite::SqliteDb;
 
 enum Inner {
     Sqlite(SqliteDb),
+    Postgres(Box<PostgresDb>),
 }
 
 pub struct Database {
@@ -44,7 +47,15 @@ impl Database {
                     info,
                 ))
             }
-            Target::Postgres(_) => Err(unavailable()),
+            Target::Postgres(pg) => {
+                let (db, info) = PostgresDb::connect(pg, tmp_dir).await?;
+                Ok((
+                    Self {
+                        inner: Inner::Postgres(Box::new(db)),
+                    },
+                    info,
+                ))
+            }
         }
     }
 
@@ -52,7 +63,11 @@ impl Database {
     pub async fn test(config: &ConnectionConfig) -> Result<ServerInfo, DbError> {
         match &config.target {
             Target::Sqlite(lite) => SqliteDb::test(lite).await,
-            Target::Postgres(_) => Err(unavailable()),
+            Target::Postgres(pg) => {
+                let (db, info) = PostgresDb::connect(pg, PathBuf::new()).await?;
+                db.close().await;
+                Ok(info)
+            }
         }
     }
 
@@ -61,6 +76,9 @@ impl Database {
             Inner::Sqlite(db) => Canceller {
                 flag: db.cancel_flag(),
             },
+            Inner::Postgres(_) => Canceller {
+                flag: Arc::default(),
+            },
         }
     }
 
@@ -68,6 +86,7 @@ impl Database {
     pub fn tx_state(&self) -> TxState {
         match &self.inner {
             Inner::Sqlite(db) => db.tx_state(),
+            Inner::Postgres(db) => db.tx_state(),
         }
     }
 
@@ -75,6 +94,7 @@ impl Database {
     pub async fn run(&mut self, sql: &str) -> Result<RunReport, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.run(sql).await,
+            Inner::Postgres(_) => Err(unavailable()),
         }
     }
 
@@ -88,18 +108,21 @@ impl Database {
     ) -> Result<u64, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.export(sql, sink, progress).await,
+            Inner::Postgres(_) => Err(unavailable()),
         }
     }
 
     pub async fn load_schema(&mut self) -> Result<Schema, DbError> {
         match &mut self.inner {
             Inner::Sqlite(db) => db.load_schema().await,
+            Inner::Postgres(_) => Err(unavailable()),
         }
     }
 
     pub async fn close(self) {
         match self.inner {
             Inner::Sqlite(db) => db.close().await,
+            Inner::Postgres(db) => db.close().await,
         }
     }
 }

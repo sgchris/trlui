@@ -501,20 +501,6 @@ fn schema_lists_tables_views_columns_and_keys() {
 }
 
 #[test]
-fn postgres_is_not_available_yet() {
-    smol::block_on(async {
-        let mut config = config(Path::new("x"), |_| {});
-        config.target = Target::Postgres(Default::default());
-        let error = Database::test(&config).await.unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Connect);
-        assert_eq!(
-            error.message,
-            "PostgreSQL support isn't available in this build"
-        );
-    });
-}
-
-#[test]
 fn a_nul_character_is_refused_not_hung_on() {
     smol::block_on(async {
         let mut f = open().await;
