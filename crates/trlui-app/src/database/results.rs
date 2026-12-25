@@ -5,19 +5,20 @@ use std::sync::Arc;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::EditorState;
+use gpui_component::input::{Editor, EditorState};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::table::TableState;
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use trlui_db::model::{DbError, Outcome, RunReport};
 use trlui_db::store::DbUi;
 
 use super::grid::{GridDelegate, grid};
-use super::run::{elapsed_text, outcome_text};
-use super::session::{Activity, ConnState, DbSession};
+use super::json_view::{self, MAX_JSON_BYTES, json_text};
+use super::run::{elapsed_text, grouped, outcome_text};
+use super::session::{Activity, ConnState, DbSession, ResultMode};
 use super::state::DbState;
 use super::value_panel::{
     CloseValue, GRID_MIN_WIDTH, MIN_WIDTH as PANEL_MIN_WIDTH, ValuePanel, panel_width,
@@ -39,12 +40,21 @@ struct BuiltTable {
     _observe: Subscription,
 }
 
+/// The JSON view of one result.
+struct Json {
+    report: Arc<RunReport>,
+    /// None while the text is built.
+    built: Option<(Entity<EditorState>, Option<String>)>,
+    _build: Task<()>,
+}
+
 pub struct ResultsView {
     session: Entity<DbSession>,
     /// For the line and column of an error.
     editor: Option<Entity<EditorState>>,
     table: Option<BuiltTable>,
     panel: Option<(Entity<ValuePanel>, Subscription)>,
+    json: Option<Json>,
     /// Where the panel's width is kept.
     db: Option<Entity<DbState>>,
     split: Entity<ResizableState>,
@@ -79,6 +89,7 @@ impl ResultsView {
             editor: None,
             table: None,
             panel: None,
+            json: None,
             db: None,
             split,
             split_width: 0.0,
@@ -99,6 +110,118 @@ impl ResultsView {
     #[cfg(test)]
     pub fn panel_text(&self, cx: &gpui::App) -> Option<String> {
         self.panel.as_ref().map(|(panel, _)| panel.read(cx).text(cx))
+    }
+
+    #[cfg(test)]
+    pub fn json_shown(&self, cx: &gpui::App) -> Option<String> {
+        if self.session.read(cx).mode() != ResultMode::Json {
+            return None;
+        }
+        let (editor, _) = self.json.as_ref()?.built.as_ref()?;
+        Some(editor.read(cx).value().to_string())
+    }
+
+    fn show_as(&mut self, mode: ResultMode, cx: &mut Context<Self>) {
+        // The JSON view has no value panel.
+        if mode == ResultMode::Json
+            && let Some(built) = &self.table
+        {
+            built.table.update(cx, |table, cx| {
+                table.delegate_mut().value_open = false;
+                cx.notify();
+            });
+            self.panel = None;
+        }
+        self.session.update(cx, |s, cx| s.set_mode(mode, cx));
+    }
+
+    /// The rows as JSON, built in the background once per result.
+    fn json_view(
+        &mut self,
+        report: &Arc<RunReport>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self
+            .json
+            .as_ref()
+            .is_none_or(|json| !Arc::ptr_eq(&json.report, report))
+        {
+            let source = report.clone();
+            let text = cx.background_spawn(async move {
+                match &source.outcome {
+                    Outcome::Rows(set) => Some(json_text(set, MAX_JSON_BYTES)),
+                    _ => None,
+                }
+            });
+            let build = cx.spawn_in(window, async move |this, cx| {
+                let Some(json) = text.await else {
+                    return;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    let notice = (json.shown < json.total).then(|| {
+                        format!(
+                            "Showing the first {} of {} records here. Download saves all rows.",
+                            grouped(json.shown as u64),
+                            grouped(json.total as u64)
+                        )
+                    });
+                    let editor = json_view::editor(json.text, json.first_lines, window, cx);
+                    if let Some(shown) = &mut this.json {
+                        shown.built = Some((editor, notice));
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            self.json = Some(Json {
+                report: report.clone(),
+                built: None,
+                _build: build,
+            });
+        }
+        let Some((editor, notice)) = self.json.as_ref().and_then(|json| json.built.as_ref()) else {
+            return div().into_any_element();
+        };
+        v_flex()
+            .size_full()
+            .debug_selector(|| "json-view".into())
+            .children(notice.clone().map(|notice| {
+                div()
+                    .flex_none()
+                    .px(px(12.0))
+                    .py(px(4.0))
+                    .text_size(px(META_FONT_SIZE))
+                    .text_color(color(tokens::TEXT_MUTED))
+                    .child(notice)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(editor).appearance(false).readonly(true).h_full()),
+            )
+            .into_any_element()
+    }
+
+    /// The Table | JSON switch.
+    fn switch(&self, mode: ResultMode, cx: &mut Context<Self>) -> impl IntoElement {
+        let choice = |id: &'static str, label: &'static str, to: ResultMode| {
+            div().debug_selector(move || id.into()).child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .label(label)
+                    .selected(mode == to)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_as(to, cx))),
+            )
+        };
+        h_flex()
+            .flex_none()
+            .mr(px(12.0))
+            .gap_1()
+            .child(choice("view-table", "Table", ResultMode::Table))
+            .child(choice("view-json", "JSON", ResultMode::Json))
     }
 
     /// Show what the grid asks for: the selected cell, while the panel is open.
@@ -242,6 +365,7 @@ impl ResultsView {
                 None => (String::new(), tokens::TEXT_MUTED),
             }
         };
+        let mode = session.mode();
         h_flex()
             .h(px(BAR_HEIGHT))
             .flex_none()
@@ -251,6 +375,7 @@ impl ResultsView {
             .border_color(color(tokens::BORDER))
             .text_size(px(META_FONT_SIZE))
             .text_color(color(hex))
+            .child(self.switch(mode, cx))
             .child(div().min_w_0().truncate().child(text))
             .into_any_element()
     }
@@ -328,6 +453,11 @@ impl ResultsView {
                     return div().into_any_element();
                 };
                 let empty = set.rows.is_empty();
+                if self.session.read(cx).mode() == ResultMode::Json && !empty {
+                    // The table of an older result mustn't come back later.
+                    self.table(&report, window, cx);
+                    return self.json_view(&report, window, cx);
+                }
                 let table = self.table(&report, window, cx);
                 v_flex()
                     .size_full()
@@ -551,6 +681,34 @@ mod tests {
         g.double_click("cell-0-0");
         g.run("select 9");
         assert_eq!(g.shown(), None);
+    }
+
+    impl Grid<'_> {
+        /// The text of the JSON view, once it is shown.
+        fn json(&mut self) -> Option<String> {
+            let view = self.view.clone();
+            self.cx.update(|_, cx| view.read(cx).json_shown(cx))
+        }
+    }
+
+    #[gpui::test]
+    fn switching_views_keeps_the_result(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        g.double_click("cell-0-1");
+        assert!(g.shown().is_some());
+        g.click("view-json", none);
+        assert!(g.json().unwrap().starts_with("{\n  \"a\": 1,\n  \"b\": \"x\"\n}\n{"));
+        assert!(g.cx.debug_bounds("json-view").is_some());
+        assert!(g.cx.debug_bounds("header-a").is_none());
+        assert_eq!(g.shown(), None, "the JSON view has no value panel");
+        g.click("view-table", none);
+        assert!(g.cx.debug_bounds("header-a").is_some());
+        assert!(g.json().is_none());
+        // The choice is kept for the next result of this connection.
+        g.click("view-json", none);
+        g.run("select 7 as n");
+        assert_eq!(g.json().as_deref(), Some("{\n  \"n\": 7\n}"));
     }
 
     const COPY: &str = if cfg!(target_os = "macos") {

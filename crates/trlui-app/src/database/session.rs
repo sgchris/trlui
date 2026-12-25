@@ -24,6 +24,14 @@ const STOP_CHECKS: u32 = 50;
 /// The cancel is sent again this often, in case it arrived too early.
 const CANCEL_EVERY: u32 = 10;
 
+/// How results are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResultMode {
+    #[default]
+    Table,
+    Json,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnState {
     Disconnected,
@@ -83,6 +91,8 @@ pub struct DbSession {
     tx: TxState,
     last: Option<Ran>,
     message: Option<String>,
+    /// Kept for this connection while the app runs.
+    mode: ResultMode,
     schema: Arc<Schema>,
     schema_error: Option<DbError>,
     /// The query to run once the database is free.
@@ -107,6 +117,7 @@ impl DbSession {
             tx: TxState::None,
             last: None,
             message: None,
+            mode: ResultMode::default(),
             schema: Arc::default(),
             schema_error: None,
             waiting: None,
@@ -139,6 +150,15 @@ impl DbSession {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    pub fn mode(&self) -> ResultMode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: ResultMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
     }
 
     /// For suggestions.

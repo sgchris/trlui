@@ -21,7 +21,7 @@ pub fn elapsed_text(d: Duration) -> String {
 }
 
 /// `8120` as "8,120".
-fn grouped(n: u64) -> String {
+pub(super) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

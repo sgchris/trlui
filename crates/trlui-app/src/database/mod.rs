@@ -5,6 +5,7 @@ mod connection_form;
 pub mod editor;
 pub mod form_model;
 pub mod grid;
+pub mod json_view;
 pub mod login_dialog;
 pub mod results;
 pub mod run;
