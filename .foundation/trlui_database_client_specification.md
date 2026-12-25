@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 3 · 2026-12-25 · Status: **draft, awaiting approval**
+Spec revision 4 · 2026-12-25 · Status: **draft, awaiting approval**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -25,6 +25,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 - Editing data in the results grid or value panel. **[Default]**
 - Several query tabs per connection.
 - Running a whole script or a text selection; one run is one query.
+- Encrypting saved passwords (§4.3).
 - Query history, saved snippets, query parameters, charts, SQL formatting.
 - Giving Claude sessions access to connections.
 
@@ -169,7 +170,8 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 - Editing an open connection reconnects it. If a query is running or a transaction is open, Trlui asks first.
 
 ### 4.3 Usernames and passwords
-- **Passwords are stored as plain text** in `~/.trlui/databases.json`, with the rest of the connection. This is the owner's choice for now. Anyone who can read that file, or a copy or backup of it, can read the passwords. On Unix only the user can read the file (§11). Moving them to the system's credential store later would change only this section and §11.
+- **Passwords are stored as plain text** in `~/.trlui/databases.json`, with the rest of the connection. This is the owner's decision for this version, made after considering encryption. Anyone who can read that file, or a copy or backup of it, can read the passwords. On Unix only the user can read the file (§11).
+- **Possible later step, not in this version:** encrypt the `password` value inside `databases.json`, with the key held by the operating system (DPAPI on Windows, Keychain on macOS, Secret Service on Linux). It would change only this section and §11, and could encrypt saved passwords automatically on first start.
 - **Both are optional.** Trlui connects with what it has and never asks beforehand. This suits servers that trust local connections or use client certificates. SQLite has no login.
 - PostgreSQL's protocol always carries a username, so an empty one means the computer's username (§4.2).
 - If the server rejects the login, a small dialog shows the error and asks for a username and password, with **Save password**. **Cancel** leaves the connection in the Failed state. This is also how an unsaved password is asked for after a restart.
