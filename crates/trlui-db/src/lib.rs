@@ -1,5 +1,6 @@
 //! Headless database client: SQL text handling, storage and drivers. No UI dependencies.
 
+pub mod model;
 pub mod sql;
 
 /// The SQL flavour of a connection.
