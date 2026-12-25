@@ -150,7 +150,7 @@ impl TranscriptModel {
         }
         let reads = || (lo..=hi).filter(|&i| self.is_read_row(i));
         let start = reads().next()?;
-        let end = reads().last()? + 1;
+        let end = (lo..=hi).rev().find(|&i| self.is_read_row(i))? + 1;
         let count = reads().count();
         (count >= 2 && (start..end).contains(&ix)).then_some(ReadRun { start, end, count })
     }

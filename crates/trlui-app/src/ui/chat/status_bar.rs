@@ -89,7 +89,7 @@ impl ChatView {
             .child(path_item)
             .child(status_item(IconName::GitBranch, branch));
         if let Some(m) = &stats.last_model {
-            bar = bar.child(status_item(IconName::Sparkles, m.clone()));
+            bar = bar.child(status_item(IconName::Sparkles, m.clone()).flex_none());
         }
         bar = bar
             .child(div().flex_1())
