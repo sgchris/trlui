@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
-use crate::ids::SessionId;
+use crate::ids::{ConnectionId, SessionId};
 
 #[derive(Debug, Clone)]
 pub struct TrluiPaths {
@@ -57,6 +57,23 @@ impl TrluiPaths {
 
     pub fn session_transcript_path(&self, id: &SessionId) -> PathBuf {
         self.sessions_dir().join(format!("{id}.jsonl"))
+    }
+
+    pub fn databases_path(&self) -> PathBuf {
+        self.base.join("databases.json")
+    }
+
+    pub fn queries_dir(&self) -> PathBuf {
+        self.base.join("queries")
+    }
+
+    pub fn query_path(&self, id: &ConnectionId) -> PathBuf {
+        self.queries_dir().join(format!("{id}.sql"))
+    }
+
+    /// Spool files; never kept across runs.
+    pub fn db_tmp_dir(&self) -> PathBuf {
+        self.base.join("tmp")
     }
 
     /// Replace the home prefix with `~` for display.
@@ -148,6 +165,16 @@ mod tests {
             p.session_transcript_path(&id)
                 .ends_with(format!("{id}.jsonl"))
         );
+    }
+
+    #[test]
+    fn database_paths() {
+        let p = TrluiPaths::from_base("/x/.trlui".into());
+        let id = ConnectionId::new();
+        assert_eq!(p.databases_path(), Path::new("/x/.trlui/databases.json"));
+        assert_eq!(p.queries_dir(), Path::new("/x/.trlui/queries"));
+        assert_eq!(p.query_path(&id), Path::new("/x/.trlui/queries").join(format!("{id}.sql")));
+        assert_eq!(p.db_tmp_dir(), Path::new("/x/.trlui/tmp"));
     }
 
     #[test]
