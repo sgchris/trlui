@@ -1,4 +1,5 @@
 mod actions;
+mod database;
 mod layout;
 mod platform;
 mod shell;
@@ -19,6 +20,7 @@ use trlui_core::ipc::{
 };
 use trlui_core::logging::init_logging;
 
+use crate::database::screen::DatabaseScreen;
 use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
 use crate::shell::quit::{ProcessGuards, request_quit};
 use crate::shell::{Screen, Shell};
@@ -160,11 +162,11 @@ fn main() {
         let state_for_window = app_state.clone();
         let opening = cx.open_window(options, move |window, cx| {
             // One line per tab, in the order shown.
-            let screens: Vec<Rc<dyn Screen>> = vec![Rc::new(SessionsScreen::new(
-                state_for_window.clone(),
-                window,
-                cx,
-            ))];
+            let paths = state_for_window.read(cx).paths().clone();
+            let screens: Vec<Rc<dyn Screen>> = vec![
+                Rc::new(SessionsScreen::new(state_for_window.clone(), window, cx)),
+                Rc::new(DatabaseScreen::new(paths, window, cx)),
+            ];
             let prefs = Rc::new(state_for_window);
             let shell = cx.new(|cx| Shell::new(screens, prefs, window, cx));
             cx.set_global(MainShell(shell.clone()));
