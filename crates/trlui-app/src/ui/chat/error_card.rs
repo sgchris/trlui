@@ -8,11 +8,13 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::Button;
 use gpui_component::label::Label;
+use gpui_kit_assets::IconName;
 use trlui_core::claude::ActionHint;
 
 use super::ChatView;
 use crate::state::session_model::ErrorCard;
-use crate::theme::{MONO_FONT_SIZE, Status, color, tokens};
+use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};
+use crate::ui::icon;
 
 pub(super) fn render_error_card(
     view: &mut ChatView,
@@ -27,14 +29,21 @@ pub(super) fn render_error_card(
 
     let mut root = div()
         .w_full()
-        .border_l_2()
-        .border_color(color(Status::Error.hex()))
-        .pl(px(10.0))
-        .py(px(4.0))
+        .border_1()
+        .border_color(color(tokens::DANGER_BORDER))
+        .bg(color(tokens::DANGER_BG))
+        .rounded(px(10.0))
+        .p(px(12.0))
         .flex()
         .flex_col()
         .gap_1()
-        .child(Label::new(card.text.clone()).selectable(true));
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .child(icon(IconName::CircleX, Status::Error.hex()))
+                .child(div().flex_1().min_w_0().child(Label::new(card.text.clone()).selectable(true))),
+        );
 
     if !card.stderr_tail.is_empty() {
         let k = key.clone();
@@ -42,9 +51,16 @@ pub(super) fn render_error_card(
             div()
                 .id(format!("stderr-toggle-{row}"))
                 .cursor_pointer()
-                .text_xs()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(META_FONT_SIZE))
                 .text_color(color(tokens::TEXT_MUTED))
-                .child(format!("{} stderr", if open { "▾" } else { "▸" }))
+                .child(icon(
+                    if open { IconName::ChevronDown } else { IconName::ChevronRight },
+                    tokens::TEXT_MUTED,
+                ).size(px(14.0)))
+                .child("stderr")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.expanded.remove(&k) {
                         this.expanded.insert(k.clone());

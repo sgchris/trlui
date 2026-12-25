@@ -5,6 +5,8 @@ use trlui_core::claude::hints::claude_tool_message;
 use trlui_core::env::{MIN_GIT, ToolCheck, ToolchainStatus};
 
 use crate::theme::{Status, UI_FONT_SIZE, color, tokens};
+use crate::ui::icon;
+use gpui_kit_assets::IconName;
 
 pub fn git_tool_message(check: &ToolCheck) -> Option<String> {
     match check {
@@ -56,7 +58,13 @@ impl RenderOnce for ToolBanner {
             .bg(color(tokens::CHROME))
             .border_b_1()
             .border_color(color(tokens::BORDER))
-            .child(div().w(px(3.0)).flex_none().bg(color(Status::Error.hex())))
+            .child(
+                div()
+                    .flex_none()
+                    .pl_3()
+                    .pt(px(10.0))
+                    .child(icon(IconName::TriangleAlert, Status::Error.hex())),
+            )
             .child(
                 div()
                     .flex()

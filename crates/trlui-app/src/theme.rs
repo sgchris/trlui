@@ -22,6 +22,8 @@ pub mod tokens {
     pub const WARNING_BG: u32 = 0xFEF3C7;
     pub const WARNING_TEXT: u32 = 0xB45309;
     pub const SUCCESS: u32 = 0x16A34A;
+    pub const DANGER_BG: u32 = 0xFEF2F2;
+    pub const DANGER_BORDER: u32 = 0xFECACA;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

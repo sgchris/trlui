@@ -31,8 +31,9 @@ use crate::state::terminal_model::grid_size;
 use crate::state::{AppState, TerminalEntity, registry};
 use crate::theme::{MONO_FONT_SIZE, color, pick_mono_font, tokens};
 use crate::ui::sidebar::branch_label;
+use crate::ui::{status_bar_shell, status_item};
+use gpui_kit_assets::IconName;
 
-pub const STATUS_BAR_HEIGHT: f32 = 28.0;
 const GRID_PADDING: f32 = 6.0;
 const COPIED_FOR: Duration = Duration::from_millis(1500);
 
@@ -289,10 +290,13 @@ impl TerminalView {
         };
         let label = self.entity.read(cx).status().status_label();
         let copied = self.copied_until.is_some_and(|t| t > Instant::now());
+        let path_text = if copied { "Copied".to_string() } else { path_text };
         let path_item = div()
             .id("term-sb-path")
+            .min_w_0()
             .cursor_pointer()
-            .child(if copied { "Copied".to_string() } else { format!("📁 {path_text}") })
+            .hover(|s| s.text_color(color(tokens::TEXT)))
+            .child(status_item(IconName::Folder, path_text))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 let Some(path) = full_path.clone() else { return };
                 if ev.modifiers().platform {
@@ -311,21 +315,10 @@ impl TerminalView {
                 })
                 .detach();
             }));
-        div()
-            .w_full()
-            .h(px(STATUS_BAR_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .px(px(12.0))
-            .bg(color(tokens::CHROME))
-            .border_t_1()
-            .border_color(color(tokens::BORDER))
-            .text_size(px(12.0))
-            .text_color(color(tokens::TEXT_MUTED))
+        status_bar_shell()
             .child(path_item)
-            .child(format!("⎇ {branch}"))
+            .child(status_item(IconName::GitBranch, branch))
+            .child(div().flex_1())
             .child(label)
             .into_any_element()
     }

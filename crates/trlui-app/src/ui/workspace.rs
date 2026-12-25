@@ -9,6 +9,8 @@ use gpui::{
     MouseUpEvent, ParentElement, prelude::FluentBuilder as _, Render, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
+use gpui_component::Disableable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
 use gpui_component::{TitleBar, WindowExt, h_flex, v_flex};
 
@@ -211,10 +213,7 @@ impl WorkspaceView {
                     None => panel.into_any_element(),
                 }
             }
-            ActiveView::Empty => panel
-                .text_color(color(tokens::TEXT_MUTED))
-                .child(EMPTY_STATE_COPY)
-                .into_any_element(),
+            ActiveView::Empty => panel.child(self.render_empty_state(cx)).into_any_element(),
         }
     }
 }
@@ -235,6 +234,50 @@ impl WorkspaceView {
                 .child(icon(IconName::SquareTerminal, tokens::ACCENT))
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Trlui")),
         )
+    }
+
+    /// What to do when nothing is selected.
+    fn render_empty_state(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let state = self.app_state.read(cx);
+        let git_ok = state.git_available();
+        let has_target = state.actionable_target().is_some();
+        let add = Button::new("empty-add-project")
+            .label("Add project")
+            .icon(IconName::FolderPlus)
+            .disabled(!git_ok)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.app_state.update(cx, |s, cx| s.add_project_via_picker(cx));
+            }));
+        let mut actions = h_flex().gap_2();
+        if has_target {
+            actions = actions
+                .child(
+                    Button::new("empty-new-session")
+                        .primary()
+                        .label("New session")
+                        .icon(IconName::MessageSquarePlus)
+                        .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
+                )
+                .child(add);
+        } else {
+            actions = actions.child(add.primary());
+        }
+        v_flex()
+            .items_center()
+            .gap_3()
+            .px(px(24.0))
+            .child(
+                div()
+                    .size(px(56.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(14.0))
+                    .bg(color(tokens::SELECTION_BG))
+                    .child(icon(IconName::SquareTerminal, tokens::ACCENT).size(px(28.0))),
+            )
+            .child(div().text_color(color(tokens::TEXT_MUTED)).child(EMPTY_STATE_COPY))
+            .child(actions)
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

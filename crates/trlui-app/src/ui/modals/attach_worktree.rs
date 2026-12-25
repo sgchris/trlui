@@ -18,6 +18,9 @@ use trlui_core::config::Project;
 use trlui_core::git::WorktreeRecord;
 use trlui_core::ids::ProjectId;
 
+use crate::theme::META_FONT_SIZE;
+use crate::ui::icon;
+use gpui_kit_assets::IconName;
 use crate::state::AppState;
 use crate::state::registry::same_dir;
 use crate::theme::{Status, color, tokens};
@@ -241,7 +244,7 @@ impl Render for AttachWorktreeModal {
                     v_flex()
                         .min_w_0()
                         .child(div().font_weight(FontWeight::MEDIUM).truncate().child(c.label.clone()))
-                        .child(div().text_xs().text_color(muted).truncate().child(c.tilde.clone())),
+                        .child(div().text_size(gpui::px(META_FONT_SIZE)).text_color(muted).truncate().child(c.tilde.clone())),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.attach_at(pos, window, cx)));
             if selected {
@@ -252,7 +255,7 @@ impl Render for AttachWorktreeModal {
                 row = row.child(
                     div()
                         .id(("attach-lock", pos))
-                        .child("🔒")
+                        .child(icon(IconName::Lock, tokens::TEXT_MUTED))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 );
             }

@@ -10,7 +10,7 @@ use gpui_component::Sizable as _;
 use trlui_core::ids::ProjectId;
 
 use super::{RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
-use crate::theme::{color, tokens};
+use crate::theme::{META_FONT_SIZE, color, tokens};
 use crate::ui::{icon, icon_button, modals};
 
 impl SidebarView {
@@ -152,7 +152,7 @@ impl SidebarView {
         if missing {
             row = row.child(
                 div()
-                    .text_xs()
+                    .text_size(px(META_FONT_SIZE))
                     .text_color(color(tokens::TEXT_MUTED))
                     .child("Missing"),
             );

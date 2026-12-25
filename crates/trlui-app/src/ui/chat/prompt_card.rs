@@ -16,7 +16,9 @@ use super::format::tool_header;
 use crate::state::session_model::{
     Answer, PromptCard, Question, ask_updated_input, parse_questions,
 };
-use crate::theme::{MONO_FONT_SIZE, color, tokens};
+use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};
+use crate::ui::icon;
+use gpui_kit_assets::IconName;
 use gpui_component::ActiveTheme as _;
 
 const ASK_TOOL: &str = "AskUserQuestion";
@@ -46,8 +48,8 @@ fn card_shell() -> gpui::Div {
         .w_full()
         .border_1()
         .border_color(color(tokens::BORDER))
-        .rounded(px(6.0))
-        .p(px(10.0))
+        .rounded(px(10.0))
+        .p(px(14.0))
         .flex()
         .flex_col()
         .gap_2()
@@ -101,7 +103,9 @@ fn render_permission(
     let show_raw = view.expanded.contains(&raw_key);
     let (rid_a, rid_d) = (card.request_id.clone(), card.request_id.clone());
 
+    // A card waiting for an answer stands out from the transcript.
     let mut root = card_shell()
+        .border_color(color(Status::Waiting.hex()))
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
             "Claude wants to use {}",
             card.tool_name
@@ -115,7 +119,7 @@ fn render_permission(
             div()
                 .id(format!("raw-toggle-{row}"))
                 .cursor_pointer()
-                .text_xs()
+                .text_size(px(META_FONT_SIZE))
                 .text_color(color(tokens::TEXT_MUTED))
                 .child(if show_raw { "Hide input" } else { "Show input" })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -194,11 +198,11 @@ fn render_question(
     let ready = ask_updated_input(&card.input, &form.questions, &answers).is_some();
     let inputs = form.other_inputs.clone();
 
-    let mut root = card_shell();
+    let mut root = card_shell().border_color(color(Status::Waiting.hex()));
     for (qi, q) in questions.iter().enumerate() {
         let mut block = div().flex().flex_col().gap_1();
         if let Some(h) = &q.header {
-            block = block.child(div().text_xs().text_color(color(tokens::TEXT_MUTED)).child(h.clone()));
+            block = block.child(div().text_size(px(META_FONT_SIZE)).text_color(color(tokens::TEXT_MUTED)).child(h.clone()));
         }
         block = block.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(q.question.clone()));
         for (oi, opt) in q.options.iter().enumerate() {
@@ -224,7 +228,15 @@ fn render_question(
                 div()
                     .id(format!("opt-{rid}-{qi}-{oi}"))
                     .cursor_pointer()
-                    .child(format!("{} {}", if selected { "◉" } else { "○" }, opt.label))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(if selected {
+                        icon(IconName::CircleDot, tokens::ACCENT)
+                    } else {
+                        icon(IconName::Circle, tokens::TEXT_MUTED)
+                    })
+                    .child(opt.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = this.prompt_forms.get_mut(&rid2) {
                             f.answers[qi].selected = vec![oi];
@@ -237,8 +249,8 @@ fn render_question(
             if let Some(d) = &opt.description {
                 line = line.child(
                     div()
-                        .pl(px(20.0))
-                        .text_xs()
+                        .pl(px(24.0))
+                        .text_size(px(META_FONT_SIZE))
                         .text_color(color(tokens::TEXT_MUTED))
                         .child(d.clone()),
                 );
@@ -250,7 +262,7 @@ fn render_question(
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_xs().text_color(color(tokens::TEXT_MUTED)).child("Other"))
+                .child(div().text_size(px(META_FONT_SIZE)).text_color(color(tokens::TEXT_MUTED)).child("Other"))
                 .child(div().flex_1().child(Input::new(&inputs[qi]).small())),
         );
         root = root.child(block);
