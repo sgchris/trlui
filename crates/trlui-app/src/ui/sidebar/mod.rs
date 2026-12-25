@@ -23,6 +23,8 @@ use crate::ui::icon_button;
 actions!(sidebar, [FocusPrev, FocusNext, ExpandRow, CollapseRow, ActivateRow]);
 
 pub const CONTEXT: &str = "Sidebar";
+/// Everything under a project is inset from its name.
+const CHILD_INDENT: f32 = 12.0;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -280,7 +282,11 @@ impl Render for SidebarView {
         let mut list = v_flex().w_full().pb_2();
         for key in &rows {
             let el = self.render_row(key, window, cx);
-            list = list.child(el);
+            list = if matches!(key, RowKey::Project(_)) {
+                list.child(el)
+            } else {
+                list.child(div().w_full().pl(px(CHILD_INDENT)).child(el))
+            };
         }
         if empty {
             list = list.child(

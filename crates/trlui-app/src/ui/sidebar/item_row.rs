@@ -177,7 +177,7 @@ impl SidebarView {
         };
         let mut body = row_body(group.clone(), selected, focused)
             .h(px(30.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .child(name);
         if !archived && status == Status::Waiting {
             body = body.child(
@@ -322,7 +322,7 @@ impl SidebarView {
             });
         let body = row_body(group.clone(), selected, focused)
             .h(px(30.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .child(name)
             .child(
                 h_flex()
@@ -389,7 +389,7 @@ impl SidebarView {
         let chevron = if shown { IconName::ChevronDown } else { IconName::ChevronRight };
         let body = row_body(group.clone(), false, focused)
             .h(px(28.0))
-            .pl(px(8.0))
+            .pl(px(14.0))
             .text_color(color(tokens::TEXT_MUTED))
             .child(label);
         row_shell(group)

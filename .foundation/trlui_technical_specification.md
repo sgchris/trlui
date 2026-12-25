@@ -258,8 +258,8 @@ Any number of sessions and terminals can run at the same time, including several
 | Selection background / accent | `#ECEBFD` / `#4F46E5` |
 | Hover background | `#EBEBF2` |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
-| UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, nothing below 12 px |
-| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px |
+| UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
+| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 
@@ -289,7 +289,7 @@ There are exactly two resizable panels, and both sizes persist in `config.ui`:
   - Shows the display name. Double-click or `⋯ → Rename Project` changes only `name` in config, never the folder.
   - `+` opens **New Worktree…** and **Attach Existing Worktree…**.
   - `⋯` opens **Rename Project** and **Remove Project from Trlui**.
-  - Projects appear in the order they were added.
+  - Projects appear in the order they were added, each separated from the one above by a 1 px rule. Worktrees and items are inset 12 px from the project name.
 - **Worktree node.** Each worktree takes two lines:
   - Line 1: the live branch name (§5.6), medium weight.
   - Line 2: the tilde-shortened path, muted, with the full path in a tooltip.
