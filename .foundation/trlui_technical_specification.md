@@ -343,7 +343,7 @@ The panel has a header with the session title, the session state and the live br
    - While `Waiting`, the composer is disabled and the user answers in the card.
    - If the worktree is Missing or `claude` is unavailable, the composer is disabled and explains why.
 3. **Status bar:** a fixed 28 px bar in the chrome color with a top border and 12 px muted text. Each metric is a Lucide icon plus data; path, branch and model lead, time and tokens sit at the right:
-   - `18.4k in · 4.2k out`: cumulative tokens across all turns. "in" is the sum of `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; the tooltip shows the breakdown and the number of turns.
+   - `18.4K in · 4.2K out`: cumulative tokens across all turns. "in" is the sum of `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; the tooltip shows the breakdown and the number of turns. Counts from 1,000 are abbreviated with `K` or `M`, here and in the tooltip.
    - `⏱ 12m 08s`: cumulative Claude working time, the sum of each turn's `duration_ms`.
    - `📁 ~/dev/hibob.worktrees/my-feature`: click copies the full path; `Cmd`+click reveals it in Finder.
    - `⎇ gregory-chris/my-feature`: the live branch.

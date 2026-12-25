@@ -74,8 +74,8 @@ fn scaled(n: u64, div: f64, suffix: &str) -> String {
 pub fn format_tokens(n: u64) -> String {
     if n < 1000 {
         n.to_string()
-    } else if n < 1_000_000 {
-        scaled(n, 1e3, "k")
+    } else if n < 999_950 {
+        scaled(n, 1e3, "K")
     } else {
         scaled(n, 1e6, "M")
     }
@@ -103,7 +103,11 @@ pub fn tokens_in(s: &SessionStats) -> u64 {
 pub fn token_tooltip(s: &SessionStats) -> String {
     format!(
         "Input: {}\nCache read: {}\nCache creation: {}\nOutput: {}\nTurns: {}",
-        s.input_tokens, s.cache_read_tokens, s.cache_creation_tokens, s.output_tokens, s.turns
+        format_tokens(s.input_tokens),
+        format_tokens(s.cache_read_tokens),
+        format_tokens(s.cache_creation_tokens),
+        format_tokens(s.output_tokens),
+        s.turns
     )
 }
 
@@ -131,8 +135,9 @@ mod tests {
     #[test]
     fn token_and_time_formats() {
         assert_eq!(format_tokens(999), "999");
-        assert_eq!(format_tokens(1000), "1k");
-        assert_eq!(format_tokens(18_420), "18.4k");
+        assert_eq!(format_tokens(1000), "1K");
+        assert_eq!(format_tokens(18_420), "18.4K");
+        assert_eq!(format_tokens(999_999), "1M");
         assert_eq!(format_tokens(1_250_000), "1.3M");
         assert_eq!(format_duration_ms(0), "0s");
         assert_eq!(format_duration_ms(45_000), "45s");
