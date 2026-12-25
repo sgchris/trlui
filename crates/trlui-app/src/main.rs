@@ -180,21 +180,25 @@ fn main() {
                     let _ = reply.send(IpcResponse::error("Trlui is quitting")).await;
                     continue;
                 }
-                let resp = match req {
-                    IpcRequest::Focus => {
-                        cx.update(focus_main_window);
-                        IpcResponse::ok()
-                    }
-                    IpcRequest::OpenPath { path } => {
-                        let task = cx.update(|cx| {
-                            ipc_state.update(cx, |s, cx| s.handle_open_path(path, cx))
-                        });
-                        let r = task.await;
-                        cx.update(focus_main_window);
-                        r
-                    }
-                };
-                let _ = reply.send(resp).await;
+                let ipc_state = ipc_state.clone();
+                cx.spawn(async move |cx| {
+                    let resp = match req {
+                        IpcRequest::Focus => {
+                            cx.update(focus_main_window);
+                            IpcResponse::ok()
+                        }
+                        IpcRequest::OpenPath { path } => {
+                            let task = cx.update(|cx| {
+                                ipc_state.update(cx, |s, cx| s.handle_open_path(path, cx))
+                            });
+                            let r = task.await;
+                            cx.update(focus_main_window);
+                            r
+                        }
+                    };
+                    let _ = reply.send(resp).await;
+                })
+                .detach();
             }
         })
         .detach();

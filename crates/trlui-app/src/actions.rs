@@ -84,6 +84,7 @@ pub fn register_global(state: Entity<AppState>, cx: &mut App) {
         let s = s.clone();
         in_window(cx, move |window, cx| {
             if !window.has_active_dialog(cx) {
+                window.activate_window();
                 install_cli::open(s, window, cx);
             }
         });
@@ -91,6 +92,7 @@ pub fn register_global(state: Entity<AppState>, cx: &mut App) {
     cx.on_action(|_: &About, cx| {
         in_window(cx, |window, cx| {
             if !window.has_active_dialog(cx) {
+                window.activate_window();
                 about::open(window, cx);
             }
         });

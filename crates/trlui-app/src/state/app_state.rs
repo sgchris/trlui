@@ -22,7 +22,7 @@ use trlui_core::ipc::IpcResponse;
 
 use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
 use super::quit::{
-    ProcessGuards, QUIT_DRAIN_CAP, QUIT_KILL_AT, drain_with_deadline,
+    ProcessGuards, QUIT_DRAIN_CAP, QUIT_KILL_AT, drain_with_deadline, refuse_while_quitting,
 };
 use super::registry::{self, ProjectHealth};
 use super::session_entity::{SessionEntity, SessionEvent, SpawnContext};
@@ -657,11 +657,13 @@ impl AppState {
                 .map_err(|e| e.to_string())?
         };
         this.update(cx, |s, cx| {
+            // Quit may have started while Git was resolving the path.
+            refuse_while_quitting(s.quitting)?;
             let mut outcome = None;
             s.update_config(cx, |c| {
                 outcome = Some(registry::apply_open_path(c, &res, registry::same_dir));
             });
-            let Some(o) = outcome else { return };
+            let Some(o) = outcome else { return Ok(()) };
             let (pid, wid) = (o.project_id, o.worktree_id);
             if let Some(h) = s.health.get_mut(&pid) {
                 h.missing = false;
@@ -688,8 +690,9 @@ impl AppState {
                     s.pending_composer_focus = Some(sid);
                 }
             }
+            Ok(())
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?
     }
 
     pub fn handle_open_path(&mut self, path: String, cx: &mut Context<Self>) -> Task<IpcResponse> {
@@ -1160,6 +1163,7 @@ impl AppState {
         wid: &WorktreeId,
         cx: &mut Context<Self>,
     ) -> Option<SessionId> {
+        refuse_while_quitting(self.quitting).ok()?;
         let session = registry::new_empty_session(Utc::now());
         let id = session.id.clone();
         let mut found = false;

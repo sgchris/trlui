@@ -21,6 +21,7 @@ use trlui_core::transcript::{
     read_transcript,
 };
 
+use super::quit::{Cancel, cancellable};
 use super::session_model::{
     ErrorCard, ExitOutcome, ListChange, PromptCard, SpawnPhase, SpawnedAction, TranscriptModel,
     exit_outcome, result_error_text, turn_end_status,
@@ -73,8 +74,8 @@ pub struct SessionEntity {
     started: bool,
     claude_check: Option<ToolCheck>,
     event_task: Option<Task<()>>,
-    /// Dropping it cancels the spawn in progress, which kills the child.
-    spawn_cancel: Option<smol::channel::Sender<()>>,
+    /// Cancels the spawn in progress, which kills the child.
+    spawn_cancel: Option<Cancel>,
     /// Bumped to make the result of an earlier spawn stale.
     spawn_gen: u64,
     /// A process whose stop is still being awaited.
@@ -256,21 +257,12 @@ impl SessionEntity {
             session,
         )
         .with_idle_timeout_minutes(ctx.idle_minutes);
-        let (cancel_tx, cancel_rx) = smol::channel::bounded::<()>(1);
-        self.spawn_cancel = Some(cancel_tx);
+        let (cancel, spawning) = cancellable(ClaudeProcess::spawn(opts));
+        self.spawn_cancel = Some(cancel);
         self.spawn_gen += 1;
         let gen_ = self.spawn_gen;
         // Off the UI thread, so a cancel takes effect even while it is busy quitting.
-        let spawn = cx.background_spawn(async move {
-            smol::future::or(
-                async {
-                    let _ = cancel_rx.recv().await;
-                    None
-                },
-                async { Some(ClaudeProcess::spawn(opts).await) },
-            )
-            .await
-        });
+        let spawn = cx.background_spawn(spawning);
         cx.spawn(async move |this, cx| {
             let Some(result) = spawn.await else { return };
             this.update(cx, |s, cx| {
@@ -670,10 +662,15 @@ impl SessionEntity {
         self.deny_pending_cards(cx);
         self.stopping = true;
         if matches!(self.phase, SpawnPhase::Spawning { .. }) {
+            let cancelled = self.spawn_cancel.take().map(Cancel::cancel);
             self.kill_now();
             self.phase = SpawnPhase::NotRunning;
             self.finish_interrupted(cx);
-            return Task::ready(());
+            // Callers quit or remove the worktree next, so wait for the child's kill.
+            return match cancelled {
+                Some(killed) => cx.background_spawn(killed),
+                None => Task::ready(()),
+            };
         }
         // Taking over an earlier, slower stop applies the new budgets to it.
         let Some(process) = self.process.take().or_else(|| self.stopping_process.clone()) else {
