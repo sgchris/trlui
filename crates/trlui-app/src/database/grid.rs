@@ -1,19 +1,96 @@
-//! The results table's rows, columns and cell texts.
+//! The results table's rows, columns and cell texts, and the block selected in it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, Context, Font, FontStyle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, div,
+    Action, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, Focusable as _, Font,
+    FontStyle, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TextRun, Window, actions, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::table::{Column, TableDelegate, TableState};
+use gpui_component::menu::PopupMenu;
+use gpui_component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{Sizable as _, Size};
 use trlui_db::model::{Cell, Outcome, ResultSet, RunReport};
 
+use super::selection::{CopyAs, GridSelection, Move, copy_text, selected_size};
 use crate::theme::{UI_FONT_SIZE, color, tokens};
+
+/// A key or menu item that moves the selection.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = results_grid, no_json)]
+pub struct MoveSelection {
+    to: Key,
+    extend: bool,
+}
+
+/// [`Move`] before the page size is known.
+#[derive(Clone, Copy, PartialEq)]
+enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    RowStart,
+    RowEnd,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+actions!(
+    results_grid,
+    [SelectAllRows, CopyCells, CopyWithHeaders, CopyAsJson, ClearSelection]
+);
+
+/// Where the grid's keys apply: the table inside it, so they win over its own.
+const CONTEXT: &str = "ResultsGrid > DataTable";
+const ROW_HEIGHT: f32 = 28.0;
+/// Between steps while a drag is past an edge.
+const SCROLL_EVERY: Duration = Duration::from_millis(50);
+/// Text above this size is built in the background.
+const BACKGROUND_COPY: usize = 1_000_000;
+
+/// Call after `gpui_component::init`, so these win over the table's keys.
+pub fn bind_keys(cx: &mut App) {
+    let main = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    let moves = [
+        ("up", Key::Up),
+        ("down", Key::Down),
+        ("left", Key::Left),
+        ("right", Key::Right),
+        ("home", Key::RowStart),
+        ("end", Key::RowEnd),
+        ("pageup", Key::PageUp),
+        ("pagedown", Key::PageDown),
+    ];
+    let mut bindings = Vec::new();
+    for (key, to) in moves {
+        for (key, extend) in [(key.to_string(), false), (format!("shift-{key}"), true)] {
+            bindings.push(KeyBinding::new(key.leak(), MoveSelection { to, extend }, Some(CONTEXT)));
+        }
+    }
+    for (key, to) in [("home", Key::Top), ("end", Key::Bottom)] {
+        for (shift, extend) in [("", false), ("shift-", true)] {
+            let key = format!("{main}-{shift}{key}").leak();
+            bindings.push(KeyBinding::new(key, MoveSelection { to, extend }, Some(CONTEXT)));
+        }
+    }
+    bindings.push(KeyBinding::new(format!("{main}-a").leak(), SelectAllRows, Some(CONTEXT)));
+    bindings.push(KeyBinding::new(format!("{main}-c").leak(), CopyCells, Some(CONTEXT)));
+    bindings.push(KeyBinding::new("escape", ClearSelection, Some(CONTEXT)));
+    cx.bind_keys(bindings);
+}
 
 /// Characters of a cell that are drawn.
 const CELL_CHARS: usize = 300;
@@ -153,6 +230,12 @@ pub struct GridDelegate {
     report: Arc<RunReport>,
     widths: Vec<f32>,
     number_width: f32,
+    selection: GridSelection,
+    /// The left button went down on a cell and hasn't come up.
+    dragging: bool,
+    /// Which way past the grid's edges the drag is.
+    edge: (i8, i8),
+    scroller: Option<Task<()>>,
 }
 
 impl GridDelegate {
@@ -165,10 +248,15 @@ impl GridDelegate {
             _ => (Vec::new(), 0),
         };
         let number_width = (measure(&rows.to_string()) + 2.0 * CELL_PADDING).max(MIN_WIDTH);
+        let selection = GridSelection::new(rows, widths.len());
         Self {
             report,
             widths,
             number_width,
+            selection,
+            dragging: false,
+            edge: (0, 0),
+            scroller: None,
         }
     }
 
@@ -232,6 +320,18 @@ impl TableDelegate for GridDelegate {
         self.widths.get(index).map(|width| px(*width))
     }
 
+    fn context_menu(
+        &mut self,
+        _row_ix: usize,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        menu.menu("Copy", Box::new(CopyCells))
+            .menu("Copy with headers", Box::new(CopyWithHeaders))
+            .menu("Copy as JSON", Box::new(CopyAsJson))
+    }
+
     fn render_th(
         &mut self,
         col_ix: usize,
@@ -260,13 +360,16 @@ impl TableDelegate for GridDelegate {
         row_ix: usize,
         col_ix: usize,
         _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let Some(index) = col_ix.checked_sub(1) else {
-            return boxed()
+            let selector = format!("row-{row_ix}");
+            let number = boxed()
                 .justify_end()
                 .text_color(color(tokens::TEXT_MUTED))
+                .debug_selector(move || selector)
                 .child((row_ix + 1).to_string());
+            return mouse(number, (row_ix, None), cx);
         };
         let set = self.set();
         let cell = set.and_then(|set| set.rows.get(row_ix)?.get(index));
@@ -274,14 +377,258 @@ impl TableDelegate for GridDelegate {
             .and_then(|set| set.columns.get(index))
             .is_some_and(|c| c.numeric);
         let text = cell.map(cell_text).unwrap_or_default();
-        boxed()
+        let selected = self.selection.contains((row_ix, index));
+        let head = selected && self.selection.head() == Some((row_ix, index));
+        let selector = format!("cell-{row_ix}-{index}");
+        let cell = boxed()
+            .relative()
+            .debug_selector(move || selector)
             .when(numeric, |b| b.justify_end())
+            .when(selected, |b| b.bg(color(tokens::SELECTION_BG)))
             .when(matches!(cell, Some(Cell::Null)), |mut b| {
                 b.text_style().font_style = Some(FontStyle::Italic);
                 b.text_color(color(tokens::TEXT_MUTED))
             })
             .child(div().min_w_0().truncate().child(text))
+            .children(head.then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .border_1()
+                    .border_color(color(tokens::ACCENT))
+            }));
+        mouse(cell, (row_ix, Some(index)), cx)
     }
+}
+
+/// Selects with the mouse. A cell without a column is a row's number.
+fn mouse(
+    cell: gpui::Div,
+    (row, col): (usize, Option<usize>),
+    cx: &mut Context<TableState<GridDelegate>>,
+) -> gpui::Div {
+    cell.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+            window.focus(&table.focus_handle(cx), cx);
+            let delegate = table.delegate_mut();
+            let extend = event.modifiers.shift;
+            match col {
+                Some(col) => delegate.selection.click((row, col), extend),
+                None => delegate.selection.click_row(row, extend),
+            }
+            delegate.dragging = true;
+            cx.notify();
+        }),
+    )
+    // A right click keeps a selection it lands in, so the menu copies all of it.
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |table, _, window, cx| {
+            window.focus(&table.focus_handle(cx), cx);
+            let selection = &mut table.delegate_mut().selection;
+            match col {
+                Some(col) if !selection.contains((row, col)) => selection.click((row, col), false),
+                None if !selection.contains((row, 0)) => selection.click_row(row, false),
+                _ => {}
+            }
+            cx.notify();
+        }),
+    )
+    .on_mouse_move(cx.listener(move |table, _: &MouseMoveEvent, _, cx| {
+        let delegate = table.delegate_mut();
+        if delegate.dragging {
+            let col = col.or_else(|| delegate.selection.head().map(|(_, col)| col));
+            delegate.selection.drag_to((row, col.unwrap_or(0)));
+            cx.notify();
+        }
+    }))
+}
+
+/// Keep the cell keys move from in view.
+fn reveal(table: &mut TableState<GridDelegate>, cx: &mut Context<TableState<GridDelegate>>) {
+    if let Some((row, col)) = table.delegate().selection.head() {
+        table
+            .vertical_scroll_handle
+            .scroll_to_item(row, ScrollStrategy::Nearest);
+        table.scroll_to_col(col + 1, cx);
+    }
+    cx.notify();
+}
+
+fn press(table: &mut TableState<GridDelegate>, key: &MoveSelection, cx: &mut Context<TableState<GridDelegate>>) {
+    let page = table.visible_range().rows().len().saturating_sub(1).max(1);
+    let to = match key.to {
+        Key::Up => Move::Up,
+        Key::Down => Move::Down,
+        Key::Left => Move::Left,
+        Key::Right => Move::Right,
+        Key::RowStart => Move::RowStart,
+        Key::RowEnd => Move::RowEnd,
+        Key::PageUp => Move::PageUp(page),
+        Key::PageDown => Move::PageDown(page),
+        Key::Top => Move::Top,
+        Key::Bottom => Move::Bottom,
+    };
+    table.delegate_mut().selection.step(to, key.extend);
+    reveal(table, cx);
+}
+
+fn copy(table: &mut TableState<GridDelegate>, how: CopyAs, cx: &mut Context<TableState<GridDelegate>>) {
+    let delegate = table.delegate();
+    let Some(set) = delegate.set() else {
+        return;
+    };
+    let selection = delegate.selection;
+    if selected_size(set, &selection) <= BACKGROUND_COPY {
+        if let Some(text) = copy_text(set, &selection, how) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        return;
+    }
+    let report = delegate.report.clone();
+    let text = cx.background_spawn(async move {
+        match &report.outcome {
+            Outcome::Rows(set) => copy_text(set, &selection, how),
+            _ => None,
+        }
+    });
+    cx.spawn(async move |_, cx| {
+        if let Some(text) = text.await {
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+        }
+    })
+    .detach();
+}
+
+impl GridDelegate {
+    /// One row and column towards the edge the drag is past.
+    fn scroll_drag(&mut self) -> bool {
+        let Some((row, col)) = self.selection.head() else {
+            return false;
+        };
+        let (x, y) = self.edge;
+        if !self.dragging || (x, y) == (0, 0) {
+            return false;
+        }
+        let shift = |at: usize, by: i8| at.saturating_add_signed(by.into());
+        self.selection.drag_to((shift(row, y), shift(col, x)));
+        true
+    }
+}
+
+/// Follow a drag anywhere, also outside the window, and scroll past the edges.
+fn drag_moved(
+    table: &mut TableState<GridDelegate>,
+    at: Point<Pixels>,
+    pressed: Option<MouseButton>,
+    bounds: Bounds<Pixels>,
+    cx: &mut Context<TableState<GridDelegate>>,
+) {
+    let delegate = table.delegate_mut();
+    if !delegate.dragging {
+        return;
+    }
+    if pressed != Some(MouseButton::Left) {
+        end_drag(table);
+        return;
+    }
+    let past = |at: Pixels, from: Pixels, to: Pixels| match () {
+        () if at < from => -1,
+        () if at > to => 1,
+        () => 0,
+    };
+    delegate.edge = (
+        past(at.x, bounds.left() + px(delegate.number_width), bounds.right()),
+        // The header takes the first row's height.
+        past(at.y, bounds.top() + px(ROW_HEIGHT), bounds.bottom()),
+    );
+    if delegate.edge == (0, 0) {
+        delegate.scroller = None;
+    } else if delegate.scroller.is_none() {
+        delegate.scroller = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SCROLL_EVERY).await;
+                let scrolled = this.update(cx, |table, cx| {
+                    let scrolled = table.delegate_mut().scroll_drag();
+                    if scrolled {
+                        reveal(table, cx);
+                    }
+                    scrolled
+                });
+                if !matches!(scrolled, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+}
+
+fn end_drag(table: &mut TableState<GridDelegate>) {
+    let delegate = table.delegate_mut();
+    delegate.dragging = false;
+    delegate.edge = (0, 0);
+    delegate.scroller = None;
+}
+
+/// The table with its keys and the selection's mouse handling.
+pub fn grid(table: &Entity<TableState<GridDelegate>>) -> impl IntoElement {
+    let rows = DataTable::new(table)
+        .stripe(true)
+        .bordered(false)
+        .with_size(Size::Size(px(ROW_HEIGHT)));
+    let dragged = table.clone();
+    let tracker = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let table = dragged.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() {
+                    table.update(cx, |table, cx| {
+                        drag_moved(table, event.position, event.pressed_button, bounds, cx)
+                    });
+                }
+            });
+            let table = dragged.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.bubble() && event.button == MouseButton::Left {
+                    table.update(cx, |table, _| end_drag(table));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full();
+    let on = |how| {
+        let table = table.clone();
+        move |cx: &mut App| table.update(cx, |table, cx| copy(table, how, cx))
+    };
+    let (plain, headers, json) = (on(CopyAs::Plain), on(CopyAs::WithHeaders), on(CopyAs::Json));
+    let (moved, all, cleared) = (table.clone(), table.clone(), table.clone());
+    div()
+        .size_full()
+        .relative()
+        .key_context("ResultsGrid")
+        .on_action(move |key: &MoveSelection, _, cx| {
+            moved.update(cx, |table, cx| press(table, key, cx));
+        })
+        .on_action(move |_: &SelectAllRows, _, cx| {
+            all.update(cx, |table, cx| {
+                table.delegate_mut().selection.all();
+                cx.notify();
+            });
+        })
+        .on_action(move |_: &ClearSelection, _, cx| {
+            cleared.update(cx, |table, cx| {
+                table.delegate_mut().selection.clear();
+                cx.notify();
+            });
+        })
+        .on_action(move |_: &CopyCells, _, cx| plain(cx))
+        .on_action(move |_: &CopyWithHeaders, _, cx| headers(cx))
+        .on_action(move |_: &CopyAsJson, _, cx| json(cx))
+        .child(rows)
+        .child(tracker)
 }
 
 #[cfg(test)]

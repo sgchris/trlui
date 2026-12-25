@@ -9,6 +9,7 @@ pub mod login_dialog;
 pub mod results;
 pub mod run;
 pub mod screen;
+pub mod selection;
 pub mod session;
 pub mod state;
 pub mod top_bar;

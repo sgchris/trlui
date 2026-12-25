@@ -73,6 +73,7 @@ fn main() {
         actions::bind_keys(cx);
         shell::bind_keys(cx);
         database::editor::bind_keys(cx);
+        database::grid::bind_keys(cx);
         // After every binding, so menu items show their keys.
         platform::install_menus(cx);
 

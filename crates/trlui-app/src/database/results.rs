@@ -8,17 +8,16 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::EditorState;
-use gpui_component::table::{DataTable, TableState};
-use gpui_component::{Sizable as _, Size, h_flex, v_flex};
+use gpui_component::table::TableState;
+use gpui_component::{h_flex, v_flex};
 use trlui_db::model::{DbError, Outcome, RunReport};
 
-use super::grid::GridDelegate;
+use super::grid::{GridDelegate, grid};
 use super::run::{elapsed_text, outcome_text};
 use super::session::{Activity, ConnState, DbSession};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 
 const BAR_HEIGHT: f32 = 32.0;
-const ROW_HEIGHT: f32 = 28.0;
 
 pub enum ResultsEvent {
     /// Put the editor's caret at this byte.
@@ -87,7 +86,7 @@ impl ResultsView {
                 .sortable(false)
                 .col_selectable(false)
                 .row_selectable(false)
-                .cell_selectable(true)
+                .cell_selectable(false)
                 .row_header(false)
         });
         self.table = Some((report.clone(), table.clone()));
@@ -197,13 +196,9 @@ impl ResultsView {
                 };
                 let empty = set.rows.is_empty();
                 let table = self.table(&report, window, cx);
-                let grid = DataTable::new(&table)
-                    .stripe(true)
-                    .bordered(false)
-                    .with_size(Size::Size(px(ROW_HEIGHT)));
                 v_flex()
                     .size_full()
-                    .child(div().flex_1().min_h_0().child(grid))
+                    .child(div().flex_1().min_h_0().child(grid(&table)))
                     .children(empty.then(|| {
                         div()
                             .debug_selector(|| "no-rows".into())
@@ -234,7 +229,7 @@ impl Render for ResultsView {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui::TestAppContext;
+    use gpui::{Entity, TestAppContext};
 
     use super::*;
     use crate::database::test_support::sqlite;
@@ -276,5 +271,158 @@ mod tests {
         run(cx, "select nope from t");
         assert!(cx.debug_bounds("query-error").is_some());
         assert!(cx.debug_bounds("header-some_column").is_none());
+    }
+
+    struct Grid<'a> {
+        session: Entity<DbSession>,
+        cx: &'a mut gpui::VisualTestContext,
+        _dir: tempfile::TempDir,
+    }
+
+    /// The results of `select`, drawn and with the grid's keys bound.
+    fn grid<'a>(cx: &'a mut TestAppContext, select: &str) -> Grid<'a> {
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::database::grid::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config = sqlite("a", dir.path().join("a.db"));
+        let tmp = dir.path().join("tmp");
+        let session = cx.new(|cx| DbSession::new(config, tmp, cx));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ResultsView::new(session.clone(), window, cx));
+            gpui_component::Root::new(view, window, cx)
+        });
+        let mut grid = Grid {
+            session,
+            cx,
+            _dir: dir,
+        };
+        grid.run(select);
+        grid
+    }
+
+    const SELECT: &str = "select 1 as a, 'x' as b union all select 2, 'y' union all select 3, 'z'";
+
+    impl Grid<'_> {
+        fn draw(&mut self) {
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.cx.run_until_parked();
+        }
+
+        fn run(&mut self, sql: &str) {
+            self.session.update(self.cx, |s, cx| s.run_now(sql.into(), 0, cx));
+            let started = Instant::now();
+            loop {
+                self.draw();
+                if self
+                    .session
+                    .read_with(self.cx, |s, _| matches!(s.activity(), Activity::Idle))
+                {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            self.draw();
+        }
+
+        fn at(&mut self, selector: &'static str) -> gpui::Point<gpui::Pixels> {
+            self.cx.debug_bounds(selector).expect(selector).center()
+        }
+
+        fn click(&mut self, selector: &'static str, modifiers: gpui::Modifiers) {
+            let at = self.at(selector);
+            self.cx.simulate_click(at, modifiers);
+            self.draw();
+        }
+
+        fn drag(&mut self, from: &'static str, to: &'static str) {
+            let (from, to) = (self.at(from), self.at(to));
+            let none = gpui::Modifiers::default();
+            self.cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+            self.draw();
+            self.cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+            self.draw();
+            self.cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+            self.draw();
+        }
+
+        fn press(&mut self, key: &str) {
+            self.cx.simulate_keystrokes(key);
+            self.draw();
+        }
+
+        fn copied(&mut self) -> String {
+            self.cx
+                .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+                .unwrap_or_default()
+        }
+    }
+
+    const COPY: &str = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    const ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
+    #[gpui::test]
+    fn cells_are_selected_by_click_drag_and_keys(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        g.click("cell-1-1", none);
+        g.press(COPY);
+        assert_eq!(g.copied(), "y");
+        g.press("shift-left");
+        g.press("shift-down");
+        g.press(COPY);
+        assert_eq!(g.copied(), "2\ty\n3\tz".replace('\n', line_end()));
+        g.drag("cell-0-0", "cell-1-1");
+        g.press(COPY);
+        assert_eq!(g.copied(), "1\tx\n2\ty".replace('\n', line_end()));
+        g.click("cell-2-0", gpui::Modifiers::shift());
+        g.press(COPY);
+        assert_eq!(g.copied(), "1\n2\n3".replace('\n', line_end()));
+    }
+
+    /// The line ending `tsv` writes.
+    fn line_end() -> &'static str {
+        let row = [trlui_db::model::Cell::Null];
+        match trlui_db::export::tsv(None, &[&row, &row]).as_str() {
+            "\r\n" => "\r\n",
+            _ => "\n",
+        }
+    }
+
+    #[gpui::test]
+    fn rows_are_selected_by_their_numbers_and_all_by_key(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        g.drag("row-1", "row-2");
+        g.press(COPY);
+        assert_eq!(g.copied(), "2\ty\n3\tz".replace('\n', line_end()));
+        g.press(ALL);
+        g.press(COPY);
+        assert_eq!(g.copied(), "1\tx\n2\ty\n3\tz".replace('\n', line_end()));
+        g.press("escape");
+        g.cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into())));
+        g.press(COPY);
+        assert_eq!(g.copied(), "kept");
+    }
+
+    #[gpui::test]
+    fn large_copies_are_built_in_the_background(cx: &mut TestAppContext) {
+        let mut g = grid(cx, "select printf('%.*c', 2000000, 'x') as big");
+        g.click("cell-0-0", gpui::Modifiers::default());
+        g.press(COPY);
+        assert_eq!(g.copied().len(), 2_000_000);
     }
 }
