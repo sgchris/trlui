@@ -215,6 +215,18 @@ pub(crate) async fn wait_until(timeout: Duration, cond: impl Fn() -> bool) -> bo
     }
 }
 
+/// Kills the child if `spawn` is dropped before the handshake succeeds.
+struct SpawnGuard(Option<Arc<Inner>>);
+
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if let Some(inner) = &self.0 {
+            inner.set_intent(ExitIntent::Stop);
+            shutdown::hard_kill(inner);
+        }
+    }
+}
+
 /// Handle to one running `claude` process. Dropping it closes stdin, so the
 /// process exits on its own; use [`ClaudeProcess::stop`] for a bounded stop.
 pub struct ClaudeProcess {
@@ -229,6 +241,7 @@ impl Drop for ClaudeProcess {
 
 impl ClaudeProcess {
     /// Spawn, run the `initialize` handshake, and start the idle timer.
+    /// Dropping the future before it resolves kills the child and its group.
     pub async fn spawn(
         opts: SpawnOptions,
     ) -> Result<(ClaudeProcess, Receiver<ClaudeEvent>), ClaudeError> {
@@ -291,6 +304,7 @@ impl ClaudeProcess {
         .detach();
         smol::spawn(idle_task(inner.clone(), idle_rx, opts.idle_timeout)).detach();
 
+        let mut guard = SpawnGuard(Some(inner.clone()));
         let process = ClaudeProcess { inner };
         let _ = process
             .inner
@@ -313,6 +327,7 @@ impl ClaudeProcess {
                 shutdown::hard_kill(&process.inner);
                 wait_until(Duration::from_secs(2), || process.inner.has_exited()).await;
             }
+            guard.0 = None;
             return Err(if exited_early {
                 ClaudeError::ExitedEarly {
                     stderr_tail: process.inner.stderr_tail(),
@@ -322,6 +337,7 @@ impl ClaudeProcess {
             });
         }
         process.inner.idle(IdleCmd::Start);
+        guard.0 = None;
         Ok((process, events_rx))
     }
 
@@ -393,6 +409,12 @@ impl ClaudeProcess {
     /// Write an arbitrary line to stdin (diagnostics and protocol probing).
     pub fn send_raw(&self, line: String) -> Result<(), ClaudeError> {
         self.inner.send_line(line)
+    }
+
+    /// Kill the process (and its group on Unix) at once, without blocking.
+    pub fn kill_now(&self) {
+        self.inner.set_intent(ExitIntent::Stop);
+        shutdown::hard_kill(&self.inner);
     }
 
     /// Bounded stop with escalation (§11.1).

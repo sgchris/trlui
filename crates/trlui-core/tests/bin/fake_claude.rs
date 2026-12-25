@@ -8,6 +8,7 @@
 //! Each prompt's first word picks the turn scenario (see `run_turn`).
 //! `FAKE_CLAUDE_ARGS_FILE` gets one line of arguments per spawn;
 //! `FAKE_CLAUDE_LOG` gets one line per received message;
+//! `FAKE_CLAUDE_SELF_PID_FILE` receives this process's own pid at startup;
 //! `FAKE_CLAUDE_PID_FILE` receives the pid of the `hang` scenario's grandchild.
 
 use std::io::{BufRead, Write};
@@ -241,6 +242,7 @@ impl Fake {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     append("FAKE_CLAUDE_ARGS_FILE", &args.join(" "));
+    append("FAKE_CLAUDE_SELF_PID_FILE", &std::process::id().to_string());
     let mode = std::env::var("FAKE_CLAUDE_MODE").unwrap_or_default();
     if mode == "exit_early" {
         eprintln!("Error: Not logged in");

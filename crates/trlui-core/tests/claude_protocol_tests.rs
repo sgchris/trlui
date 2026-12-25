@@ -387,6 +387,28 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 #[cfg(unix)]
+async fn wait_for_pid(path: &Path) -> i32 {
+    for _ in 0..100 {
+        if let Some(pid) = std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse().ok()) {
+            return pid;
+        }
+        smol::Timer::after(Duration::from_millis(50)).await;
+    }
+    panic!("no pid in {}", path.display());
+}
+
+#[cfg(unix)]
+async fn wait_dead(pid: i32) -> bool {
+    for _ in 0..100 {
+        if !pid_alive(pid) {
+            return true;
+        }
+        smol::Timer::after(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[cfg(unix)]
 #[test]
 fn unresponsive_process_group_is_killed() {
     run(async {
@@ -395,31 +417,14 @@ fn unresponsive_process_group_is_killed() {
         p.send_prompt("hang now").unwrap();
         until(&rx, |e| matches!(e, ClaudeEvent::Message(Incoming::TextDelta { .. }))).await;
         // Wait for the SIGTERM-ignoring grandchild to record its pid.
-        let pidfile = h.file("pid.txt");
-        let mut pid = None;
-        for _ in 0..100 {
-            if let Some(n) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
-                pid = Some(n);
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(50)).await;
-        }
-        let grandchild = pid.expect("grandchild pid");
+        let grandchild = wait_for_pid(&h.file("pid.txt")).await;
         assert!(pid_alive(grandchild));
 
         let out = p.stop(tiny_budgets()).await;
         assert!(out.had_turn && !out.turn_ended_with_result);
         assert!(matches!(out.stage, StopStage::Terminated | StopStage::Killed), "{out:?}");
 
-        let mut dead = false;
-        for _ in 0..100 {
-            if !pid_alive(grandchild) {
-                dead = true;
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(50)).await;
-        }
-        assert!(dead, "grandchild {grandchild} survived the group kill");
+        assert!(wait_dead(grandchild).await, "grandchild {grandchild} survived the group kill");
         let evs = until(&rx, is_exit).await;
         assert_eq!(exit_info(&evs).intent, ExitIntent::Stop);
         assert!(!exit_info(&evs).success);
@@ -543,5 +548,34 @@ fn missing_binary_is_a_spawn_error() {
         opts.claude_path = h.file("no-such-claude");
         let err = ClaudeProcess::spawn(opts).await.err().expect("must fail");
         assert!(matches!(err, ClaudeError::Spawn(_)), "{err:?}");
+    });
+}
+
+#[test]
+fn kill_now_ends_a_hung_turn_quickly() {
+    run(async {
+        let h = Harness::new();
+        let (p, rx) = h.spawn().await;
+        p.send_prompt("hang now").unwrap();
+        until(&rx, |e| matches!(e, ClaudeEvent::Message(Incoming::TextDelta { .. }))).await;
+        let t = std::time::Instant::now();
+        p.kill_now();
+        let evs = until(&rx, is_exit).await;
+        assert_eq!(exit_info(&evs).intent, ExitIntent::Stop);
+        assert!(t.elapsed() < Duration::from_secs(2));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn dropping_spawn_future_kills_child() {
+    run(async {
+        let h = Harness::new();
+        let mut opts = h.opts(Some("no_handshake"), SessionArg::New(ClaudeSessionId::new()));
+        opts.env.insert("FAKE_CLAUDE_SELF_PID_FILE".into(), h.file("self.txt").display().to_string());
+        let task = smol::spawn(ClaudeProcess::spawn(opts));
+        let pid = wait_for_pid(&h.file("self.txt")).await;
+        drop(task);
+        assert!(wait_dead(pid).await, "child {pid} survived a cancelled spawn");
     });
 }
