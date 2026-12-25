@@ -188,14 +188,14 @@ impl DbState {
         if self.locked.is_some() {
             return;
         }
+        // Another target needs another connection.
+        if self.connection(&config.id).is_some_and(|c| c.target != config.target) {
+            self.close(&config.id, cx);
+        }
         match self.file.connections.iter_mut().find(|c| c.id == config.id) {
             Some(old) => {
                 config.caret = old.caret;
                 config.scroll_line = old.scroll_line;
-                // Another target needs another connection.
-                if old.target != config.target {
-                    self.sessions.remove(&config.id);
-                }
                 *old = config;
             }
             None => self.file.connections.push(config),
@@ -209,7 +209,7 @@ impl DbState {
         if self.locked.is_some() || self.connection(id).is_none() {
             return;
         }
-        self.sessions.remove(id);
+        self.close(id, cx);
         self.queries.get_mut().remove(id);
         self.failing.remove(&Key::Query(id.clone()));
         self.file.connections.retain(|c| &c.id != id);
@@ -241,9 +241,18 @@ impl DbState {
         self.sessions.get(id).cloned()
     }
 
+    /// Close one connection, stopping what it runs.
+    fn close(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+        if let Some(session) = self.sessions.remove(id) {
+            session.update(cx, |s, cx| s.disconnect(cx));
+        }
+    }
+
     /// Close every connection.
-    pub fn drop_sessions(&mut self) {
-        self.sessions.clear();
+    pub fn drop_sessions(&mut self, cx: &mut Context<Self>) {
+        for (_, session) in self.sessions.drain() {
+            session.update(cx, |s, cx| s.disconnect(cx));
+        }
     }
 
     /// The connection's query text, read from its file once.

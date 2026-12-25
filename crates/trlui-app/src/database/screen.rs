@@ -49,12 +49,12 @@ impl Screen for DatabaseScreen {
     }
 
     fn shutdown(&self, cx: &mut App) -> Task<()> {
-        self.db.update(cx, |db, _| db.drop_sessions());
+        self.db.update(cx, |db, cx| db.drop_sessions(cx));
         Task::ready(())
     }
 
     fn kill(&self, cx: &mut App) {
-        self.db.update(cx, |db, _| db.drop_sessions());
+        self.db.update(cx, |db, cx| db.drop_sessions(cx));
     }
 
     fn flush(&self, cx: &mut App) {
