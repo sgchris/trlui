@@ -236,14 +236,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_inserts_the_table_and_enter_inserts_a_line(cx: &mut TestAppContext) {
+    fn tab_and_enter_insert_the_table(cx: &mut TestAppContext) {
         let mut f = open(cx);
         f.type_text("select * from cus");
         f.press("enter");
-        assert_eq!(f.text(), "select * from cus\n");
+        assert_eq!(f.text(), "select * from customers");
         assert!(f.list().is_empty());
+        // With the list closed, Enter is a new line.
+        f.press("enter");
+        assert_eq!(f.text(), "select * from customers\n");
         f.press("backspace");
-        f.type_text("t");
+        f.press("backspace");
+        f.type_text("s");
         f.press("tab");
         assert_eq!(f.text(), "select * from customers");
         assert!(f.list().is_empty());

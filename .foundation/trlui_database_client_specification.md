@@ -208,7 +208,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | Key | Action |
 | :--- | :--- |
 | `Ctrl+Enter` (`Cmd+Enter` on macOS) | Run the query at the caret |
-| `Enter` | New line, always. If suggestions are open, they close and nothing is inserted |
+| `Enter` | Accept the highlighted suggestion. With no suggestions open, new line |
 | `Tab` | Accept the highlighted suggestion. With no suggestions open, indent |
 | `Up` / `Down` | Move through suggestions while they are open |
 | `Ctrl+Space` | Show suggestions |
@@ -216,7 +216,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | Deleting inside a word | The suggestions follow, opening if they were closed |
 | `Ctrl+.` (`Cmd+.`) | Stop the running query |
 
-The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds both keys in a deeper key context for this editor: with the list open, `Tab` passes the component's accept action to `route_overlay_action`, and indents if that reports nothing open; `Enter` calls `dismiss_completion_overlay` and then inserts a line.
+The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds both keys in a deeper key context for this editor: each passes the component's accept action to `route_overlay_action`; if that reports nothing open, `Tab` indents and `Enter` inserts a line.
 
 ### 5.2 Syntax highlighting
 - **Each query is coloured on its own.** An unfinished or invalid query never affects the ones around it. Here both lines are coloured correctly:
@@ -332,7 +332,7 @@ An error replaces the previous result. A success after a schema-changing query a
 ### 7.1 When they appear
 - While typing a word; right after `.`; after the space following `FROM`, `JOIN`, `UPDATE`, `INTO` or `TABLE`; and on `Ctrl+Space`.
 - Never inside a string or comment.
-- The first item is highlighted, so `Tab` alone accepts it. `Enter` never accepts (§5.1).
+- The first item is highlighted, so `Tab` or `Enter` alone accepts it (§5.1).
 
 ### 7.2 What is suggested
 Only the current query's tokens are used, including those after the caret, so `SELECT | FROM orders` suggests the columns of `orders`. Half-written SQL is normal, so this is a token scan and not a full parser.
@@ -522,7 +522,7 @@ Made in the same commits as the code:
 - **Export:** quoting, `NULL` versus empty, big numbers, repeated names, and cancel leaving an existing file intact.
 - **Store:** round trip, corrupt file, newer version untouched, file mode on Unix, `save_password` off leaves no password in the file, and no password in `Debug` output, errors or logs.
 - **Login:** no username and no password; username only; a rejected login; and `PGPASSWORD` set in the environment being ignored.
-- **UI (`gpui` tests):** `Tab` accepts and `Enter` doesn't; switching among two PostgreSQL and two SQLite connections restores each text; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
+- **UI (`gpui` tests):** `Tab` and `Enter` accept; switching among two PostgreSQL and two SQLite connections restores each text; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
 
 Tests use `TrluiPaths::from_base` and never touch `~/.trlui/`.
 
@@ -561,7 +561,7 @@ Four tasks in `.tasks/`, each with its own plan and tests:
 ## 16. Decisions
 | # | Topic | Decision | Status |
 | :--- | :--- | :--- | :--- |
-| 1 | Keys | `Ctrl+Enter` / `Cmd+Enter` runs, `Enter` is a new line, `Tab` accepts a suggestion (§5.1) | Confirmed |
+| 1 | Keys | `Ctrl+Enter` / `Cmd+Enter` runs; `Tab` and `Enter` accept a suggestion; `Enter` is otherwise a new line (§5.1) | Confirmed |
 | 2 | Query text | One text per connection, restored on return; several connections of one type (§4.1, §5) | Confirmed |
 | 3 | Large results | Show the first 500 rows; download always saves all (§6.5, §8.5) | Confirmed |
 | 4 | Writing queries | Ask before every query that writes, showing it (§6.4) | Confirmed |

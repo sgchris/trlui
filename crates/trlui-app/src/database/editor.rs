@@ -23,9 +23,14 @@ use super::completion::SqlCompletion;
 use super::state::DbState;
 use crate::theme::{color, tokens};
 
-actions!(database, [RunQuery, StopQuery, NewLine, AcceptOrIndent]);
+actions!(database, [RunQuery, StopQuery, AcceptOrNewLine, AcceptOrIndent]);
 
 const CONTEXT: &str = "SqlEditor";
+/// The component's own key, for accepting a suggestion and for a new line.
+const ENTER: Enter = Enter {
+    secondary: false,
+    shift: false,
+};
 /// The component's own input, inside this editor.
 const INPUT_CONTEXT: &str = "SqlEditor > Input";
 /// Where `StopQuery` applies; deeper than the app-wide `Ctrl+.`.
@@ -41,7 +46,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(run, RunQuery, Some(INPUT_CONTEXT)),
         KeyBinding::new(run, RunQuery, Some(SCREEN_CONTEXT)),
-        KeyBinding::new("enter", NewLine, Some(INPUT_CONTEXT)),
+        KeyBinding::new("enter", AcceptOrNewLine, Some(INPUT_CONTEXT)),
         KeyBinding::new("tab", AcceptOrIndent, Some(INPUT_CONTEXT)),
         KeyBinding::new("ctrl-space", ShowCompletions, Some(INPUT_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(SCREEN_CONTEXT)),
@@ -289,6 +294,12 @@ impl SqlEditor {
         editor
     }
 
+    /// Take the highlighted suggestion, if the list is open.
+    fn accept_suggestion(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.state
+            .update(cx, |s, cx| s.route_overlay_action(Box::new(ENTER), window, cx))
+    }
+
     pub fn state(&self) -> &Entity<EditorState> {
         &self.state
     }
@@ -366,23 +377,14 @@ impl Render for SqlEditor {
             .min_h(px(0.0))
             .key_context(CONTEXT)
             .on_action(cx.listener(|_, _: &RunQuery, _, cx| cx.emit(SqlEditorEvent::Run)))
-            .on_action(cx.listener(|this, _: &NewLine, window, cx| {
-                this.state.update(cx, |s, cx| s.dismiss_completion_overlay(cx));
-                let enter = Enter {
-                    secondary: false,
-                    shift: false,
-                };
-                window.dispatch_action(Box::new(enter), cx);
+            .on_action(cx.listener(|this, _: &AcceptOrNewLine, window, cx| {
+                if !this.accept_suggestion(window, cx) {
+                    this.state.update(cx, |s, cx| s.dismiss_completion_overlay(cx));
+                    window.dispatch_action(Box::new(ENTER), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &AcceptOrIndent, window, cx| {
-                let accept = Enter {
-                    secondary: false,
-                    shift: false,
-                };
-                let accepted = this
-                    .state
-                    .update(cx, |s, cx| s.route_overlay_action(Box::new(accept), window, cx));
-                if !accepted {
+                if !this.accept_suggestion(window, cx) {
                     window.dispatch_action(Box::new(IndentInline), cx);
                 }
             }))
@@ -596,21 +598,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_accepts_enter_does_not(cx: &mut TestAppContext) {
+    fn tab_and_enter_accept(cx: &mut TestAppContext) {
         let mut f = open(cx, "", 0);
         let editor = f.editor.clone();
         f.cx.update(|_, cx| {
             let state = editor.read(cx).state().clone();
             state.update(cx, |s, _| s.lsp_mut().completion_provider = Some(Rc::new(Stub)));
         });
-        f.type_text("SEL");
-        f.press("enter");
-        assert_eq!(f.text(), "SEL\n");
-        f.type_text("SEL");
-        f.press("tab");
         // What the accepted item replaces is up to the provider.
-        let text = f.text();
-        assert!(text.starts_with("SEL\n") && text.ends_with("SELECT"), "{text:?}");
+        for key in ["enter", "tab"] {
+            let before = f.text();
+            f.type_text("SEL");
+            f.press(key);
+            let text = f.text();
+            assert!(text.starts_with(&before) && text.ends_with("SELECT"), "{key}: {text:?}");
+            assert!(!text.ends_with('\n'), "{key}: {text:?}");
+        }
     }
 
     #[gpui::test]
