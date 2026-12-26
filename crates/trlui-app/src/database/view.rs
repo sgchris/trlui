@@ -23,7 +23,7 @@ use super::results::{ResultsEvent, ResultsView};
 use super::run::grouped;
 use super::session::{Activity, ConnState, DbSession, Exported, RunRequest};
 use super::state::DbState;
-use crate::shell::confirm::{ConfirmSpec, open_confirm};
+use crate::shell::confirm::{ConfirmSpec, open_confirm, open_query_confirm};
 use crate::theme::{color, tokens};
 use crate::ui::icon;
 
@@ -159,17 +159,20 @@ impl DatabaseView {
             sql,
             start,
             question,
+            destructive,
         } = request
         {
-            open_confirm(
+            let label = if destructive { "Run anyway" } else { "Run query" };
+            open_query_confirm(
                 ConfirmSpec {
                     title: "Run this query?".into(),
                     body: question.into(),
                     items: vec![],
-                    confirm_label: "Run anyway".into(),
-                    destructive: true,
+                    confirm_label: label.into(),
+                    destructive,
                     focus_cancel: true,
                 },
+                sql.clone().into(),
                 move |_, cx| {
                     session.update(cx, |s, cx| s.run_now(sql.clone(), start, cx));
                 },
@@ -729,6 +732,18 @@ mod tests {
             assert!(matches!(s.activity(), Activity::Idle));
             assert!(s.last().is_none());
         });
+    }
+
+    #[gpui::test]
+    fn the_confirmation_shows_the_query(cx: &mut TestAppContext) {
+        let mut f = open(cx, "insert into t values (1)");
+        f.shown();
+        f.wait(connected);
+        let view = f.view.clone();
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.run(window, cx)));
+        f.draw();
+        assert!(f.dialog_open());
+        assert!(f.cx.debug_bounds("confirm-query").is_some());
     }
 
     #[gpui::test]

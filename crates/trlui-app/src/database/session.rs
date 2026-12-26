@@ -74,6 +74,8 @@ pub enum RunRequest {
         sql: String,
         start: usize,
         question: String,
+        /// Drops, empties or changes every row.
+        destructive: bool,
     },
     Refused(&'static str),
 }
@@ -231,7 +233,7 @@ impl DbSession {
         self.abandon(cx);
     }
 
-    /// Run the query at the caret, asking first about one that destroys data.
+    /// Run the query at the caret, asking first about one that writes.
     pub fn request_run(&mut self, text: &str, caret: usize, cx: &mut Context<Self>) -> RunRequest {
         self.message = None;
         if self.closing {
@@ -247,12 +249,19 @@ impl DbSession {
         };
         let start = statement.sql.start;
         let sql = text[statement.sql].to_string();
-        if let Some(destructive) = classify(&sql, self.config.dialect()).destructive {
+        let class = classify(&sql, self.config.dialect());
+        if class.writes || class.destructive.is_some() {
             cx.notify();
+            let destructive = class.destructive.is_some();
+            let question = class.destructive.map_or_else(
+                || "This query changes the database. Run it?".to_string(),
+                |d| d.question(),
+            );
             return RunRequest::Confirm {
                 sql,
                 start,
-                question: destructive.question(),
+                question,
+                destructive,
             };
         }
         self.run_now(sql, start, cx);
@@ -885,6 +894,7 @@ mod tests {
             sql,
             start,
             question,
+            destructive: true,
         } = asked
         else {
             panic!("no question: {asked:?}");
@@ -897,6 +907,29 @@ mod tests {
         wait(cx, &s, idle);
         run(cx, &s, "select x from t");
         assert_eq!(rows(cx, &s), 0);
+    }
+
+    #[gpui::test]
+    fn every_write_asks_first(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "create table t (x)");
+        for sql in [
+            "insert into t values (1)",
+            "update t set x = 2 where x = 1",
+            "delete from t where x = 2",
+            "alter table t add y",
+        ] {
+            let asked = s.update(cx, |s, cx| s.request_run(sql, 0, cx));
+            assert!(
+                matches!(&asked, RunRequest::Confirm { question, destructive: false, .. }
+                    if question == "This query changes the database. Run it?"),
+                "{sql}: {asked:?}"
+            );
+        }
+        let read = s.update(cx, |s, cx| s.request_run("select x from t", 0, cx));
+        assert_eq!(read, RunRequest::Started);
+        wait(cx, &s, idle);
     }
 
     #[gpui::test]

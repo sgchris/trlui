@@ -278,7 +278,10 @@ Decided from tokens, ignoring strings, comments and quoted identifiers:
 A `SELECT` can call a function that writes. Trlui can't detect that, so downloading a cut result would call it again. The button's tooltip then says "Runs the query again to save every row".
 
 ### 6.4 Safety
-- Destructive queries ask first: "This deletes every row in `orders`. Run it?", with **Run anyway** and **Cancel**. **Cancel** has the focus.
+- Every query that writes asks first, showing the query. A long one is cut with `...`, and a tooltip shows all of it. **Cancel** has the focus.
+  - A destructive one says what it does, "This deletes every row in `orders`. Run it?", with **Run anyway**.
+  - Any other says "This query changes the database. Run it?", with **Run query**.
+  - A statement not known to only read counts as writing. Reads, transaction commands, `SET` and reading `PRAGMA`s don't ask. A `SELECT` that calls a writing function can't be detected.
 - **Read-only connections** open SQLite in read-only mode, and set `default_transaction_read_only=on` for PostgreSQL. The database reports the error. This guards against accidents; it isn't a permission system, since a PostgreSQL user can turn the setting off with SQL.
 
 ### 6.5 Execution
@@ -561,7 +564,7 @@ Four tasks in `.tasks/`, each with its own plan and tests:
 | 1 | Keys | `Ctrl+Enter` / `Cmd+Enter` runs, `Enter` is a new line, `Tab` accepts a suggestion (§5.1) | Confirmed |
 | 2 | Query text | One text per connection, restored on return; several connections of one type (§4.1, §5) | Confirmed |
 | 3 | Large results | Show the first 500 rows; download always saves all (§6.5, §8.5) | Confirmed |
-| 4 | Dangerous queries | Ask before `DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without `WHERE` (§6.4) | Confirmed |
+| 4 | Writing queries | Ask before every query that writes, showing it (§6.4) | Confirmed |
 | 5 | SSH tunnel | Out of scope (§1.3) | Confirmed |
 | 6 | Highlighting | Each query on its own; `--` comments supported (§5.2, §6.1) | Confirmed |
 | 7 | JSON view | One object per row, nested JSON, zebra by record (§8.4) | Confirmed |

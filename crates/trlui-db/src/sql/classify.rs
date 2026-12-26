@@ -37,6 +37,8 @@ pub struct Class {
     pub changes_data: bool,
     pub changes_schema: bool,
     pub destructive: Option<Destructive>,
+    /// Not known to only read, so it is asked about before it runs.
+    pub writes: bool,
     pub tx: Option<TxCommand>,
 }
 
@@ -201,6 +203,64 @@ impl Code<'_> {
         None
     }
 
+    /// Anything not known to only read, so that a statement left out of these
+    /// lists is asked about. A `SELECT` that calls a writing function can't be
+    /// told from any other.
+    fn writes(&self) -> bool {
+        const READS: &[&str] = &["SELECT", "VALUES", "TABLE", "WITH", "DECLARE"];
+        // Transaction, session and cursor commands, which change no data.
+        const HARMLESS: &[&str] = &[
+            "ABORT", "BEGIN", "CLOSE", "COMMIT", "DEALLOCATE", "DISCARD", "END", "FETCH",
+            "LISTEN", "MOVE", "PREPARE", "RELEASE", "RESET", "ROLLBACK", "SAVEPOINT", "SET",
+            "SHOW", "START", "UNLISTEN",
+        ];
+        let Some(first) = self.tokens.iter().position(|t| t.kind != TokenKind::LParen) else {
+            return false;
+        };
+        if self.is_any(first, HARMLESS) {
+            false
+        } else if self.is(first, "PRAGMA") {
+            self.pragma_writes(first + 1)
+        } else if self.is(first, "EXPLAIN") {
+            // Only `ANALYZE` runs the statement.
+            let has = |words: &[&str]| (first..self.tokens.len()).any(|i| self.is_any(i, words));
+            has(&["ANALYZE", "ANALYSE"]) && (self.holds_a_write() || has(&["CREATE"]))
+        } else if self.is_any(first, READS) {
+            self.holds_a_write()
+        } else {
+            true
+        }
+    }
+
+    /// A write inside a query that reads, such as in a `WITH` body.
+    fn holds_a_write(&self) -> bool {
+        (0..self.tokens.len()).any(|i| {
+            self.is_any(i, &["INSERT", "DELETE", "MERGE", "INTO"])
+                // Not `FOR UPDATE` or `FOR NO KEY UPDATE`, which only lock.
+                || (self.is(i, "UPDATE") && !(i > 0 && self.is_any(i - 1, &["FOR", "KEY"])))
+        })
+    }
+
+    /// `name` is where the pragma's name, perhaps after a schema, begins.
+    fn pragma_writes(&self, mut name: usize) -> bool {
+        const READ_WITH_ARGUMENT: &[&str] = &[
+            "FOREIGN_KEY_CHECK", "FOREIGN_KEY_LIST", "INDEX_INFO", "INDEX_LIST", "INDEX_XINFO",
+            "INTEGRITY_CHECK", "QUICK_CHECK", "TABLE_INFO", "TABLE_XINFO",
+        ];
+        const ALWAYS_WRITE: &[&str] = &["INCREMENTAL_VACUUM", "OPTIMIZE", "WAL_CHECKPOINT"];
+        if self.kind(name + 1) == Some(TokenKind::Dot) {
+            name += 2;
+        }
+        let assigns = self
+            .tokens
+            .iter()
+            .any(|t| &self.src[t.range.clone()] == "=");
+        assigns
+            || self.is_any(name, ALWAYS_WRITE)
+            || (self.kind(name + 1) == Some(TokenKind::LParen)
+                && !self.is_any(name, READ_WITH_ARGUMENT))
+    }
+
     fn tx(&self) -> Option<TxCommand> {
         if self.is(0, "BEGIN") || (self.is(0, "START") && self.is(1, "TRANSACTION")) {
             Some(TxCommand::Begin)
@@ -228,6 +288,7 @@ pub fn classify(sql: &str, d: Dialect) -> Class {
         changes_data: code.main_verb_changes_data(),
         changes_schema: code.is_any(0, &["CREATE", "ALTER", "DROP"]),
         destructive: code.destructive(),
+        writes: code.writes(),
         tx: code.tx(),
     }
 }
@@ -280,6 +341,61 @@ mod tests {
         ] {
             let c = pg(sql);
             assert_eq!((c.changes_data, c.changes_schema), (data, schema), "{sql}");
+        }
+    }
+
+    #[test]
+    fn writes_table() {
+        for sql in [
+            "insert into t values (1)",
+            "update t set a = 1 where id = 1",
+            "delete from t where id = 1",
+            "merge into t using u on true when matched then delete",
+            "replace into t values (1)",
+            "create table t (a)",
+            "alter table t add b",
+            "drop view v",
+            "truncate t",
+            "grant select on t to bob",
+            "vacuum",
+            "call p()",
+            "do $$ begin end $$",
+            "attach database 'a.db' as a",
+            "copy t from '/tmp/a'",
+            "select * into x from t",
+            "with d as (delete from t where 1 = 1 returning *) select * from d",
+            "with a as (select 1) update t set x = 1 where y",
+            "explain analyze delete from t where id = 1",
+            "explain (analyze) create table x as select 1",
+            "pragma user_version = 3",
+            "pragma main.user_version(3)",
+            "pragma wal_checkpoint",
+        ] {
+            assert!(pg(sql).writes, "{sql}");
+        }
+        for sql in [
+            "",
+            "select 1",
+            "(select 1) union (select 2)",
+            "values (1)",
+            "table t",
+            "with a as (select 1) select * from a",
+            "select * from t for update",
+            "select * from t for no key update",
+            "select 'delete from t'",
+            "explain delete from t",
+            "explain analyze select 1",
+            "show search_path",
+            "pragma user_version",
+            "pragma table_info(t)",
+            "begin",
+            "commit",
+            "rollback",
+            "savepoint a",
+            "release a",
+            "set search_path = x",
+        ] {
+            assert!(!pg(sql).writes, "{sql}");
         }
     }
 
