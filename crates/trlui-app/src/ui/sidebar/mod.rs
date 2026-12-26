@@ -566,10 +566,15 @@ mod tests {
     fn shown<'a>(
         cx: &'a mut TestAppContext,
         dir: &tempfile::TempDir,
-        config: Config,
+        mut config: Config,
     ) -> (Entity<AppState>, Entity<SidebarView>, &'a mut VisualTestContext) {
-        // The toolchain probe runs on real threads.
+        // The toolchain probe runs on real threads. After it, projects whose folder
+        // doesn't exist are shown as missing.
         cx.executor().allow_parking();
+        for p in &mut config.projects {
+            p.root_path = dir.path().to_path_buf();
+            p.worktrees.iter_mut().for_each(|w| w.path = p.root_path.clone());
+        }
         cx.update(|cx| {
             gpui_component::init(cx);
             cx.set_reduce_motion(true);
@@ -679,6 +684,33 @@ mod tests {
         // A plain click still folds.
         cx.simulate_click(first, none);
         state.read_with(cx, |s, _| assert!(!s.is_expanded(&ids[0])));
+    }
+
+    #[gpui::test]
+    fn the_list_scrolls_during_a_drag(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let projects: Vec<Project> =
+            (0..20).map(|_| project(vec![wt(true), wt(false)])).collect();
+        let ids: Vec<ProjectId> = projects.iter().map(|p| p.id.clone()).collect();
+        let (state, _, cx) = shown(cx, &dir, Config { projects, ..Config::default() });
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        let start = center(cx, format!("proj-{}", ids[0]));
+        cx.simulate_mouse_down(start, left, none);
+        let at = start + gpui::point(px(0.0), px(200.0));
+        cx.simulate_mouse_move(at, left, none);
+        draw(cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-100_000.0))),
+            ..Default::default()
+        });
+        draw(cx);
+        // Scrolled to the end: the last project is in view, and can be dropped on.
+        let last = center(cx, format!("proj-{}", ids[19]));
+        cx.simulate_mouse_move(last, left, none);
+        draw(cx);
+        cx.simulate_mouse_up(last, left, none);
+        state.read_with(cx, |s, _| assert_eq!(s.config().projects[18].id, ids[0]));
     }
 
     #[test]
