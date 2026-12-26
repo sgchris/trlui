@@ -171,6 +171,29 @@ pub(super) fn connect_options(c: &PostgresConfig, os_user: &str) -> PgConnectOpt
     options
 }
 
+/// A variable that `sqlx` reads and `connect_options` can't override, so it
+/// would change where or how this connection is made.
+fn inherited_variable(
+    c: &PostgresConfig,
+    var: impl Fn(&str) -> Option<String>,
+) -> Option<&'static str> {
+    let verifies = matches!(c.ssl_mode, SslMode::VerifyCa | SslMode::VerifyFull);
+    let encrypts = c.ssl_mode != SslMode::Disable;
+    [
+        // Another address for the host, which gets the username and password.
+        ("PGHOSTADDR", true),
+        // Settings of the server session.
+        ("PGOPTIONS", true),
+        // The connection's own files replace these.
+        ("PGSSLROOTCERT", verifies && c.ssl_root_cert.is_none()),
+        ("PGSSLCERT", encrypts && c.ssl_client_cert.is_none()),
+        ("PGSSLKEY", encrypts && c.ssl_client_key.is_none()),
+    ]
+    .into_iter()
+    .find(|(name, applies)| *applies && var(name).is_some_and(|value| !value.is_empty()))
+    .map(|(name, _)| name)
+}
+
 /// The files that the SSL mode uses.
 fn certificates(c: &PostgresConfig) -> impl Iterator<Item = (&'static str, &PathBuf)> {
     let root = !matches!(c.ssl_mode, SslMode::Disable | SslMode::Prefer);
@@ -452,6 +475,15 @@ impl PostgresDb {
         tmp_dir: PathBuf,
     ) -> Result<(Self, ServerInfo), DbError> {
         let started = Instant::now();
+        if let Some(name) = inherited_variable(c, |name| std::env::var(name).ok()) {
+            return Err(DbError::new(
+                ErrorKind::Connect,
+                format!(
+                    "{name} is set in the environment and would change this connection. \
+                     Unset it and restart Trlui"
+                ),
+            ));
+        }
         if let Some((kind, path)) = certificates(c).find(|(_, path)| !path.exists()) {
             return Err(DbError::new(
                 ErrorKind::Connect,
@@ -893,6 +925,38 @@ mod tests {
         assert_eq!(byte_position(sql, 8, 0), None);
         // Inside what was added before the SQL.
         assert_eq!(byte_position(sql, 10, 10), None);
+    }
+
+    #[test]
+    fn variables_that_would_change_the_connection_are_named() {
+        let found = |config: &PostgresConfig, set: &str| {
+            inherited_variable(config, |name| (name == set).then(|| "x".to_string()))
+        };
+        let plain = PostgresConfig::default();
+        for name in ["PGHOSTADDR", "PGOPTIONS", "PGSSLCERT", "PGSSLKEY"] {
+            assert_eq!(found(&plain, name), Some(name));
+        }
+        // Set explicitly on every connection, so they have no effect.
+        for name in ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGSSLMODE"] {
+            assert_eq!(found(&plain, name), None, "{name}");
+        }
+        assert_eq!(inherited_variable(&plain, |_| Some(String::new())), None);
+
+        // Only the verifying modes trust a CA file.
+        assert_eq!(found(&plain, "PGSSLROOTCERT"), None);
+        let mut verified = PostgresConfig {
+            ssl_mode: SslMode::VerifyFull,
+            ..plain.clone()
+        };
+        assert_eq!(found(&verified, "PGSSLROOTCERT"), Some("PGSSLROOTCERT"));
+        verified.ssl_root_cert = Some("ca.crt".into());
+        assert_eq!(found(&verified, "PGSSLROOTCERT"), None);
+
+        let unencrypted = PostgresConfig {
+            ssl_mode: SslMode::Disable,
+            ..plain
+        };
+        assert_eq!(found(&unencrypted, "PGSSLCERT"), None);
     }
 
     #[test]

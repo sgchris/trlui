@@ -190,6 +190,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 - PostgreSQL's protocol always carries a username, so an empty one means the computer's username (§4.2).
 - If the server rejects the login, a small dialog shows the error and asks for a username and password, with **Save password**. **Cancel** leaves the connection in the Failed state. This is also how an unsaved password is asked for after a restart.
 - Only the connection's own settings decide the login. Username and password are always set explicitly on the driver, as empty text when there is no password, so `PGUSER`, `PGPASSWORD` and `~/.pgpass` have no effect.
+- `PGHOSTADDR`, `PGOPTIONS`, `PGSSLROOTCERT`, `PGSSLCERT` and `PGSSLKEY` can't be overridden. While one of them would apply to a connection, it is refused with a message that names the variable.
 - Passwords and full connection URLs never appear in logs, errors or `Debug` output. Query text and results are never logged.
 
 ### 4.4 Delete and duplicate
