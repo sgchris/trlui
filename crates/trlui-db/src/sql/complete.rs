@@ -93,7 +93,7 @@ pub fn suggest(text: &str, caret: usize, schema: &Schema, d: Dialect) -> Suggest
     }
 
     let tokens = statement_tokens(text, &all, caret, typed, d);
-    let query = Query::new(text, tokens, replace.start, schema);
+    let query = Query::new(text, tokens, replace.start, schema, d);
     let mut found = Found {
         prefix,
         items: Vec::new(),
@@ -312,6 +312,7 @@ struct Query<'a> {
     /// The `(`s open at the caret, innermost first, then the top level.
     levels: Vec<Option<usize>>,
     schema: &'a Schema,
+    dialect: Dialect,
 }
 
 /// Words that can follow a table, so they aren't its alias.
@@ -368,7 +369,13 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 impl<'a> Query<'a> {
-    fn new(src: &'a str, tokens: Vec<Token>, caret: usize, schema: &'a Schema) -> Self {
+    fn new(
+        src: &'a str,
+        tokens: Vec<Token>,
+        caret: usize,
+        schema: &'a Schema,
+        dialect: Dialect,
+    ) -> Self {
         let before = tokens.iter().take_while(|t| t.range.start < caret).count();
         let mut open: Vec<usize> = Vec::new();
         let mut parent = Vec::with_capacity(tokens.len());
@@ -399,6 +406,7 @@ impl<'a> Query<'a> {
             parent,
             levels,
             schema,
+            dialect,
         }
     }
 
@@ -420,8 +428,15 @@ impl<'a> Query<'a> {
         matches!(self.kind(i), Some(TokenKind::Word | TokenKind::QuotedIdent))
     }
 
+    /// The name at `i`, as the database reads it.
     fn text(&self, i: usize) -> String {
-        unquote(self.tokens[i].text(self.src))
+        let name = unquote(self.tokens[i].text(self.src));
+        // PostgreSQL folds a name written without quotes.
+        if self.dialect == Dialect::Postgres && self.kind(i) == Some(TokenKind::Word) {
+            name.to_lowercase()
+        } else {
+            name
+        }
     }
 
     /// The token after the `)` closing the `(` at `open`.
@@ -1375,6 +1390,36 @@ mod tests {
             "\"MixedCase\""
         );
         assert_eq!(at("select * from \"Mix|\"").replace, 14..19);
+    }
+
+    #[test]
+    fn unquoted_names_of_the_query_are_folded_in_postgres() {
+        let first = |t: &str| at_in(t, Dialect::Postgres).items[0].insert.clone();
+        assert_eq!(
+            first("SELECT * FROM Orders O JOIN Customers C ON |"),
+            "o.customer_id = c.id"
+        );
+        assert_eq!(
+            insert_of("select * from orders O where |", "o", Dialect::Postgres),
+            "o"
+        );
+        assert_eq!(
+            insert_of("with Recent as (select 1 as Total) select * from |", "recent", Dialect::Postgres),
+            "recent"
+        );
+        assert_eq!(
+            first("with r as (select 1 as Total) select r.| from r"),
+            "total"
+        );
+        // Quoted names keep their case, and SQLite folds nothing.
+        assert_eq!(
+            insert_of("select * from orders \"O\" where |", "O", Dialect::Postgres),
+            "\"O\""
+        );
+        assert_eq!(
+            insert_of("select * from orders O where |", "O", Dialect::Sqlite),
+            "O"
+        );
     }
 
     #[test]

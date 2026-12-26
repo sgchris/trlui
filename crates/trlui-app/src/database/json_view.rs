@@ -22,7 +22,7 @@ pub struct JsonText {
     pub total: usize,
 }
 
-/// Whole records only, and at least one.
+/// Whole records only; none when the first is already too large.
 pub fn json_text(r: &ResultSet, max_bytes: usize) -> JsonText {
     let keys = json_keys(&r.columns);
     let mut text = String::new();
@@ -30,10 +30,11 @@ pub fn json_text(r: &ResultSet, max_bytes: usize) -> JsonText {
     let mut line = 0;
     for row in &r.rows {
         let next = record(&keys, row, 0);
-        if !text.is_empty() {
-            if text.len() + 1 + next.len() > max_bytes {
-                break;
-            }
+        let newline = usize::from(!text.is_empty());
+        if text.len() + newline + next.len() > max_bytes {
+            break;
+        }
+        if newline == 1 {
             text.push('\n');
         }
         first_lines.push(line);
@@ -161,10 +162,9 @@ mod tests {
         assert_eq!((json.shown, json.total), (3, 10));
         assert_eq!(json.first_lines.len(), 3);
         assert!(json.text.ends_with('}') && json.text.len() <= 3 * one.len() + 2);
-        // One record is shown however large it is.
-        let json = json_text(&r, 1);
-        assert_eq!((json.shown, json.total), (1, 10));
-        assert_eq!(json.text, one);
+        // A record over the limit isn't shown at all.
+        let json = json_text(&r, one.len() - 1);
+        assert_eq!((json.shown, json.total, json.text.as_str()), (0, 10, ""));
     }
 
     #[test]

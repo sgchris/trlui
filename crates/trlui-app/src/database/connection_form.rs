@@ -398,7 +398,7 @@ impl ConnectionForm {
             open_confirm(
                 ConfirmSpec {
                     title: "Reconnect now?".into(),
-                    body: "This connection is busy. Saving stops its query and discards an open transaction.".into(),
+                    body: "This connection is busy. Saving stops its query or download and discards an open transaction.".into(),
                     items: vec![],
                     confirm_label: "Save".into(),
                     destructive: true,
@@ -422,7 +422,9 @@ impl ConnectionForm {
         changed
             && db.existing_session(&self.id).is_some_and(|session| {
                 let session = session.read(cx);
-                !matches!(session.activity(), Activity::Idle) || session.tx() != TxState::None
+                !matches!(session.activity(), Activity::Idle)
+                    || session.tx() != TxState::None
+                    || session.export_in_flight()
             })
     }
 

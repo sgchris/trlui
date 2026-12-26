@@ -410,7 +410,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
   - Booleans and `NULL` map to JSON. Binary is a `0x…` string. Everything else is a string.
 - Repeated column names get `_2`, `_3`.
 - It is a read-only editor with JSON highlighting, so text can be selected and copied across records. The backgrounds use the editor's line decorations.
-- The view shows at most 5 MB, cut at a whole record, with a notice. Download isn't affected.
+- The view shows at most 5 MB, cut at a whole record, with a notice. A first record larger than that isn't shown, and the notice says so. Download isn't affected.
 
 ### 8.5 Download
 - **Table view saves CSV; JSON view saves JSON.** A save dialog suggests `<connection>-<YYYYMMDD-HHMMSS>.csv` or `.json`.
@@ -433,7 +433,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 ## 9. Value panel
 - Double-clicking a cell, or pressing `Enter` on it, opens the panel to the right of the grid or updates it. While it is open, selecting another single cell updates it.
 - The header shows the column name, type, **Copy** and **Close**. `Escape` in the grid or panel closes it.
-- The full value is shown read-only, selectable, wrapped and in monospace. JSON values, by the rule in §8.4, are formatted and highlighted, with **Copy** giving the original. Binary is a hex dump of the first 64 KB. `NULL` is muted.
+- The full value is shown read-only, selectable, wrapped and in monospace. A text value over 5 MB shows its first 5 MB, unformatted, with a notice; **Copy** gives all of it. JSON values, by the rule in §8.4, are formatted and highlighted, with **Copy** giving the original. Binary is a hex dump of the first 64 KB. `NULL` is muted.
 - A new result closes the panel. The JSON view doesn't have one.
 
 ## 10. Panel sizes

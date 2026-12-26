@@ -275,13 +275,8 @@ impl GridDelegate {
         self.selection
     }
 
-    /// The column and value of a cell.
-    pub fn value(&self, (row, col): (usize, usize)) -> Option<(trlui_db::model::Column, Cell)> {
-        let set = self.set()?;
-        Some((
-            set.columns.get(col)?.clone(),
-            set.rows.get(row)?.get(col)?.clone(),
-        ))
+    pub fn report(&self) -> Arc<RunReport> {
+        self.report.clone()
     }
 
     fn set(&self) -> Option<&ResultSet> {

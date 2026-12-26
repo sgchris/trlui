@@ -107,7 +107,7 @@ mod tests {
     use trlui_core::ids::ConnectionId;
 
     use super::*;
-    use crate::database::session::{Activity, DbSession, ExportFormat};
+    use crate::database::session::{Activity, DbSession, ExportFormat, Exported};
     use crate::database::test_support::sqlite;
     use crate::shell::{Screen, Shell, ShellPrefs};
 
@@ -316,6 +316,31 @@ mod tests {
             trlui_db::store::load_query(&q.paths, &q.id).unwrap(),
             "select 42"
         );
+    }
+
+    #[gpui::test]
+    fn deleting_a_connection_ends_its_download_aloud(cx: &mut TestAppContext) {
+        let mut q = quitting(cx);
+        q.run(ROWS);
+        let done = Rc::new(RefCell::new(Vec::new()));
+        let seen = done.clone();
+        let session = q.session.clone();
+        q.cx.update(|_, cx| {
+            cx.subscribe(&session, move |_, event: &Exported, _| {
+                seen.borrow_mut().push(event.result.clone());
+            })
+            .detach();
+        });
+        let target = q.dir.path().join("out.csv");
+        let out = target.clone();
+        q.session.update(q.cx, |s, cx| {
+            s.export(out, ExportFormat::Csv, cx).unwrap();
+        });
+        let id = q.id.clone();
+        q.db.update(q.cx, |db, cx| db.delete_connection(&id, cx));
+        q.step();
+        assert_eq!(*done.borrow(), [Err("Download cancelled.".to_string())]);
+        assert!(!target.exists() && !q.dir.path().join("out.csv.part").exists());
     }
 
     #[gpui::test]

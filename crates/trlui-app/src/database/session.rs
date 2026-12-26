@@ -369,10 +369,28 @@ impl DbSession {
             .map(|e| e.rows.load(Ordering::Relaxed))
     }
 
-    /// Save every row of the last result to `target`. An error is why it
-    /// didn't start; what happens later is told by [`Exported`].
+    /// The last result, if the query succeeded.
+    pub fn report(&self) -> Option<Arc<RunReport>> {
+        self.last.as_ref().and_then(|ran| ran.result.clone().ok())
+    }
+
+    /// Save every row of the last result.
+    #[cfg(test)]
     pub fn export(
         &mut self,
+        target: PathBuf,
+        format: ExportFormat,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let report = self.report().ok_or("There is nothing to save.")?;
+        self.export_report(report, target, format, cx)
+    }
+
+    /// Save every row of `report` to `target`. An error is why it didn't
+    /// start; what happens later is told by [`Exported`].
+    pub fn export_report(
+        &mut self,
+        report: Arc<RunReport>,
         target: PathBuf,
         format: ExportFormat,
         cx: &mut Context<Self>,
@@ -386,10 +404,6 @@ impl DbSession {
         if is_open_database(&self.config.target, &target) {
             return Err("That file is the open database. Choose another name.".into());
         }
-        let report = match self.last.as_ref().map(|ran| &ran.result) {
-            Some(Ok(report)) => report.clone(),
-            _ => return Err("There is nothing to save.".into()),
-        };
         let Outcome::Rows(set) = &report.outcome else {
             return Err("There is nothing to save.".into());
         };
@@ -464,6 +478,15 @@ impl DbSession {
             self.cancel_until_done("Disconnected to stop the download", cx);
         }
         cx.notify();
+    }
+
+    /// End the download at once: its connection is going away.
+    pub fn abort_export(&mut self, cx: &mut Context<Self>) {
+        if let Some(export) = &self.export {
+            export.cancel.store(true, Ordering::Relaxed);
+            self.waiting_export = None;
+            self.finish_export(Err(CANCELLED.into()), cx);
+        }
     }
 
     fn finish_export(&mut self, result: Result<u64, String>, cx: &mut Context<Self>) {
@@ -1175,6 +1198,21 @@ mod tests {
             std::fs::read_to_string(&target).unwrap().lines().count(),
             2001
         );
+    }
+
+    #[gpui::test]
+    fn the_result_asked_for_is_saved(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "select 'first' as v");
+        let asked = s.read_with(cx, |s, _| s.report().unwrap());
+        run(cx, &s, "select 'second' as v");
+        let target = dir.path().join("out.csv");
+        let out = target.clone();
+        s.update(cx, |s, cx| s.export_report(asked, out, ExportFormat::Csv, cx))
+            .unwrap();
+        wait(cx, &s, |s| !s.export_in_flight());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "v\r\nfirst\r\n");
     }
 
     #[gpui::test]

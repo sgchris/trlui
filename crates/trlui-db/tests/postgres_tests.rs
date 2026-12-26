@@ -904,6 +904,34 @@ fn cancel_in_user_transaction_marks_it_failed() {
 }
 
 #[test]
+fn a_stopped_or_failed_export_keeps_the_users_transaction() {
+    let url = server!();
+    smol::block_on(async {
+        let mut f = open(&url).await;
+        f.run("begin").await;
+        f.run("create temp table kept (x int)").await;
+        f.run("insert into kept values (1)").await;
+        let canceller = f.db.canceller();
+        let mut sink = CsvSink::new(std::io::sink());
+        let progress = AtomicU64::new(0);
+        let export = f.db.export(
+            "select generate_series(1, 100000000000)",
+            &mut sink,
+            &progress,
+        );
+        let (result, _) = cancel_after(canceller, export).await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+        assert_eq!(f.db.tx_state(), TxState::Open);
+        let e = f.export("select 1/(x - x) from kept").await.unwrap_err();
+        assert_eq!(e.code.as_deref(), Some("22012"), "{e:?}");
+        assert_eq!(f.db.tx_state(), TxState::Open);
+        assert_eq!(f.export("select x from kept").await.unwrap(), ["x", "1"]);
+        assert_eq!(f.scalar("select x from kept").await, number(1));
+        assert_eq!(f.run("rollback").await.tx, TxState::None);
+    });
+}
+
+#[test]
 fn terminated_backend_is_connection_lost() {
     let url = server!();
     smol::block_on(async {

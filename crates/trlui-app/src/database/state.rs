@@ -253,7 +253,10 @@ impl DbState {
     /// Close one connection, stopping what it runs.
     fn close(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
         if let Some(session) = self.sessions.remove(id) {
-            session.update(cx, |s, cx| s.disconnect(cx));
+            session.update(cx, |s, cx| {
+                s.abort_export(cx);
+                s.disconnect(cx);
+            });
         }
     }
 

@@ -165,11 +165,16 @@ impl ResultsView {
                 };
                 this.update_in(cx, |this, window, cx| {
                     let notice = (json.shown < json.total).then(|| {
-                        format!(
-                            "Showing the first {} of {} records here. Download saves all rows.",
-                            grouped(json.shown as u64),
-                            grouped(json.total as u64)
-                        )
+                        if json.shown == 0 {
+                            "The first record is too large to show here. Download saves all rows."
+                                .to_string()
+                        } else {
+                            format!(
+                                "Showing the first {} of {} records here. Download saves all rows.",
+                                grouped(json.shown as u64),
+                                grouped(json.total as u64)
+                            )
+                        }
                     });
                     let editor = json_view::editor(json.text, json.first_lines, window, cx);
                     if let Some(shown) = &mut this.json {
@@ -251,6 +256,10 @@ impl ResultsView {
 
     /// Ask where to save, in the format of the view, then save.
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The result on screen now, whatever finishes while the dialog is open.
+        let Some(report) = self.session.read(cx).report() else {
+            return;
+        };
         let (name, format) = {
             let session = self.session.read(cx);
             let format = match session.mode() {
@@ -271,7 +280,7 @@ impl ResultsView {
             this.update_in(cx, |this, window, cx| {
                 let started = this
                     .session
-                    .update(cx, |s, cx| s.export(target, format, cx));
+                    .update(cx, |s, cx| s.export_report(report, target, format, cx));
                 if let Err(why) = started {
                     window.push_notification(Notification::error(why).autohide(false), cx);
                 }
@@ -326,10 +335,8 @@ impl ResultsView {
         let Some(at) = wanted.filter(|at| shown != Some(*at)) else {
             return;
         };
-        let Some((column, cell)) = delegate.value(at) else {
-            return;
-        };
-        let panel = cx.new(|cx| ValuePanel::new(at, column, cell, window, cx));
+        let report = delegate.report();
+        let panel = cx.new(|cx| ValuePanel::new(report, at, window, cx));
         let table = table.clone();
         let close = cx.subscribe(&panel, move |_, _, _: &CloseValue, cx| {
             table.update(cx, |table, cx| {

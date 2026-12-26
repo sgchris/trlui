@@ -201,6 +201,11 @@ impl DatabaseView {
         session.is_some_and(|s| s.read(cx).tx() != TxState::None)
     }
 
+    fn has_download(&self, id: &ConnectionId, cx: &App) -> bool {
+        let session = self.db.read(cx).existing_session(id);
+        session.is_some_and(|s| s.read(cx).export_in_flight())
+    }
+
     pub fn confirm_delete(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
         let Some(name) = self.db.read(cx).connection(&id).map(|c| c.name.clone()) else {
@@ -209,6 +214,9 @@ impl DatabaseView {
         let mut body = "This removes the connection, its saved password and its query text. The database is not touched.".to_string();
         if self.has_open_transaction(&id, cx) {
             body.push_str(" Uncommitted changes will be lost.");
+        }
+        if self.has_download(&id, cx) {
+            body.push_str(" The download in progress is cancelled.");
         }
         let db = self.db.clone();
         open_confirm(

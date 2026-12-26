@@ -726,9 +726,23 @@ impl PostgresDb {
             ));
         }
         progress.store(0, Ordering::Relaxed);
+        // A download that is stopped or fails mustn't abort the user's own
+        // transaction, which only reading has been asked of.
+        let saved = self.tx == TxState::Open;
+        if saved {
+            self.execute("SAVEPOINT trlui_export").await?;
+        }
         self.start_run();
         let written = self.write_all(sql, sink, progress).await;
         self.settle(&written).await;
+        let lost = matches!(&written, Err(e) if e.kind == ErrorKind::ConnectionLost);
+        if saved && !lost {
+            if written.is_err() {
+                self.execute("ROLLBACK TO SAVEPOINT trlui_export").await?;
+            }
+            self.execute("RELEASE SAVEPOINT trlui_export").await?;
+            self.refresh_tx().await;
+        }
         written
     }
 
