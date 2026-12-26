@@ -21,7 +21,7 @@ impl SidebarView {
         wid: &WorktreeId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (label, path, full, is_main, missing, leftover, is_target, selected) = {
+        let (label, path, full, is_main, missing, leftover, is_target, selected, collapsed) = {
             let st = self.app_state.read(cx);
             let Some(wt) = st
                 .config()
@@ -49,7 +49,9 @@ impl SidebarView {
                 // A folder an unfinished delete left behind has no `.git`.
                 !wt.is_main && wt.path.is_dir() && !wt.path.join(".git").exists(),
                 is_target,
-                is_target && !in_session,
+                // Folded, it stands in for the hidden row that is on screen.
+                is_target && (wt.collapsed || !in_session),
+                wt.collapsed,
             )
         };
         let focused = self.focused_row.as_ref() == Some(&RowKey::Worktree(pid.clone(), wid.clone()));
@@ -170,15 +172,30 @@ impl SidebarView {
             }
         };
 
-        let branch = div()
+        let chevron = div()
+            .id(format!("wt-chev-{wid}"))
+            .debug_selector(|| format!("wt-chev-{wid}"))
             .w(px(30.0))
+            .self_stretch()
             .flex_none()
             .flex()
+            .items_center()
             .justify_center()
-            .child(icon(IconName::GitBranch, tokens::TEXT_MUTED));
+            .child(icon(
+                if collapsed { IconName::ChevronRight } else { IconName::ChevronDown },
+                tokens::TEXT_MUTED,
+            ))
+            .on_click({
+                let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
+                move |_, _, cx| {
+                    // Folding leaves the target worktree as it is.
+                    cx.stop_propagation();
+                    s.update(cx, |s, cx| s.set_worktree_expanded(&p, &w, collapsed, cx))
+                }
+            });
         let body = row_body(group.clone(), selected, focused)
             .pr(px(2.0))
-            .child(branch)
+            .child(chevron)
             .child(text)
             .child(icons);
         row_shell(group)

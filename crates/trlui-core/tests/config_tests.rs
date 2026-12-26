@@ -29,6 +29,7 @@ fn sample() -> Config {
             created_by_trlui: false,
             owns_branch: false,
             show_archived: false,
+            collapsed: true,
             sessions: vec![Session {
                 settings: Default::default(),
                 id: SessionId::new(),
@@ -58,6 +59,15 @@ fn configs_without_drafts_or_workspace_still_load() {
         LoadOutcome::Loaded(c) => assert_eq!(c.workspace, Default::default()),
         _ => panic!("expected Loaded"),
     }
+}
+
+#[test]
+fn worktrees_without_a_fold_state_are_unfolded() {
+    let mut json = serde_json::to_value(sample()).unwrap();
+    let worktree = json["projects"][0]["worktrees"][0].as_object_mut().unwrap();
+    assert_eq!(worktree.remove("collapsed"), Some(true.into()));
+    let c: Config = serde_json::from_value(json).unwrap();
+    assert!(!c.projects[0].worktrees[0].collapsed);
 }
 
 #[test]

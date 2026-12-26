@@ -95,6 +95,9 @@ pub fn visible_rows(
         }
         for w in ordered_worktrees(p) {
             rows.push(RowKey::Worktree(p.id.clone(), w.id.clone()));
+            if w.collapsed {
+                continue;
+            }
             rows.extend(
                 active_sessions(w)
                     .into_iter()
@@ -182,11 +185,13 @@ impl SidebarView {
         cx.notify();
     }
 
-    fn set_project_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        if let Some(RowKey::Project(pid)) = self.focused_row.clone() {
-            self.app_state
-                .update(cx, |s, cx| s.set_expanded(&pid, expanded, cx));
-        }
+    fn set_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        let row = self.focused_row.clone();
+        self.app_state.update(cx, |s, cx| match row {
+            Some(RowKey::Project(pid)) => s.set_expanded(&pid, expanded, cx),
+            Some(RowKey::Worktree(pid, wid)) => s.set_worktree_expanded(&pid, &wid, expanded, cx),
+            _ => {}
+        });
     }
 
     fn activate(&mut self, cx: &mut Context<Self>) {
@@ -325,8 +330,8 @@ impl Render for SidebarView {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &FocusPrev, _, cx| this.step_focus(-1, cx)))
             .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.step_focus(1, cx)))
-            .on_action(cx.listener(|this, _: &ExpandRow, _, cx| this.set_project_expanded(true, cx)))
-            .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.set_project_expanded(false, cx)))
+            .on_action(cx.listener(|this, _: &ExpandRow, _, cx| this.set_row_expanded(true, cx)))
+            .on_action(cx.listener(|this, _: &CollapseRow, _, cx| this.set_row_expanded(false, cx)))
             .on_action(cx.listener(|this, _: &ActivateRow, _, cx| this.activate(cx)))
             .child(header)
             .child(
@@ -344,6 +349,7 @@ impl Render for SidebarView {
 mod tests {
     use super::*;
     use chrono::{Duration, Utc};
+    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
     use trlui_core::config::Worktree;
 
     fn wt(is_main: bool) -> Worktree {
@@ -354,6 +360,7 @@ mod tests {
             created_by_trlui: false,
             owns_branch: false,
             show_archived: false,
+            collapsed: false,
             sessions: vec![],
         }
     }
@@ -452,6 +459,29 @@ mod tests {
     }
 
     #[test]
+    fn visible_rows_hide_children_of_a_folded_worktree_only() {
+        let (mut m, mut l) = (wt(true), wt(false));
+        let (s1, a1, s2) = (sess(0, false), sess(1, true), sess(2, false));
+        m.collapsed = true;
+        m.show_archived = true;
+        m.sessions = vec![s1, a1];
+        l.sessions = vec![s2.clone()];
+        let (mid, lid) = (m.id.clone(), l.id.clone());
+        let p = project(vec![m, l]);
+        let pid = p.id.clone();
+        let terminals = |w: &WorktreeId| if *w == mid { vec![term(7)] } else { vec![] };
+        assert_eq!(
+            visible_rows(&cfg(p), |_| true, |_| false, terminals),
+            vec![
+                RowKey::Project(pid.clone()),
+                RowKey::Worktree(pid.clone(), mid.clone()),
+                RowKey::Worktree(pid, lid),
+                RowKey::Session(s2.id),
+            ]
+        );
+    }
+
+    #[test]
     fn branch_label_formats() {
         assert_eq!(
             branch_label(Some(&LiveBranch::Detached("abc1234".into()))),
@@ -468,6 +498,73 @@ mod tests {
     fn archived_label_hidden_when_zero() {
         assert_eq!(archived_label(0), None);
         assert_eq!(archived_label(2).as_deref(), Some("Archived (2)"));
+    }
+
+    /// The sidebar in a window, showing `config`.
+    fn shown<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &tempfile::TempDir,
+        config: Config,
+    ) -> (Entity<AppState>, Entity<SidebarView>, &'a mut VisualTestContext) {
+        // The toolchain probe runs on real threads.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_reduce_motion(true);
+            bind_keys(cx);
+        });
+        let paths = trlui_core::TrluiPaths::from_base(dir.path().to_path_buf());
+        let state = cx.new(|cx| AppState::new(paths, config, cx));
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let sidebar = cx.new(|cx| SidebarView::new(state.clone(), window, cx));
+            view = Some(sidebar.clone());
+            gpui_component::Root::new(sidebar, window, cx)
+        });
+        draw(cx);
+        (state, view.unwrap(), cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn center(cx: &mut VisualTestContext, selector: String) -> gpui::Point<gpui::Pixels> {
+        cx.debug_bounds(Box::leak(selector.into_boxed_str())).expect("painted").center()
+    }
+
+    #[gpui::test]
+    fn worktrees_fold_by_chevron_and_by_key(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = wt(true);
+        m.sessions = vec![sess(0, false)];
+        let wid = m.id.clone();
+        let p = project(vec![m]);
+        let pid = p.id.clone();
+        let (state, view, cx) = shown(cx, &dir, cfg(p));
+        let folded = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |s, _| s.config().projects[0].worktrees[0].collapsed)
+        };
+
+        let chevron = center(cx, format!("wt-chev-{wid}"));
+        cx.simulate_click(chevron, Modifiers::default());
+        assert!(folded(cx));
+        state.read_with(cx, |s, _| assert_eq!(s.target_worktree(), None));
+        draw(cx);
+        cx.simulate_click(chevron, Modifiers::default());
+        assert!(!folded(cx));
+
+        view.update_in(cx, |v, window, cx| {
+            v.focused_row = Some(RowKey::Worktree(pid, wid));
+            let focus = v.focus.clone();
+            window.focus(&focus, cx);
+        });
+        draw(cx);
+        cx.simulate_keystrokes("left");
+        assert!(folded(cx));
+        cx.simulate_keystrokes("right");
+        assert!(!folded(cx));
     }
 
     #[test]

@@ -132,6 +132,7 @@ fn wt_entry(path: &Path, created: bool, owns: bool) -> Worktree {
         created_by_trlui: created,
         owns_branch: owns,
         show_archived: false,
+        collapsed: false,
         sessions: vec![],
     }
 }

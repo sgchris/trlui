@@ -304,6 +304,8 @@ The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.
   - Line 1: the live branch name (§5.6), medium weight.
   - Line 2: the tilde-shortened path, muted, with the full path in a tooltip.
 
+  A chevron in front of the branch name folds the worktree, hiding its sessions, terminals and archived row; the state persists as `collapsed`. Clicking it doesn't change the target worktree. `Left` / `Right` fold and unfold the focused project or worktree. Creating a session or terminal unfolds its worktree. A folded worktree is highlighted when it holds the item in the main panel.
+
   The action icons (`+✦` new session, `+>_` new terminal, `🗑` delete) appear on hover, when the node is selected, or when it has keyboard focus. `🗑` is never shown on the main worktree. The main worktree is listed first, then linked worktrees in the order they were attached.
 - **Items** under a worktree, in order:
   1. Sessions (by `created_at`)
@@ -555,6 +557,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
           "created_by_trlui": false,
           "owns_branch": false,
           "show_archived": false,
+          "collapsed": false,
           "sessions": []
         },
         {
@@ -564,6 +567,7 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
           "created_by_trlui": true,
           "owns_branch": true,
           "show_archived": false,
+          "collapsed": false,
           "sessions": [
             {
               "id": "sess_01JH...",

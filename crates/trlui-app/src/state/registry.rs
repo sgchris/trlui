@@ -54,6 +54,7 @@ fn new_worktree(path: PathBuf, is_main: bool) -> Worktree {
         created_by_trlui: false,
         owns_branch: false,
         show_archived: false,
+        collapsed: false,
         sessions: Vec::new(),
     }
 }

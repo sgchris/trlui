@@ -481,6 +481,7 @@ mod tests {
                 created_by_trlui: false,
                 owns_branch: false,
                 show_archived: false,
+                collapsed: false,
                 sessions: vec![],
             }],
         };

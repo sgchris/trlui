@@ -231,6 +231,9 @@ pub struct Worktree {
     pub owns_branch: bool,
     #[serde(default)]
     pub show_archived: bool,
+    /// Folded in the sidebar.
+    #[serde(default)]
+    pub collapsed: bool,
     #[serde(default)]
     pub sessions: Vec<Session>,
 }

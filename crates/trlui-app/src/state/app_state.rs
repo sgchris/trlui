@@ -872,6 +872,7 @@ impl AppState {
                 h.missing_worktrees.remove(&wid);
             }
             s.set_expanded(&pid, true, cx);
+            s.set_worktree_expanded(&pid, &wid, true, cx);
             s.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
             s.ensure_watcher(&pid, &wid, cx);
             s.refresh_branch(&pid, &wid, cx);
@@ -1112,6 +1113,7 @@ impl AppState {
         };
         let index = self.free_terminal_index(wid, None, cx);
         let id = self.add_terminal(pid.clone(), wid.clone(), cwd, index, None, cx);
+        self.set_worktree_expanded(pid, wid, true, cx);
         self.select_terminal(id, cx);
     }
 
@@ -1401,6 +1403,7 @@ impl AppState {
             }
             registry::apply_last_settings(c, pid, &id);
         });
+        self.set_worktree_expanded(pid, wid, true, cx);
         found.then_some(id)
     }
 
@@ -1660,6 +1663,23 @@ impl AppState {
         });
     }
 
+    pub fn set_worktree_expanded(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if registry::find_worktree(&self.config, pid, wid).is_none_or(|w| w.collapsed != expanded) {
+            return;
+        }
+        self.update_config(cx, |c| {
+            if let Some(w) = registry::find_worktree_mut(c, pid, wid) {
+                w.collapsed = !expanded;
+            }
+        });
+    }
+
     // ---- Worktrees -----------------------------------------------------------------
 
     pub fn attach_worktree(
@@ -1692,6 +1712,7 @@ impl AppState {
 
     fn after_worktree_added(&mut self, pid: &ProjectId, wid: &WorktreeId, cx: &mut Context<Self>) {
         self.set_expanded(pid, true, cx);
+        self.set_worktree_expanded(pid, wid, true, cx);
         self.set_target_worktree(Some((pid.clone(), wid.clone())), cx);
         self.ensure_watcher(pid, wid, cx);
         self.refresh_branch(pid, wid, cx);
@@ -1936,6 +1957,7 @@ mod tests {
             s.new_session(&pid, &wid, cx).unwrap();
             s.select_session(sid.clone(), cx);
             s.select_terminal(term, cx);
+            s.set_worktree_expanded(&pid, &wid, false, cx);
             (sid, term)
         });
         let cd = if cfg!(windows) {
@@ -1980,6 +2002,46 @@ mod tests {
             assert_eq!(std::fs::canonicalize(&t.cwd).unwrap(), want);
             assert_eq!(s.terminals_for(&wid, cx)[0].title, "build");
             assert_eq!(s.active_view, ActiveView::Terminal(t.id));
+            let folded = registry::find_worktree(&s.config, &pid, &wid).unwrap().collapsed;
+            assert!(folded, "restoring terminals leaves the worktree folded");
+            s.stop_all_terminals(TermStopBudget::single(), cx).detach();
+        });
+    }
+
+    /// One project whose main worktree is `<dir>/repo`.
+    fn one_project(
+        dir: &tempfile::TempDir,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<AppState>, ProjectId, WorktreeId) {
+        // The toolchain probe runs on real threads.
+        cx.executor().allow_parking();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut config = Config::default();
+        let res = trlui_core::git::OpenPathResolution {
+            main_path: repo.clone(),
+            matched_path: repo,
+            is_main: true,
+        };
+        let opened = registry::apply_open_path(&mut config, &res, registry::same_dir);
+        let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
+        let state = cx.new(|cx| AppState::new(paths, config, cx));
+        (state, opened.project_id, opened.worktree_id)
+    }
+
+    #[gpui::test]
+    fn a_new_session_or_terminal_unfolds_its_worktree(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, pid, wid) = one_project(&dir, cx);
+        state.update(cx, |s, cx| {
+            let folded = |s: &AppState| registry::find_worktree(&s.config, &pid, &wid).unwrap().collapsed;
+            s.set_worktree_expanded(&pid, &wid, false, cx);
+            assert!(folded(s));
+            s.new_session(&pid, &wid, cx).unwrap();
+            assert!(!folded(s));
+            s.set_worktree_expanded(&pid, &wid, false, cx);
+            s.new_terminal(&pid, &wid, cx);
+            assert!(!folded(s));
             s.stop_all_terminals(TermStopBudget::single(), cx).detach();
         });
     }
