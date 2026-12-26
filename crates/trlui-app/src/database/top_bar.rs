@@ -24,6 +24,11 @@ const MENU_WIDTH: f32 = 360.0;
 /// Segoe UI draws its letters this far below the middle of their line.
 const LABEL_LIFT: f32 = if cfg!(target_os = "windows") { 2.0 } else { 0.0 };
 
+/// Button text, lifted so it sits centred on Windows.
+fn button_label(text: impl Into<gpui::SharedString>) -> Div {
+    div().relative().top(px(-LABEL_LIFT)).child(text.into())
+}
+
 fn kind_name(target: &Target) -> &'static str {
     match target {
         Target::Postgres(_) => "PostgreSQL",
@@ -170,7 +175,7 @@ impl DatabaseView {
                         conn.as_ref(),
                         selected.as_ref().map_or("", |id| id.as_str()),
                     ))
-                    .child(name)
+                    .child(button_label(name))
                     .child(icon(IconName::ChevronDown, tokens::TEXT_MUTED)),
             );
         let view = cx.entity().downgrade();
@@ -294,7 +299,7 @@ impl DatabaseView {
                         .primary()
                         .icon(IconName::Play)
                         .accessibility_label("Run query")
-                        .child(div().relative().top(px(-LABEL_LIFT)).child("Run query"))
+                        .child(button_label("Run query"))
                         .debug_selector(|| "run-query".into())
                         .disabled(matches!(activity, Activity::Exporting { .. }))
                         .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
