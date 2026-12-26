@@ -239,7 +239,10 @@ impl AppState {
                 }
             }
         });
-        let workspace_sub = cx.observe_self(|s, cx| s.sync_workspace(cx));
+        let workspace_sub = cx.observe_self(|s, cx| {
+            s.archive_old_sessions(cx);
+            s.sync_workspace(cx);
+        });
 
         let saved = config.workspace.clone();
         let target_worktree = saved
@@ -1586,6 +1589,9 @@ impl AppState {
             }
             SessionEvent::Toast(t) => self.push_toast(ToastKind::Info, t.clone(), cx),
             SessionEvent::StatusChanged(st) => {
+                if *st == Status::Running {
+                    self.with_session(&id, cx, mark_used);
+                }
                 self.statuses.insert(id, *st);
                 cx.notify();
             }
@@ -1628,7 +1634,55 @@ impl AppState {
     }
 
     pub fn unarchive_session(&mut self, id: &SessionId, cx: &mut Context<Self>) {
-        self.with_session(id, cx, |s| s.archived = false);
+        self.with_session(id, cx, mark_used);
+    }
+
+    /// Archives what is past the most recently used sessions of each worktree. Sessions
+    /// that are working or on screen stay until they no longer are.
+    fn archive_old_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        let keep = |id: &SessionId| {
+            matches!(self.session_status(id), Status::Running | Status::Waiting)
+                || self.active_view == ActiveView::Session(id.clone())
+        };
+        let old: Vec<SessionId> = self
+            .config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| registry::sessions_to_archive(w, keep))
+            .collect();
+        for id in old {
+            // Marked before its process ends, so the next pass doesn't pick it again.
+            self.with_session(&id, cx, |s| s.archived = true);
+            let Some((entity, _)) = self.sessions.get(&id) else {
+                continue;
+            };
+            let entity = entity.clone();
+            let stop = entity.update(cx, |e, cx| e.shutdown(StopBudgets::single(), cx));
+            cx.spawn(async move |this, cx| {
+                stop.await;
+                this.update(cx, |s, _| {
+                    // It may have been opened or unarchived meanwhile.
+                    if s.is_archived(&id) && s.active_view != ActiveView::Session(id.clone()) {
+                        s.drop_session_entities(std::slice::from_ref(&id));
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn is_archived(&self, id: &SessionId) -> bool {
+        self.config
+            .projects
+            .iter()
+            .flat_map(|p| &p.worktrees)
+            .flat_map(|w| &w.sessions)
+            .any(|s| &s.id == id && s.archived)
     }
 
     /// Archived sessions only: removes the transcript and the entry.
@@ -1876,6 +1930,12 @@ impl AppState {
     }
 }
 
+/// A used session is in the list and the most recent one.
+fn mark_used(s: &mut trlui_core::config::Session) {
+    s.archived = false;
+    s.updated_at = Utc::now();
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -2044,6 +2104,59 @@ mod tests {
             assert!(!folded(s));
             s.stop_all_terminals(TermStopBudget::single(), cx).detach();
         });
+    }
+
+    #[gpui::test]
+    fn old_sessions_are_archived_by_themselves(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, pid, wid) = one_project(&dir, cx);
+        let add = |cx: &mut gpui::TestAppContext| {
+            let id = state.update(cx, |s, cx| s.new_session(&pid, &wid, cx).unwrap());
+            cx.run_until_parked();
+            // Later sessions get a later time.
+            std::thread::sleep(Duration::from_millis(2));
+            id
+        };
+        let archived = |cx: &mut gpui::TestAppContext, ids: &[SessionId]| {
+            state.read_with(cx, |s, _| ids.iter().map(|id| s.is_archived(id)).collect::<Vec<_>>())
+        };
+        let show = |cx: &mut gpui::TestAppContext, id: &SessionId| {
+            state.update(cx, |s, cx| s.select_session(id.clone(), cx));
+            cx.run_until_parked();
+        };
+
+        let mut ids: Vec<SessionId> = (0..8).map(|_| add(cx)).collect();
+        assert!(!archived(cx, &ids).contains(&true));
+
+        // The one on screen stays, though it is the oldest; the entity is live.
+        show(cx, &ids[0]);
+        state.update(cx, |s, cx| s.session_entity(&ids[0], cx).unwrap());
+        ids.push(add(cx));
+        assert!(!archived(cx, &ids).contains(&true));
+        show(cx, &ids[8]);
+        assert_eq!(archived(cx, &ids[..2]), [true, false]);
+        state.read_with(cx, |s, _| {
+            assert!(!s.sessions.contains_key(&ids[0]));
+            assert_eq!(s.active_view, ActiveView::Session(ids[8].clone()));
+        });
+
+        // Unarchived, it is the most recent; the least recent one leaves instead.
+        state.update(cx, |s, cx| s.unarchive_session(&ids[0], cx));
+        cx.run_until_parked();
+        assert_eq!(archived(cx, &ids[..3]), [false, true, false]);
+
+        // A prompt does the same. A working session is never archived.
+        let entity = state.update(cx, |s, cx| s.session_entity(&ids[1], cx).unwrap());
+        entity.update(cx, |_, cx| cx.emit(SessionEvent::StatusChanged(Status::Running)));
+        cx.run_until_parked();
+        assert_eq!(archived(cx, &ids[..4]), [false, false, true, false]);
+        for _ in 0..8 {
+            ids.push(add(cx));
+        }
+        assert_eq!(archived(cx, &ids[..2]), [true, false]);
+        entity.update(cx, |_, cx| cx.emit(SessionEvent::StatusChanged(Status::Idle)));
+        cx.run_until_parked();
+        assert_eq!(archived(cx, &ids[1..2]), [true]);
     }
 
     #[test]

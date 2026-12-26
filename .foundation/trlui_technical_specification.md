@@ -227,7 +227,8 @@ Branch names are not stored in config; they are read from Git:
 - **Process lifetime:** the process stays alive between turns. After `defaults.claude_idle_timeout_minutes` (default 30) with no turn running, Trlui closes its stdin so it exits cleanly. The next prompt starts a new process with `--resume`.
 - **Rename:** double-click or context menu **Rename**. Sets `title_is_custom: true`.
 - **Archive:** context menu or the hover archive icon. Stops the process (§11.1) and sets `archived: true`.
-- **Unarchive:** sets `archived: false`. The session goes back into the active list in `created_at` order.
+- **Automatic archive:** each worktree keeps its 8 most recently used sessions (by `updated_at`) in the list; the rest are archived in the same way, at startup and whenever this changes. A session that is `Running`, `Waiting` or in the main panel is not archived automatically until it no longer is.
+- **Unarchive:** sets `archived: false` and `updated_at` to now, so it counts as the most recently used. The session goes back into the active list in `created_at` order. Sending a prompt in an archived session does the same.
 - **Delete Permanently:** only for archived sessions, after confirmation. Removes the config entry and `~/.trlui/sessions/<id>.jsonl`. Claude Code's own transcript under `~/.claude/` is left alone.
 
 ### 6.2 Claude Session Status
@@ -308,7 +309,7 @@ The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.
 
   The action icons (`+✦` new session, `+>_` new terminal, `🗑` delete) appear on hover, when the node is selected, or when it has keyboard focus. `🗑` is never shown on the main worktree. The main worktree is listed first, then linked worktrees in the order they were attached.
 - **Items** under a worktree, in order:
-  1. Sessions (by `created_at`)
+  1. The 8 most recently used sessions (§6.1), by `created_at`
   2. Terminals (by creation time)
   3. The archived row
 

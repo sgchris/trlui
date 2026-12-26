@@ -155,6 +155,21 @@ pub fn set_session_settings(config: &mut Config, sid: &SessionId, settings: Sess
     }
 }
 
+/// Sessions a worktree keeps in its list; older ones are archived by themselves.
+pub const VISIBLE_SESSIONS: usize = 8;
+
+/// Non-archived sessions past the `VISIBLE_SESSIONS` most recently used, except those to `keep`.
+pub fn sessions_to_archive(wt: &Worktree, keep: impl Fn(&SessionId) -> bool) -> Vec<SessionId> {
+    let mut sessions: Vec<&Session> = wt.sessions.iter().filter(|s| !s.archived).collect();
+    sessions.sort_by_key(|s| std::cmp::Reverse((s.updated_at, s.created_at)));
+    sessions
+        .into_iter()
+        .skip(VISIBLE_SESSIONS)
+        .filter(|s| !keep(&s.id))
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 /// First non-archived session that has never had a turn or a transcript.
 pub fn reusable_empty_session(
     wt: &Worktree,
@@ -450,6 +465,21 @@ mod tests {
         let mut w = new_worktree("/r".into(), true);
         w.sessions = vec![s4, s3, s2, s1];
         assert_eq!(reusable_empty_session(&w, |id| *id == id3), Some(id4));
+    }
+
+    #[test]
+    fn sessions_past_the_most_recently_used_are_archived() {
+        let mut w = new_worktree("/r".into(), true);
+        w.sessions = (0..8).map(|i| session_at(i, 0, false)).collect();
+        w.sessions.push(session_at(-100, 0, true));
+        assert_eq!(sessions_to_archive(&w, |_| false), vec![], "archived ones don't count");
+
+        w.sessions.extend((8..10).map(|i| session_at(i, 0, false)));
+        // The oldest one was used last.
+        w.sessions[0].updated_at = now() + chrono::Duration::seconds(60);
+        let ids: Vec<SessionId> = w.sessions.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(sessions_to_archive(&w, |_| false), vec![ids[2].clone(), ids[1].clone()]);
+        assert_eq!(sessions_to_archive(&w, |id| *id == ids[1]), vec![ids[2].clone()]);
     }
 
     #[test]
