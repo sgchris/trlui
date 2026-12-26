@@ -106,7 +106,7 @@ impl FormValues {
             create_if_missing: lite.create_if_missing,
             foreign_keys: lite.foreign_keys,
             busy_timeout: lite.busy_timeout_secs.to_string(),
-            read_only: false,
+            read_only: true,
         }
     }
 
@@ -440,6 +440,13 @@ mod tests {
         let mut f = FormValues::new(FormKind::Sqlite);
         f.path = "/a/app.sqlite".into();
         assert_eq!(f.suggested_name(), "app.sqlite");
+    }
+
+    #[test]
+    fn a_new_connection_is_read_only() {
+        for kind in [FormKind::Postgres, FormKind::Sqlite] {
+            assert!(FormValues::new(kind).read_only);
+        }
     }
 
     #[test]

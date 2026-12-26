@@ -155,7 +155,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | CA certificate | empty | File. Shown for Require, Verify CA and Verify full |
 | Client certificate, Client key | empty | Files, both or neither. Shown for every mode but Disable |
 | Connection timeout | 10 s | 1–300 |
-| Read-only | off | §6.4 |
+| Read-only | on | §6.4 |
 
 **Paste URL** fills the fields from `postgres://user:pass@host:port/db?sslmode=…`; the user and password parts are optional. It reads `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, and names any parameter it ignores.
 
@@ -173,7 +173,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | Name | File name until edited | Required, unique ignoring case |
 | Database file | empty | Required. Text field plus **Browse…** |
 | Create the file if it doesn't exist | off | Off: a missing file is an error. Disabled when Read-only is on |
-| Read-only | off | §6.4 |
+| Read-only | on | §6.4 |
 | Enforce foreign keys | on | `PRAGMA foreign_keys` |
 | Busy timeout | 5 s | 0–300. How long to wait when another program has locked the file |
 
