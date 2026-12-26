@@ -8,6 +8,7 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 
 ## Color
 - Only `theme::tokens` and `Status` colors in UI code. No hex literals outside `theme.rs` and the terminal palette.
+- `STRIPE` is only for every second row or record of database results.
 - Accent marks the primary action, selection, focus and running state. It is not decoration.
 - Status colors mean status. No gradients, no dark surfaces.
 

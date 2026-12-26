@@ -1,6 +1,6 @@
 pub mod banner;
 pub mod modals;
-pub mod quit;
+pub mod sessions_screen;
 pub mod sidebar;
 pub mod workspace;
 

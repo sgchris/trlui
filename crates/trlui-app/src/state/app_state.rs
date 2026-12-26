@@ -3,9 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::rc::Weak;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
@@ -24,8 +23,10 @@ use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 use trlui_core::ipc::IpcResponse;
 
 use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
+pub use crate::shell::save::SaveSequencer;
+pub use crate::shell::toast::{Toast, ToastKind};
 use super::quit::{
-    ProcessGuards, QUIT_DRAIN_CAP, QUIT_KILL_AT, drain_with_deadline, refuse_while_quitting,
+    refuse_while_quitting,
 };
 use super::registry::{self, ProjectHealth};
 use super::session_entity::{SessionEntity, SessionEvent, LaunchSettings, SpawnContext};
@@ -90,29 +91,6 @@ impl ToolchainGate {
     }
 }
 
-/// Orders config writes so a stale snapshot never overwrites a newer one.
-#[derive(Default)]
-pub struct SaveSequencer {
-    issued: u64,
-    last_written: u64,
-}
-
-impl SaveSequencer {
-    pub fn next(&mut self) -> u64 {
-        self.issued += 1;
-        self.issued
-    }
-
-    pub fn should_write(&mut self, generation: u64) -> bool {
-        if generation > self.last_written {
-            self.last_written = generation;
-            true
-        } else {
-            false
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveView {
     Empty,
@@ -140,18 +118,6 @@ pub struct TerminalSummary {
     pub id: TerminalRowId,
     pub title: SharedString,
     pub exited: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToastKind {
-    Info,
-    Error,
-}
-
-#[derive(Debug, Clone)]
-pub struct Toast {
-    pub kind: ToastKind,
-    pub message: SharedString,
 }
 
 /// A live terminal row; saved as a `SavedTerminal`.
@@ -218,8 +184,6 @@ pub struct AppState {
     /// Saved terminals not yet reopened.
     pending_terminals: Vec<SavedTerminal>,
     quitting: bool,
-    quit_finished: bool,
-    quit_prompt: Weak<()>,
     _head_task: Task<()>,
     _cwd_task: Task<()>,
     _workspace_sub: Subscription,
@@ -317,8 +281,6 @@ impl AppState {
             next_terminal_id: 1,
             pending_terminals: saved.terminals,
             quitting: false,
-            quit_finished: false,
-            quit_prompt: Weak::new(),
             _head_task: head_task,
             _cwd_task: cwd_task,
             _workspace_sub: workspace_sub,
@@ -509,6 +471,13 @@ impl AppState {
         std::mem::take(&mut self.toasts)
     }
 
+    pub fn set_active_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.config.ui.active_tab == id {
+            return;
+        }
+        self.update_config(cx, |c| c.ui.active_tab = id.to_string());
+    }
+
     pub fn set_window_bounds(&mut self, b: WindowBounds, cx: &mut Context<Self>) {
         if self.config.ui.window_bounds == Some(b) {
             return;
@@ -671,18 +640,6 @@ impl AppState {
         self.quitting
     }
 
-    pub fn quit_finished(&self) -> bool {
-        self.quit_finished
-    }
-
-    pub fn quit_prompt_open(&self) -> bool {
-        self.quit_prompt.strong_count() > 0
-    }
-
-    pub fn set_quit_prompt(&mut self, token: Weak<()>) {
-        self.quit_prompt = token;
-    }
-
     /// Sessions with a Claude turn in progress.
     pub fn working_sessions(&self) -> usize {
         self.statuses
@@ -691,10 +648,10 @@ impl AppState {
             .count()
     }
 
-    /// Stop every process within the quit budget, save, release the lock and exit.
-    pub fn begin_quit(&mut self, cx: &mut Context<Self>) {
+    /// Refuse new work and stop every process gracefully.
+    pub fn shutdown(&mut self, cx: &mut Context<Self>) -> Task<()> {
         if self.quitting {
-            return;
+            return Task::ready(());
         }
         // While the shells are still alive to ask.
         self.record_cwds(cx);
@@ -711,42 +668,25 @@ impl AppState {
             .collect();
         tasks.push(self.stop_all_terminals(TermStopBudget::quit(), cx));
 
-        cx.spawn(async move |this, cx| {
-            let started = Instant::now();
-            let work = async {
-                for t in tasks {
-                    t.await;
-                }
-                // Shells closed just before quitting are stopped in the background.
-                while stops_in_flight() > 0 {
-                    smol::Timer::after(Duration::from_millis(20)).await;
-                }
-            };
-            let outcome = drain_with_deadline(work, QUIT_KILL_AT, QUIT_DRAIN_CAP, || {
-                this.update(cx, |s, cx| s.kill_sessions(cx)).ok();
-            })
-            .await;
-            this.update(cx, |s, cx| {
-                s.save_and_release(cx);
-                s.quit_finished = true;
-                tracing::info!(?outcome, elapsed_ms = started.elapsed().as_millis() as u64, "quit");
-                cx.quit();
-            })
-            .ok();
+        cx.background_spawn(async move {
+            for t in tasks {
+                t.await;
+            }
+            // Shells closed just before quitting are stopped in the background.
+            while stops_in_flight() > 0 {
+                smol::Timer::after(Duration::from_millis(20)).await;
+            }
         })
-        .detach();
     }
 
-    /// Synchronous fallback for quit paths that cannot wait (Dock menu, logout).
-    pub fn emergency_stop(&mut self, cx: &mut Context<Self>) {
-        self.record_cwds(cx);
-        self.quitting = true;
+    /// Stop everything at once, without waiting.
+    pub fn kill_all(&mut self, cx: &mut Context<Self>) {
+        if !self.quitting {
+            self.record_cwds(cx);
+            self.quitting = true;
+        }
         self.pending_save = None;
         self.kill_sessions(cx);
-        // Cancelled spawns are killed on a background thread; let it run before exit.
-        std::thread::sleep(Duration::from_millis(100));
-        self.save_and_release(cx);
-        tracing::info!("quit without a graceful stop");
     }
 
     fn kill_sessions(&mut self, cx: &mut Context<Self>) {
@@ -755,7 +695,8 @@ impl AppState {
         }
     }
 
-    fn save_and_release(&mut self, cx: &mut Context<Self>) {
+    /// Save the configuration now, on this thread.
+    pub fn flush_sync(&mut self, cx: &mut Context<Self>) {
         self.sync_workspace(cx);
         {
             let mut seq = self.sequencer.lock().unwrap_or_else(|e| e.into_inner());
@@ -765,9 +706,6 @@ impl AppState {
             {
                 tracing::error!(%err, "config save on quit failed");
             }
-        }
-        if cx.has_global::<ProcessGuards>() {
-            cx.global_mut::<ProcessGuards>().release();
         }
     }
 
@@ -1919,6 +1857,8 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]

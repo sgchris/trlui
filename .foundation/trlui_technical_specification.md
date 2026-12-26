@@ -3,7 +3,7 @@
 Spec revision 2 · 2026-12-22
 
 ## 1. Overview & Design Philosophy
-**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**.
+**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**. A **Database** tab adds a small SQL client for SQLite and PostgreSQL ([database specification](./trlui_database_client_specification.md)).
 
 - **Minimal Wrapper Principle:** Trlui owns the layout, Git worktree orchestration, process lifecycle, and session metadata. All AI agent logic, subscription authentication, `CLAUDE.md` memory, MCP servers, hooks, and tool execution are delegated to the local `claude` CLI. All shell sessions are delegated to the user's login shell via a PTY.
 - **Zero Proprietary Workspace:** Trlui never moves repositories. Users register existing local Git repositories. Trlui's own configuration and display transcripts live only in `~/.trlui/`. The only things Trlui creates outside `~/.trlui/` are worktrees and branches the user explicitly asks for (§5.3).
@@ -30,6 +30,8 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | UI Components | `gpui-component` **1.1.0** (pins `gpui =0.3.0`) | Resizable panels, modals, inputs, lists, menus, tooltips, icons, markdown `TextView`. |
 | Icons | `gpui-kit-assets` **1.1.0** | Lucide SVG assets and `IconName`. |
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
+| Database Drivers | `sqlx` **0.9.1** (`runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres`) | `trlui-db` only. SQLite is bundled. |
+| Database Helpers | `futures-util` **0.3**, `url` **2** | Row streams; pasted `postgres://` URLs. |
 | Terminal Engine | `alacritty_terminal` **0.26.0** | PTY spawn (`alacritty_terminal::tty`), PTY I/O event loop, VT parser, and cell grid. Same approach as Zed. |
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
 | Fuzzy Matching | `nucleo-matcher` **0.3.1** | Fuzzy filter in the "Attach Existing Worktree" modal. |
@@ -49,6 +51,7 @@ trlui/
 ├── crates/
 │   ├── trlui-core/   # config model, git ops, path resolution, IPC protocol (no gpui)
 │   ├── trlui-app/    # GUI binary (gpui), depends on trlui-core
+│   ├── trlui-db/     # headless database client, depends on trlui-core (no gpui, no tokio)
 │   └── trlui-cli/    # `trlui` CLI binary, depends on trlui-core only (fast startup, no gpui)
 └── scripts/bundle-macos.sh
 ```
@@ -260,16 +263,19 @@ Any number of sessions and terminals can run at the same time, including several
 | Primary text / muted text | `#1B1A24` / `#6A6878` |
 | Selection background / accent | `#ECEBFD` / `#4F46E5` |
 | Hover background | `#EBEBF2` |
+| Stripe (every second row of the results table) | `#F8F8FB` |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
 | UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
 | Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 
-The window draws its own title bar (app mark, name, sidebar toggle) in the chrome color.
+The window draws its own title bar (sidebar toggle on AI Sessions, app mark, name, tabs) in the chrome color.
+
+**Screens and tabs.** Each tab, **AI Sessions** and **Database**, is an independent screen with its own state, files, shortcuts, notifications and shutdown; the window frame knows them only through one interface. The active tab has the selection background and accent text, and its id is saved as `ui.active_tab`. A hidden screen keeps running, and focus returns to where it was. The sidebar, its toggle, the tool banners and the session shortcuts belong to AI Sessions. Opening a path from outside switches to AI Sessions. The Database screen is specified in the [database specification](./trlui_database_client_specification.md).
 
 ### 7.2 Resizable Panels
-There is one resizable panel, the sidebar; its size persists in `config.ui`:
+On AI Sessions there is one resizable panel, the sidebar; its size persists in `config.ui` (the Database panels are in database spec §10):
 - **Sidebar:** between the left sidebar and the main panel. The drag handle has a 4 px hit target and a 1 px visible border. Width is min 220, default 280, max 520 px. The main panel keeps at least 480 px. `Cmd+B` toggles the sidebar (`ui.sidebar_visible`).
 
 The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.composer_height` is kept in the schema and unused.
@@ -362,10 +368,14 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+N` | New Claude session in the target worktree (the selected item's worktree, or the selected worktree node). Disabled when there is no target. |
 | `Cmd+T` | New terminal in the target worktree. |
 | `Cmd+B` | Toggle the sidebar. |
-| `Cmd+.` | Stop the running Claude turn. |
+| `Cmd+.` | Stop the running Claude turn (Database tab: the running query). |
+| `Cmd+1`, `Cmd+2`, … | Switch tabs, in the order shown. |
+| `Cmd+Enter` | Database tab: run the query at the caret. |
+| `Tab`, `Ctrl+Space` | Database editor: accept a suggestion, show suggestions (database spec §5.1, §7). |
+| Arrows, `Shift`+arrows, `Cmd+A`, `Cmd+C`, `Enter`, `Escape` | Database results grid: select, copy, open and close a value (database spec §8.3, §9). |
 | `Cmd+W` / `Cmd+Q` | Close the window / quit. Trlui is single-window, so closing the window quits through §11.2. |
 
-Off macOS these use `Ctrl+Shift+<letter>` and `Ctrl+.`, and do not fire while a terminal has focus (§7.5).
+Off macOS these use `Ctrl+Shift+<letter>`, `Ctrl+.`, `Ctrl+1`… and `Ctrl+Enter`, and do not fire while a terminal has focus (§7.5).
 
 ---
 
@@ -480,6 +490,9 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 ├── config.json            # projects, worktrees, session metadata & stats, UI state
 ├── trlui.lock             # single-instance lock (held while the GUI runs)
 ├── trlui.sock             # IPC socket (runtime only)
+├── databases.json         # database connections and Database tab state
+├── queries/<db_id>.sql    # query text, one file per connection
+├── tmp/<ulid>.rows        # rows of large results, never kept across runs
 ├── logs/trlui.log         # tracing output
 └── sessions/
     └── <session_id>.jsonl # display transcript, one record per line
@@ -516,7 +529,8 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
     "sidebar_visible": true,
     "composer_height": 96.0,
     "window_bounds": { "x": 100, "y": 100, "width": 1280, "height": 820 },
-    "show_cost_estimate": false
+    "show_cost_estimate": false,
+    "active_tab": "sessions"
   },
   "defaults": {
     "branch_user_prefix": null,
@@ -614,9 +628,10 @@ When loading, a malformed last line (from a crash mid-write) is ignored. Stats a
 - **Terminal:** drop the PTY. Closing the master sends `SIGHUP` to the shell's session. If the child hasn't exited after 2 s, send `SIGKILL`.
 
 ### 11.2 Quit
-1. If any session is `Running` or `Waiting`, confirm: "N Claude sessions are still working. Quit anyway?"
-2. Stop every Claude process and terminal in parallel (§11.1). The total wait is bounded at 6 s.
-3. Flush `config.json` synchronously, remove the socket file, and release the lock.
+The window frame runs this over all screens (§7):
+1. If any screen has unfinished work, ask once, naming all of it. For Claude sessions alone: "N Claude sessions are still working. Quit anyway?"
+2. Shut every screen down in parallel (AI Sessions stops each Claude process and terminal, §11.1; Database cancels its queries and downloads, waits up to 2 s for them, and closes its connections; a download removes its `.part` file). The total wait is bounded at 6 s; a screen that doesn't finish is killed without holding up the others.
+3. Every screen saves its own files synchronously (`config.json`; the database files). Then remove the socket file and release the lock.
 
 ---
 
@@ -662,7 +677,7 @@ The CLI finds the bundle by canonicalizing `current_exe()`, so it works through 
 ---
 
 ## 14. Explicit MVP Non-Goals
-- No code editor, file tree, or Git diff viewer.
+- No code editor for project files, file tree, or Git diff viewer.
 - No dark mode or theming engine.
 - No providers other than Claude; no API-key billing flows. Trlui relies on the existing `claude` login.
 - No bare repositories (§4.1).

@@ -235,3 +235,14 @@ fn session_mode_maps_to_cli_mode() {
     assert_eq!(d.session_mode(None), SessionMode::Plan);
     assert_eq!(d.cli_mode(Some(SessionMode::Auto)), PermissionMode::BypassPermissions);
 }
+
+#[test]
+fn active_tab_defaults_and_round_trips() {
+    use trlui_core::config::Config;
+    let old: Config = serde_json::from_str(r#"{"version":1,"ui":{}}"#).unwrap();
+    assert_eq!(old.ui.active_tab, "sessions");
+    let mut c = old;
+    c.ui.active_tab = "database".into();
+    let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back.ui.active_tab, "database");
+}

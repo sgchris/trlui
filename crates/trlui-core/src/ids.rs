@@ -1,4 +1,4 @@
-//! Typed identifiers: `proj_`/`wt_`/`sess_` + ULID, and Claude's UUID v4.
+//! Typed identifiers: `proj_`/`wt_`/`sess_`/`db_` + ULID, and Claude's UUID v4.
 
 use std::fmt;
 
@@ -66,6 +66,7 @@ macro_rules! prefixed_id {
 prefixed_id!(ProjectId, "proj_");
 prefixed_id!(WorktreeId, "wt_");
 prefixed_id!(SessionId, "sess_");
+prefixed_id!(ConnectionId, "db_");
 
 /// Claude Code's session UUID (v4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -103,6 +104,13 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let back: ProjectId = serde_json::from_str(&json).unwrap();
         assert_eq!(p, back);
+    }
+
+    #[test]
+    fn connection_id_round_trips() {
+        let id = ConnectionId::new();
+        assert!(id.as_str().starts_with("db_"));
+        assert_eq!(id.as_str().parse::<ConnectionId>().unwrap(), id);
     }
 
     #[test]

@@ -432,6 +432,7 @@ fn request_close_terminal(
             items: vec![],
             confirm_label: "Close".into(),
             destructive: true,
+            focus_cancel: false,
         },
         move |_, cx| state.update(cx, |s, cx| s.close_terminal(tid, cx).detach()),
         window,

@@ -1,4 +1,4 @@
-//! Window frame: tool banner, resizable sidebar and main panel.
+//! The AI Sessions view: tool banner, resizable sidebar and main panel.
 
 use std::collections::HashMap;
 
@@ -7,30 +7,25 @@ use gpui::{
     AppContext as _,
     Context, DragMoveEvent, Empty, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     MouseUpEvent, ParentElement, prelude::FluentBuilder as _, Render, StatefulInteractiveElement, Styled, Subscription, Window,
-    anchored, deferred, div, point, px,
+    div, px,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
-use gpui_component::{TITLE_BAR_HEIGHT, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt as _, h_flex, v_flex};
 
 use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
-use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width, to_saved};
-use crate::state::{ActiveView, AppState, ToastKind, ToolchainState};
-use crate::theme::{UI_FONT_SIZE, color, tokens};
+use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width};
+use crate::state::{ActiveView, AppState, ToolchainState};
+use crate::theme::{color, tokens};
 use crate::ui::banner::{ToolBanner, banner_messages};
 use crate::ui::chat::ChatView;
 use crate::ui::sidebar::SidebarView;
-use crate::ui::quit::request_quit;
-use crate::ui::{icon, icon_button};
+use crate::ui::icon;
 use crate::ui::terminal::TerminalView;
 use trlui_core::ids::SessionId;
 use crate::state::TerminalRowId;
 
 const EMPTY_STATE_COPY: &str = "Select a session or terminal, or add a project";
-
-/// Above any dialog layer.
-const TITLE_BAR_PRIORITY: usize = 1000;
 
 struct DraggedSidebar;
 
@@ -58,11 +53,6 @@ impl WorkspaceView {
             this.drain_toasts(window, cx);
             cx.notify();
         });
-        let bounds = cx.observe_window_bounds(window, |this, window, cx| {
-            let saved = to_saved(window.window_bounds().get_bounds());
-            this.app_state
-                .update(cx, |state, cx| state.set_window_bounds(saved, cx));
-        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.app_state.update(cx, |s, cx| s.on_app_activated(cx));
@@ -70,8 +60,6 @@ impl WorkspaceView {
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let focus_lost =
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx));
         let sidebar = {
             let state = app_state.clone();
             cx.new(|cx| SidebarView::new(state, window, cx))
@@ -84,11 +72,15 @@ impl WorkspaceView {
             last_focused_terminal: None,
             live_width: None,
             focus,
-            _subscriptions: vec![observe, bounds, activation, focus_lost],
+            _subscriptions: vec![observe, activation],
         };
         // Notifications live on the window root, which wraps this view after `new`.
         cx.defer_in(window, |this, window, cx| this.drain_toasts(window, cx));
         this
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
@@ -114,11 +106,7 @@ impl WorkspaceView {
     fn drain_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let toasts = self.app_state.update(cx, |state, _| state.take_toasts());
         for toast in toasts {
-            let note = match toast.kind {
-                ToastKind::Error => Notification::error(toast.message).autohide(false),
-                ToastKind::Info => Notification::info(toast.message),
-            };
-            window.push_notification(note, cx);
+            window.push_notification(toast.notification(), cx);
         }
     }
 
@@ -224,27 +212,6 @@ impl WorkspaceView {
 }
 
 impl WorkspaceView {
-    /// App mark, name and sidebar toggle in the window's own title bar.
-    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> TitleBar {
-        let state = self.app_state.clone();
-        // Only Linux calls this; elsewhere the system close reaches the same path.
-        TitleBar::new()
-            .on_close_window(move |_, window, cx| request_quit(&state, window, cx))
-            .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                // `occlude` keeps the window drag area from taking the click.
-                .child(div().occlude().child(
-                    icon_button("toggle-sidebar", IconName::PanelLeft)
-                        .tooltip("Toggle sidebar")
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                ))
-                .child(icon(IconName::SquareTerminal, tokens::ACCENT))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Trlui")),
-        )
-    }
-
     /// What to do when nothing is selected.
     fn render_empty_state(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let state = self.app_state.read(cx);
@@ -289,7 +256,7 @@ impl WorkspaceView {
             .child(actions)
     }
 
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.app_state.update(cx, |s, cx| {
             let visible = s.config().ui.sidebar_visible;
             s.set_sidebar_visible(!visible, cx);
@@ -357,39 +324,15 @@ impl Render for WorkspaceView {
             self.last_focused_terminal = None;
         }
         let main_panel = self.render_main_panel(&active_view, window, cx);
-        // An open dialog covers the window and would take the clicks meant for the
-        // window buttons, so the bar is then painted above it.
-        let title_bar = self.render_title_bar(cx);
-        let title_bar = if window.has_active_dialog(cx) {
-            div()
-                .h(TITLE_BAR_HEIGHT)
-                .flex_none()
-                .child(
-                    deferred(
-                        anchored().position(point(px(0.0), px(0.0))).child(
-                            div().occlude().w(window.viewport_size().width).child(title_bar),
-                        ),
-                    )
-                    .with_priority(TITLE_BAR_PRIORITY),
-                )
-                .into_any_element()
-        } else {
-            title_bar.into_any_element()
-        };
         body = body.child(main_panel);
 
         let state = self.app_state.read(cx);
-        let quitting = state.is_quitting();
         // A handler exists only while its action applies; that is what greys out the menu.
         let has_target = state.actionable_target().is_some();
         let turn = state.active_turn();
 
         v_flex()
             .size_full()
-            .relative()
-            .bg(color(tokens::SURFACE))
-            .text_color(color(tokens::TEXT))
-            .text_size(px(UI_FONT_SIZE))
             .on_drag_move(cx.listener(
                 |this, e: &DragMoveEvent<DraggedSidebar>, window, cx| {
                     let w = clamp_sidebar_width(
@@ -423,25 +366,7 @@ impl Render for WorkspaceView {
                 }))
             })
             .child(div().track_focus(&self.focus))
-            .child(title_bar)
             .children(banner)
             .child(body)
-            .when(quitting, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        // The window can still be moved or minimized.
-                        .top(TITLE_BAR_HEIGHT)
-                        .occlude()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(color(tokens::SURFACE))
-                        .child("Quitting…"),
-                )
-            })
     }
 }

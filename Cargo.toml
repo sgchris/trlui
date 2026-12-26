@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/trlui-core", "crates/trlui-cli", "crates/trlui-app"]
+members = ["crates/trlui-core", "crates/trlui-cli", "crates/trlui-app", "crates/trlui-db"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
-gpui-component = "1.1.0"
+gpui-component = { version = "1.1.0", features = ["tree-sitter"] }
 gpui-kit-assets = "1.1.0"
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 smol = "2.0"
@@ -35,3 +35,7 @@ nix = { version = "0.32", features = ["signal", "process", "user"] }
 tracing-subscriber = "0.3"
 tempfile = "3"
 trlui-core = { path = "crates/trlui-core" }
+trlui-db = { path = "crates/trlui-db" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-smol", "tls-rustls-ring-native-roots", "sqlite", "postgres"] }
+futures-util = "0.3"
+url = "2"
