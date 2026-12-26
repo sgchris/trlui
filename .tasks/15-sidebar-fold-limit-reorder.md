@@ -14,11 +14,11 @@ Keep the sidebar short and in the user's own order.
 `trlui-core/src/config/mod.rs`; `trlui-app/src/state/{registry,app_state}.rs`; `trlui-app/src/ui/sidebar/*`.
 
 ## Definition of Done
-- [ ] Fold worktrees
-- [ ] Automatic archive
-- [ ] Reorder projects
-- [ ] Tests for `visible_rows`, `sessions_to_archive`, `move_project`, config round trip and `AppState`
-- [ ] Spec and UI rules updated; checked in the running app
+- [x] Fold worktrees
+- [x] Automatic archive
+- [x] Reorder projects
+- [x] Tests for `visible_rows`, `sessions_to_archive`, `move_project`, config round trip and `AppState`
+- [x] Spec and UI rules updated; checked in the running app
 
 ## Testing & Verification
 `cargo test -p trlui-core -p trlui-app`, `cargo check --workspace`, then the running app.

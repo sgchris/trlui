@@ -944,6 +944,15 @@ impl AppState {
         done
     }
 
+    /// Move a project to a gap between projects, see [`registry::project_move`].
+    pub fn move_project(&mut self, id: &ProjectId, gap: usize, cx: &mut Context<Self>) {
+        if registry::project_move(&self.config, id, gap).is_some() {
+            self.update_config(cx, |c| {
+                registry::move_project(c, id, gap);
+            });
+        }
+    }
+
     pub fn remove_project(&mut self, id: &ProjectId, cx: &mut Context<Self>) -> Task<()> {
         let id = id.clone();
         let stop = self.stop_processes_in(&ProcessScope::Project(id.clone()), cx);

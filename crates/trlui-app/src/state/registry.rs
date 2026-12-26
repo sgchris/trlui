@@ -207,6 +207,24 @@ pub enum RegistryError {
     MainWorktree,
 }
 
+/// Where a project goes when dropped in `gap` (0 is above the first project, `len` below
+/// the last): its index now and after. `None` if it wouldn't move.
+pub fn project_move(config: &Config, id: &ProjectId, gap: usize) -> Option<(usize, usize)> {
+    let from = config.projects.iter().position(|p| &p.id == id)?;
+    let gap = gap.min(config.projects.len());
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some((from, to))
+}
+
+pub fn move_project(config: &mut Config, id: &ProjectId, gap: usize) -> bool {
+    let Some((from, to)) = project_move(config, id, gap) else {
+        return false;
+    };
+    let project = config.projects.remove(from);
+    config.projects.insert(to, project);
+    true
+}
+
 pub fn remove_project(config: &mut Config, id: &ProjectId) -> Option<Project> {
     let i = config.projects.iter().position(|p| &p.id == id)?;
     Some(config.projects.remove(i))
@@ -465,6 +483,29 @@ mod tests {
         let mut w = new_worktree("/r".into(), true);
         w.sessions = vec![s4, s3, s2, s1];
         assert_eq!(reusable_empty_session(&w, |id| *id == id3), Some(id4));
+    }
+
+    #[test]
+    fn projects_move_to_the_gap_they_are_dropped_in() {
+        let order = |from: usize, gap: usize| {
+            let mut c = Config::default();
+            for name in ["a", "b", "c", "d"] {
+                let path = format!("/r/{name}");
+                apply_open_path(&mut c, &res(&path, &path, true), eq);
+            }
+            let id = c.projects[from].id.clone();
+            let moved = move_project(&mut c, &id, gap);
+            let names: String = c.projects.iter().map(|p| p.name.as_str()).collect();
+            (moved, names)
+        };
+        assert_eq!(order(2, 0), (true, "cabd".into()));
+        assert_eq!(order(2, 1), (true, "acbd".into()));
+        assert_eq!(order(1, 3), (true, "acbd".into()));
+        assert_eq!(order(0, 4), (true, "bcda".into()));
+        assert_eq!(order(0, 99), (true, "bcda".into()));
+        assert_eq!(order(1, 1), (false, "abcd".into()), "the gap above itself");
+        assert_eq!(order(1, 2), (false, "abcd".into()), "the gap below itself");
+        assert!(!move_project(&mut Config::default(), &ProjectId::new(), 0));
     }
 
     #[test]

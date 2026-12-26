@@ -300,7 +300,7 @@ The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.
   - Shows the display name. Double-click or `⋯ → Rename Project` changes only `name` in config, never the folder.
   - `+` opens **New Worktree…** and **Attach Existing Worktree…**.
   - `⋯` opens **Rename Project** and **Remove Project from Trlui**.
-  - Projects appear in the order they were added, each separated from the one above by a 1 px rule. Worktrees and items are inset 12 px from the project name.
+  - New projects are added at the end. Dragging a project's header moves the project: a 2 px accent line shows the gap it will land in, above or below the project under the pointer. The order is that of `projects` in config. Nothing moves if the header is released outside the list. Each project is separated from the one above by a 1 px rule. Worktrees and items are inset 12 px from the project name.
 - **Worktree node.** Each worktree takes two lines:
   - Line 1: the live branch name (§5.6), medium weight.
   - Line 2: the tilde-shortened path, muted, with the full path in a tooltip.

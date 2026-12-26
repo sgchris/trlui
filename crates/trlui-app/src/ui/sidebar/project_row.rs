@@ -2,16 +2,39 @@ use gpui_kit_assets::IconName;
 use gpui::{
     AppContext as _, Focusable as _,
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    Render, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::Sizable as _;
 use trlui_core::ids::ProjectId;
 
-use super::{RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
+use super::{PROJECT_GAP, RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
 use crate::theme::{META_FONT_SIZE, PROJECT_FONT_SIZE, color, tokens};
 use crate::ui::{icon, icon_button, modals};
+
+/// A project header being dragged; it draws the label that follows the pointer.
+#[derive(Clone)]
+pub(super) struct DraggedProject {
+    pub id: ProjectId,
+    name: String,
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(color(tokens::BORDER))
+            .bg(color(tokens::SURFACE))
+            .text_color(color(tokens::TEXT))
+            .text_size(px(PROJECT_FONT_SIZE))
+            .font_weight(FontWeight::BOLD)
+            .child(self.name.clone())
+    }
+}
 
 impl SidebarView {
     pub(super) fn start_rename(&mut self, pid: &ProjectId, window: &mut Window, cx: &mut Context<Self>) {
@@ -102,7 +125,8 @@ impl SidebarView {
             .on_click({
                 let (state, pid) = (state.clone(), pid.clone());
                 move |_, _, cx| {
-                    if !state.read(cx).is_project_missing(&pid) {
+                    // Letting go of a dragged header over itself is not a click.
+                    if !cx.has_active_drag() && !state.read(cx).is_project_missing(&pid) {
                         let open = state.read(cx).is_expanded(&pid);
                         state.update(cx, |s, cx| s.set_expanded(&pid, !open, cx));
                     }
@@ -132,6 +156,9 @@ impl SidebarView {
                 .on_click({
                     let (view, state, pid) = (view.clone(), state.clone(), pid.clone());
                     move |ev, window, cx| {
+                        if cx.has_active_drag() {
+                            return;
+                        }
                         if ev.click_count() >= 2 {
                             view.update(cx, |this, cx| this.start_rename(&pid, window, cx));
                         } else if !state.read(cx).is_project_missing(&pid) {
@@ -210,14 +237,22 @@ impl SidebarView {
                     }
                 }),
         );
-        let shell = row_shell(group).pt(px(4.0)).child(row);
+        let mut shell = row_shell(group)
+            .debug_selector(|| format!("proj-{pid}"))
+            .pt(px(4.0))
+            .child(row);
+        // While renaming, dragging selects text in the input.
+        if renaming_here.is_none() {
+            let dragged = DraggedProject { id: pid.clone(), name };
+            shell = shell.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()));
+        }
         if first {
             return shell.into_any_element();
         }
         // A rule across the sidebar separates each project from the one above.
         div()
             .w_full()
-            .mt(px(12.0))
+            .mt(px(PROJECT_GAP))
             .pt(px(4.0))
             .border_t_1()
             .border_color(color(tokens::RAIL))

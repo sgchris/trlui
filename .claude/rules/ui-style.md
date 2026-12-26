@@ -29,6 +29,7 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 ## Interaction
 - Lucide icons at 16 px through `icon`. No emoji or text glyphs as icons.
 - Every clickable thing has a hover state; keyboard focus is visible; icon-only buttons have a tooltip.
+- Dragging to reorder: a small label follows the pointer and a 2 px `ACCENT` line marks where the item will land; no line where nothing would change.
 - Secondary row actions appear on hover, selection or focus.
 - A dialog focuses its first input on open, `Enter` does what the primary button does, `Escape` cancels. Test this for every new dialog.
 

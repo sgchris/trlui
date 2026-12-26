@@ -8,7 +8,7 @@ pub(crate) use item_row::status_node;
 
 use gpui_kit_assets::IconName;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    AnyElement, App, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     actions, div, px,
 };
@@ -18,6 +18,9 @@ use trlui_core::config::{Config, Project, Session, Worktree};
 use trlui_core::git::LiveBranch;
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
+use project_row::DraggedProject;
+
+use crate::state::registry::project_move;
 use crate::state::{AppState, TerminalRowId, TerminalSummary};
 use crate::theme::{META_FONT_SIZE, color, tokens};
 use crate::ui::icon_button;
@@ -27,6 +30,8 @@ actions!(sidebar, [FocusPrev, FocusNext, ExpandRow, CollapseRow, ActivateRow]);
 pub const CONTEXT: &str = "Sidebar";
 /// Everything under a project is inset from its name.
 const CHILD_INDENT: f32 = 12.0;
+/// Space between a project and the rule above the next one.
+const PROJECT_GAP: f32 = 12.0;
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -154,6 +159,8 @@ pub struct SidebarView {
     focus: FocusHandle,
     pub(crate) focused_row: Option<RowKey>,
     pub(crate) renaming: Option<Renaming>,
+    /// The dragged project and the gap between projects under the pointer.
+    drop_at: Option<(ProjectId, usize)>,
     _observe: Subscription,
 }
 
@@ -165,6 +172,7 @@ impl SidebarView {
             focus: cx.focus_handle(),
             focused_row: None,
             renaming: None,
+            drop_at: None,
             _observe: observe,
         }
     }
@@ -256,6 +264,11 @@ pub(crate) fn row_body(
     }
 }
 
+/// Where a dragged project will land.
+fn drop_line() -> gpui::Div {
+    div().absolute().left_0().right_0().h(px(2.0)).bg(color(tokens::ACCENT))
+}
+
 /// One segment of the branch rail, with the row's node centred on the line.
 pub(crate) fn rail_cell(node: impl IntoElement) -> gpui::Div {
     div()
@@ -287,13 +300,46 @@ impl Render for SidebarView {
         let state = self.app_state.clone();
         let empty = self.app_state.read(cx).config().projects.is_empty();
         let mut list = v_flex().w_full().pb_2();
-        for key in &rows {
-            let el = self.render_row(key, window, cx);
-            list = if matches!(key, RowKey::Project(_)) {
-                list.child(el)
-            } else {
-                list.child(div().w_full().pl(px(CHILD_INDENT)).child(el))
-            };
+        // Each project with its rows is one block, and as a whole a place to drop on.
+        let blocks: Vec<&[RowKey]> =
+            rows.chunk_by(|_, next| !matches!(next, RowKey::Project(_))).collect();
+        let count = blocks.len();
+        let drop_gap = self
+            .drop_at
+            .as_ref()
+            .filter(|(id, gap)| {
+                cx.has_active_drag()
+                    && project_move(self.app_state.read(cx).config(), id, *gap).is_some()
+            })
+            .map(|(_, gap)| *gap);
+        for (i, keys) in blocks.into_iter().enumerate() {
+            let mut block = v_flex().w_full().relative().on_drag_move(cx.listener(
+                move |this, e: &DragMoveEvent<DraggedProject>, _, cx| {
+                    let y = e.event.position.y;
+                    if let Some((_, gap)) = &mut this.drop_at
+                        && y >= e.bounds.top()
+                        && y < e.bounds.bottom()
+                    {
+                        *gap = if y < e.bounds.center().y { i } else { i + 1 };
+                        cx.notify();
+                    }
+                },
+            ));
+            for key in keys {
+                let el = self.render_row(key, window, cx);
+                block = if matches!(key, RowKey::Project(_)) {
+                    block.child(el)
+                } else {
+                    block.child(div().w_full().pl(px(CHILD_INDENT)).child(el))
+                };
+            }
+            if drop_gap == Some(i) {
+                // On the rule above the project, if it has one.
+                block = block.child(drop_line().top(px(if i == 0 { 0.0 } else { PROJECT_GAP - 1.0 })));
+            } else if drop_gap == Some(count) && i + 1 == count {
+                block = block.child(drop_line().bottom_0());
+            }
+            list = list.child(block);
         }
         if empty {
             list = list.child(
@@ -340,6 +386,22 @@ impl Render for SidebarView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    // Runs before the blocks' listeners, which refine the gap.
+                    .on_drag_move(cx.listener(
+                        move |this, e: &DragMoveEvent<DraggedProject>, _, cx| {
+                            this.drop_at = e
+                                .bounds
+                                .contains(&e.event.position)
+                                .then(|| (e.drag(cx).id.clone(), count));
+                            cx.notify();
+                        },
+                    ))
+                    .on_drop(cx.listener(|this, dragged: &DraggedProject, _, cx| {
+                        if let Some((_, gap)) = this.drop_at.take() {
+                            this.app_state
+                                .update(cx, |s, cx| s.move_project(&dragged.id, gap, cx));
+                        }
+                    }))
                     .child(list),
             )
     }
@@ -565,6 +627,58 @@ mod tests {
         assert!(folded(cx));
         cx.simulate_keystrokes("right");
         assert!(!folded(cx));
+    }
+
+    #[gpui::test]
+    fn projects_are_reordered_by_dragging(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let projects: Vec<Project> = (0..3).map(|_| project(vec![wt(true)])).collect();
+        let ids: Vec<ProjectId> = projects.iter().map(|p| p.id.clone()).collect();
+        let config = Config { projects, ..Config::default() };
+        let (state, view, cx) = shown(cx, &dir, config);
+        let left = Some(gpui::MouseButton::Left);
+        let none = Modifiers::default();
+        let order = |cx: &mut VisualTestContext| {
+            state.read_with(cx, |s, _| {
+                s.config()
+                    .projects
+                    .iter()
+                    .map(|p| ids.iter().position(|i| *i == p.id).unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Press on a header, move in steps as a hand does, let go.
+        let drag = |cx: &mut VisualTestContext, from: usize, to: gpui::Point<gpui::Pixels>| {
+            let start = center(cx, format!("proj-{}", ids[from]));
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, none);
+            for step in [start + gpui::point(px(0.0), px(6.0)), to, to] {
+                cx.simulate_mouse_move(step, left, none);
+                draw(cx);
+            }
+            cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+            draw(cx);
+            view.read_with(cx, |v, _| assert_eq!(v.drop_at, None));
+            state.read_with(cx, |s, _| {
+                assert!(ids.iter().all(|p| s.is_expanded(p)), "a drag is not a click")
+            });
+        };
+
+        // Onto the upper part of the first project.
+        let first = center(cx, format!("proj-{}", ids[0]));
+        drag(cx, 2, first - gpui::point(px(0.0), px(8.0)));
+        assert_eq!(order(cx), [2, 0, 1]);
+        // Below everything.
+        drag(cx, 2, gpui::point(first.x, px(700.0)));
+        assert_eq!(order(cx), [0, 1, 2]);
+        // Back where it was, and outside the list: nothing changes.
+        let own = center(cx, format!("proj-{}", ids[1]));
+        drag(cx, 1, own + gpui::point(px(2.0), px(0.0)));
+        drag(cx, 1, gpui::point(first.x, px(5.0)));
+        assert_eq!(order(cx), [0, 1, 2]);
+
+        // A plain click still folds.
+        cx.simulate_click(first, none);
+        state.read_with(cx, |s, _| assert!(!s.is_expanded(&ids[0])));
     }
 
     #[test]
