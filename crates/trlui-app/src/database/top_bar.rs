@@ -21,6 +21,8 @@ use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 use crate::ui::{icon, icon_button};
 
 const MENU_WIDTH: f32 = 360.0;
+/// Segoe UI draws its letters this far below the middle of their line.
+const LABEL_LIFT: f32 = if cfg!(target_os = "windows") { 2.0 } else { 0.0 };
 
 fn kind_name(target: &Target) -> &'static str {
     match target {
@@ -291,7 +293,8 @@ impl DatabaseView {
                     Button::new("run-query")
                         .primary()
                         .icon(IconName::Play)
-                        .label("Run query")
+                        .accessibility_label("Run query")
+                        .child(div().relative().top(px(-LABEL_LIFT)).child("Run query"))
                         .debug_selector(|| "run-query".into())
                         .disabled(matches!(activity, Activity::Exporting { .. }))
                         .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
