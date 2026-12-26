@@ -856,6 +856,47 @@ mod tests {
         assert_eq!(g.copied(), "1\n2\n3".replace('\n', line_end()));
     }
 
+    #[gpui::test]
+    fn holding_the_button_inside_the_grid_keeps_the_selection(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        let at = g.at("cell-2-1");
+        g.cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+        g.draw();
+        let moved = at + gpui::point(gpui::px(1.0), gpui::px(0.0));
+        g.cx.simulate_mouse_move(moved, gpui::MouseButton::Left, none);
+        for _ in 0..5 {
+            g.cx.executor().advance_clock(Duration::from_millis(60));
+            g.draw();
+        }
+        g.cx.simulate_mouse_up(moved, gpui::MouseButton::Left, none);
+        g.draw();
+        g.press(COPY);
+        assert_eq!(g.copied(), "z");
+    }
+
+    #[gpui::test]
+    fn dragging_row_numbers_keeps_the_column(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        g.click("cell-0-1", none);
+        let at = g.at("row-1");
+        g.cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+        g.draw();
+        let moved = at + gpui::point(gpui::px(1.0), gpui::px(0.0));
+        g.cx.simulate_mouse_move(moved, gpui::MouseButton::Left, none);
+        for _ in 0..5 {
+            g.cx.executor().advance_clock(Duration::from_millis(60));
+            g.draw();
+        }
+        let view = g.view.clone();
+        let head = g.cx.update(|_, cx| {
+            let built = view.read(cx).table.as_ref().expect("a table");
+            built.table.read(cx).delegate().selection().head()
+        });
+        assert_eq!(head, Some((1, 1)));
+    }
+
     /// The line ending `tsv` writes.
     fn line_end() -> &'static str {
         let row = [trlui_db::model::Cell::Null];

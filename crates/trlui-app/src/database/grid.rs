@@ -558,8 +558,14 @@ fn drag_moved(
         () if at > to => 1,
         () => 0,
     };
+    // Whole rows are dragged over their numbers, left of the cells.
+    let x = if delegate.selection.whole_rows() {
+        0
+    } else {
+        past(at.x, bounds.left() + px(delegate.number_width), bounds.right())
+    };
     delegate.edge = (
-        past(at.x, bounds.left() + px(delegate.number_width), bounds.right()),
+        x,
         // The header takes the first row's height.
         past(at.y, bounds.top() + px(ROW_HEIGHT), bounds.bottom()),
     );
@@ -617,7 +623,11 @@ pub fn grid(table: &Entity<TableState<GridDelegate>>) -> impl IntoElement {
             });
         },
     )
+    // Without an inset it would lie below the table, and every drag would
+    // count as past its top.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full();
     let on = |how| {
         let table = table.clone();

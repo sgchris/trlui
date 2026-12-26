@@ -124,6 +124,11 @@ impl GridSelection {
         (!self.whole_rows && rows.len() == 1 && cols.len() == 1).then_some((rows.start, cols.start))
     }
 
+    /// Whether rows were selected by their numbers.
+    pub fn whole_rows(&self) -> bool {
+        self.whole_rows
+    }
+
     /// The cell that keys move from.
     pub fn head(&self) -> Option<(usize, usize)> {
         self.head
