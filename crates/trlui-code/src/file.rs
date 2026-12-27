@@ -6,6 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{DefaultHasher, Hasher as _};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eol {
@@ -58,6 +59,8 @@ pub const FULL_LIMIT: u64 = 2 * 1024 * 1024;
 pub const OPEN_LIMIT: u64 = 20 * 1024 * 1024;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
+/// One save at a time: two of one file would share its temporary file.
+static SAVING: Mutex<()> = Mutex::new(());
 /// A NUL byte this early means the file isn't text.
 const BINARY_PROBE: usize = 8 * 1024;
 
@@ -183,6 +186,7 @@ pub fn save(
     bom: bool,
     expected: Option<&Stamp>,
 ) -> Result<Stamp, SaveError> {
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let path = follow(path)?;
     check(&path, expected)?;
     let permissions = match fs::metadata(&path) {
@@ -246,12 +250,34 @@ fn replace(
         }
         Err(e) if is_held(&e) => {
             let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
+            // The file is now empty, so `tmp` may be the only whole copy.
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|e| keep(tmp, path, e))?;
         }
         Err(e) => return Err(e.into()),
     }
     Ok(())
+}
+
+/// Set `tmp` aside where no later save will touch it, and say where it is.
+fn keep(tmp: &Path, path: &Path, error: io::Error) -> io::Error {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut kept = path.with_file_name(format!(".{name}.trlui-recovered"));
+    let mut n = 1;
+    while kept.exists() {
+        kept = path.with_file_name(format!(".{name}.trlui-recovered-{n}"));
+        n += 1;
+    }
+    // Under its own name it would be deleted on the way out.
+    let kept = match fs::rename(tmp, &kept) {
+        Ok(()) => kept,
+        Err(_) => tmp.to_path_buf(),
+    };
+    io::Error::new(
+        error.kind(),
+        format!("{error}. Your text was kept in {}", kept.display()),
+    )
 }
 
 /// Another program has the file open in a way that forbids renaming over it.
@@ -472,6 +498,50 @@ mod tests {
         assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
         assert_eq!(fs::read(&path).unwrap(), b"b\n");
         assert_eq!(names(&dir), ["a.txt"]);
+    }
+
+    #[test]
+    fn saves_of_one_file_at_once_do_not_disturb_each_other() {
+        let (dir, path) = file(b"start\n");
+        let texts: Vec<String> = (0..8).map(|n| format!("{n}").repeat(200_000)).collect();
+        std::thread::scope(|scope| {
+            for text in &texts {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..5 {
+                        save(path, text, Eol::Lf, false, None).unwrap();
+                    }
+                });
+            }
+        });
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(
+            texts.contains(&written),
+            "mixed or cut: {} bytes",
+            written.len()
+        );
+        assert_eq!(names(&dir), ["a.txt"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_text_is_kept_when_writing_in_place_fails() {
+        let (dir, path) = file(b"a\n");
+        // Renaming over it is refused, and the lock makes writing into it fail.
+        let held = hold(&path, 1 | 2);
+        held.lock().unwrap();
+        let result = save(&path, "precious\n", Eol::Lf, false, None);
+        drop(held);
+        let Err(SaveError::Io(e)) = result else {
+            panic!("{result:?}");
+        };
+        let kept = dir.path().join(".a.txt.trlui-recovered");
+        assert!(e.to_string().contains(".a.txt.trlui-recovered"), "{e}");
+        assert_eq!(fs::read(&kept).unwrap(), b"precious\n");
+        assert_eq!(names(&dir), [".a.txt.trlui-recovered", "a.txt"]);
+        // A later save leaves it alone.
+        save(&path, "b\n", Eol::Lf, false, None).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"precious\n");
     }
 
     #[test]

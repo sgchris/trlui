@@ -24,6 +24,8 @@ pub enum CodeEvent {
 
 /// How long after the last change `code.json` is written.
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+/// How long what is found on disk may still revise the choice made at the start.
+const STARTUP: Duration = Duration::from_secs(10);
 
 pub struct CodeState {
     paths: TrluiPaths,
@@ -43,6 +45,7 @@ pub struct CodeState {
     pending: Option<Task<()>>,
     save_error_shown: bool,
     _observe: Subscription,
+    _startup: Task<()>,
 }
 
 impl EventEmitter<CodeEvent> for CodeState {}
@@ -65,6 +68,11 @@ impl CodeState {
             cx,
         );
         let worktrees = source.worktrees(cx);
+        let pause = cx.background_executor().timer(STARTUP);
+        let startup = cx.spawn(async move |this, cx| {
+            pause.await;
+            this.update(cx, |s, _| s.tentative = false).ok();
+        });
         let mut state = Self {
             paths,
             source,
@@ -79,6 +87,7 @@ impl CodeState {
             pending: None,
             save_error_shown: false,
             _observe: observe,
+            _startup: startup,
         };
         state.selected = state.pick(cx);
         state
@@ -124,6 +133,15 @@ impl CodeState {
 
     /// The tab is on screen, so its worktree is now the last one used.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
+        // Never used before: take what AI Sessions has selected now, not at the start.
+        if self.tentative
+            && self.config.worktree.is_none()
+            && let Some(worktree) = self.pick(cx)
+        {
+            let before = self.key();
+            self.selected = Some(worktree);
+            self.announce(before, cx);
+        }
         let Some(path) = self.root().map(Path::to_path_buf) else {
             return;
         };
@@ -146,8 +164,6 @@ impl CodeState {
         let Some(path) = self.selected.as_ref().map(|w| w.path.clone()) else {
             return;
         };
-        self.tentative = false;
-        self.config.worktree = Some(path.clone());
         change(self.touch(&path));
         self.changed(cx);
     }
@@ -506,7 +522,44 @@ mod tests {
     fn choosing_in_ai_sessions_later_does_not_switch(cx: &mut TestAppContext) {
         let f = fixture(cx, Some("/a"));
         let state = f.open(cx);
+        state.update(cx, |s, cx| s.shown(cx));
         f.source.set_current(cx, "/c");
+        state.update(cx, |s, cx| s.shown(cx));
+        assert_eq!(selected(&state, cx).as_deref(), Some("/a"));
+    }
+
+    #[gpui::test]
+    fn the_first_opening_takes_what_is_current_then(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/a"));
+        let state = f.open(cx);
+        // Chosen in AI Sessions after the start, before the tab was ever opened.
+        f.source.set_current(cx, "/c");
+        state.update(cx, |s, cx| s.shown(cx));
+        assert_eq!(selected(&state, cx).as_deref(), Some("/c"));
+        pass(cx);
+        assert_eq!(f.saved().worktree, Some("/c".into()));
+    }
+
+    #[gpui::test]
+    fn long_after_the_start_nothing_moves_the_choice(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/b"));
+        let state = f.open(cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        f.source.change(cx, |list| list[1].missing = true);
+        assert_eq!(selected(&state, cx).as_deref(), Some("/b"));
+        assert_eq!(root(&state, cx), None);
+    }
+
+    #[gpui::test]
+    fn remembering_at_the_start_keeps_the_fallback(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/b"));
+        let state = f.open(cx);
+        // As the tree does when it restores itself.
+        state.update(cx, |s, cx| {
+            s.remember(|m| m.expanded = vec!["src".into()], cx)
+        });
+        f.source.change(cx, |list| list[1].missing = true);
         assert_eq!(selected(&state, cx).as_deref(), Some("/a"));
     }
 
