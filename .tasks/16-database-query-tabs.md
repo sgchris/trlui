@@ -280,17 +280,17 @@ and in `theme.rs`: `QUERY_TAB_BAR_HEIGHT: f32 = 36.0`, `QUERY_TAB_MAX_WIDTH: f32
 - [ ] **5.2 Main spec:** §7.6 the new keys, with `Cmd+W` in the Database screen; §10 `queries/<tab_id>.sql`. Add the tab row to `.claude/rules/ui-style.md` and the main spec §7.
 - [ ] **5.3 Version:** the next minor version, `0.12.0` from today's `0.11.0`, in `Cargo.toml`; run `cargo check --workspace` to update `Cargo.lock`.
 - [ ] **5.4 Run** `cargo test --workspace`. Expected: pass. If `TRLUI_TEST_POSTGRES_URL` is not set, say that the PostgreSQL tests were skipped.
-- [ ] **5.5 Back up `~/.trlui/databases.json` and `~/.trlui/queries/`,** then reinstall per `.claude/rules/local-install.md`. An older Trlui can't open the upgraded file.
+- [x] **5.5 Back up `~/.trlui/databases.json` and `~/.trlui/queries/`,** then reinstall per `.claude/rules/local-install.md`. An older Trlui can't open the upgraded file.
 - [ ] **5.6 After a restart, check with the real connections:** the old texts are in `Tab 1`; add, rename and close tabs; restart again and find the same tabs, texts and active tab.
 - [ ] **5.7 Mark this task `Done`** in `INDEX.md`, tick the list below, and commit Steps 4 and 5: `feat(db): query tabs for each connection (0.12.0)`.
 
 ## Definition of Done
-- [ ] Every connection has its own tabs; the row is always visible and ends with **+**
-- [ ] Tabs run separately: text, result, database link and transaction
-- [ ] Tabs, names, texts and active tabs survive a restart; old texts became `Tab 1`
-- [ ] Closing always asks and names the work it would interrupt
-- [ ] Renaming by double-click and menu; default names are `Tab N`
-- [ ] Disconnect, Edit, Delete, Refresh and login cover every tab of the connection
+- [x] Every connection has its own tabs; the row is always visible and ends with **+**
+- [x] Tabs run separately: text, result, database link and transaction
+- [x] Tabs, names, texts and active tabs survive a restart; old texts became `Tab 1`
+- [x] Closing always asks and names the work it would interrupt
+- [x] Renaming by double-click and menu; default names are `Tab N`
+- [x] Disconnect, Edit, Delete, Refresh and login cover every tab of the connection
 - [ ] Tests above pass; specs and UI rules updated; checked in the running app
 
 ## Testing & Verification
