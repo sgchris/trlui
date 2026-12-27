@@ -1,4 +1,5 @@
 mod actions;
+mod code;
 mod database;
 mod layout;
 mod platform;
@@ -7,19 +8,24 @@ mod state;
 mod theme;
 mod ui;
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, IntoElement, ParentElement,
-    PromptLevel, Render, Styled, TitlebarOptions, Window, WindowOptions, div, px, size,
+    PromptLevel, Render, Styled, Subscription, TitlebarOptions, Window, WindowOptions, div, px, size,
 };
 use trlui_core::TrluiPaths;
-use trlui_core::config::{ConfigLoadError, ConfigStore, LoadOutcome};
+use trlui_core::config::{ConfigLoadError, ConfigStore, LoadOutcome, Project};
+use trlui_core::git::LiveBranch;
+use trlui_core::ids::{ProjectId, WorktreeId};
 use trlui_core::ipc::{
     InstanceLock, IpcClient, IpcRequest, IpcResponse, IpcServer, LockOutcome, RequestEnvelope,
 };
 use trlui_core::logging::init_logging;
 
+use crate::code::screen::CodeScreen;
+use crate::code::worktrees::KnownWorktree;
 use crate::database::screen::DatabaseScreen;
 use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
 use crate::shell::quit::{ProcessGuards, request_quit};
@@ -27,6 +33,7 @@ use crate::shell::{Screen, Shell};
 use crate::state::{AppState, ToastKind};
 use crate::theme::{color, tokens};
 use crate::ui::sessions_screen::{SESSIONS_ID, SessionsScreen};
+use crate::ui::sidebar::ordered_worktrees;
 
 struct MainWindow(AnyWindowHandle);
 impl Global for MainWindow {}
@@ -167,7 +174,8 @@ fn main() {
             let paths = state_for_window.read(cx).paths().clone();
             let screens: Vec<Rc<dyn Screen>> = vec![
                 Rc::new(SessionsScreen::new(state_for_window.clone(), window, cx)),
-                Rc::new(DatabaseScreen::new(paths, window, cx)),
+                Rc::new(DatabaseScreen::new(paths.clone(), window, cx)),
+                Rc::new(CodeScreen::new(paths, Rc::new(state_for_window.clone()), window, cx)),
             ];
             let prefs = Rc::new(state_for_window);
             let shell = cx.new(|cx| Shell::new(screens, prefs, window, cx));
@@ -248,6 +256,66 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// The Code tab's view of AI Sessions: its worktrees and nothing else.
+impl code::worktrees::WorktreeSource for Entity<AppState> {
+    fn worktrees(&self, cx: &App) -> Vec<KnownWorktree> {
+        let state = self.read(cx);
+        known_worktrees(
+            &state.config().projects,
+            state.paths(),
+            |wid| state.branch(wid),
+            |pid, wid| state.is_project_missing(pid) || state.is_worktree_missing(pid, wid),
+        )
+    }
+
+    fn current(&self, cx: &App) -> Option<PathBuf> {
+        let state = self.read(cx);
+        let (project, worktree) = state.target_worktree()?;
+        let project = state.config().projects.iter().find(|p| &p.id == project)?;
+        let worktree = project.worktrees.iter().find(|w| &w.id == worktree)?;
+        Some(worktree.path.clone())
+    }
+
+    fn observe(&self, on_change: Box<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
+        cx.observe(self, move |_, cx| on_change(cx))
+    }
+}
+
+/// The worktrees of `projects`, in the order of the sidebar.
+fn known_worktrees<'a>(
+    projects: &[Project],
+    paths: &TrluiPaths,
+    branch: impl Fn(&WorktreeId) -> Option<&'a LiveBranch>,
+    missing: impl Fn(&ProjectId, &WorktreeId) -> bool,
+) -> Vec<KnownWorktree> {
+    let mut known = Vec::new();
+    for project in projects {
+        for worktree in ordered_worktrees(project) {
+            known.push(KnownWorktree {
+                path: worktree.path.clone(),
+                project: project.name.clone().into(),
+                name: worktree_name(branch(&worktree.id), &worktree.path).into(),
+                tilde: paths.shorten_tilde(&worktree.path).into(),
+                missing: missing(&project.id, &worktree.id),
+            });
+        }
+    }
+    known
+}
+
+/// The live branch, else the folder's name.
+fn worktree_name(branch: Option<&LiveBranch>, path: &Path) -> String {
+    match branch {
+        Some(LiveBranch::Branch(name)) => name.clone(),
+        Some(LiveBranch::Detached(sha)) => format!("(detached at {sha})"),
+        None => path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+    }
 }
 
 /// A path opened from outside shows where it was opened.
@@ -341,6 +409,11 @@ fn show_fatal(cx: &mut App, title: &str, detail: &str) {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use trlui_core::TrluiPaths;
+    use trlui_core::config::{Project, Worktree};
+    use trlui_core::git::LiveBranch;
+    use trlui_core::ids::{ProjectId, WorktreeId};
+
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten() {
             let path = entry.unwrap().path();
@@ -368,6 +441,62 @@ mod tests {
                 .map(str::trim)
                 .all(|n| n.is_empty() || SHARED.contains(&n))
         })
+    }
+
+    #[test]
+    fn the_code_tab_lists_worktrees_as_the_sidebar_does() {
+        let worktree = |path: &str, is_main| Worktree {
+            id: WorktreeId::new(),
+            path: path.into(),
+            is_main,
+            created_by_trlui: false,
+            owns_branch: false,
+            show_archived: false,
+            collapsed: false,
+            sessions: vec![],
+        };
+        let main = worktree("/h/shop", true);
+        let fix = worktree("/h/shop.worktrees/fix", false);
+        let old = worktree("/x/shop.worktrees/old", false);
+        let project = Project {
+            id: ProjectId::new(),
+            name: "Shop".into(),
+            root_path: "/h/shop".into(),
+            base_remote: None,
+            default_branch: None,
+            // The sidebar shows the main one first, whatever the order here.
+            worktrees: vec![fix.clone(), main.clone(), old.clone()],
+            last_settings: Default::default(),
+        };
+        let master = LiveBranch::Branch("me/master".into());
+        let detached = LiveBranch::Detached("1a2b3c4".into());
+        let known = super::known_worktrees(
+            &[project],
+            &TrluiPaths::from_base("/h/.trlui".into()),
+            |wid| match wid {
+                w if *w == main.id => Some(&master),
+                w if *w == fix.id => Some(&detached),
+                _ => None,
+            },
+            |_, wid| *wid == old.id,
+        );
+        let rows: Vec<_> = known
+            .iter()
+            .map(|w| {
+                assert_eq!(w.project, "Shop");
+                (w.name.as_ref(), w.tilde.as_ref(), w.missing)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("me/master", "~/shop", false),
+                ("(detached at 1a2b3c4)", "~/shop.worktrees/fix", false),
+                // Its branch unknown: the folder's name.
+                ("old", "/x/shop.worktrees/old", true),
+            ]
+        );
+        assert_eq!(known[0].path, Path::new("/h/shop"));
     }
 
     #[test]
