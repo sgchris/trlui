@@ -75,7 +75,7 @@ impl Documents {
 **Opening**
 - `EditorState::new(..).language(grammar).line_number(true).soft_wrap(false).searchable(true).folding(true).indent_guides(true).auto_close(true).tab_size(..).default_value(text)`, drawn by `Editor::new(&state).appearance(false)` at 13 px mono. Each document keeps its own state, so undo, caret and scroll survive switching.
 - Loading happens in the background. The tab appears at once. If another file is chosen meanwhile, the late one stays in the background and doesn't take over.
-- Restore caret and scroll from `FolderMemory`; only the active file is loaded at start, the others on first use.
+- Restore caret and scroll from `WorktreeMemory`; only the active file is loaded at start, the others on first use.
 - 2–20 MB: language `text`, no suggestions, and "Large file" in the status bar. Not text or too large: a message in place of the editor.
 - **SQL:** install a highlighter factory whose adapter calls `trlui_db::sql::highlight::highlight` with `Dialect::Postgres`. It may lex the whole text on each edit up to 256 KB; above that, no colours. Don't import `database/editor.rs`; copy the mapping of kinds to style names.
 
@@ -99,10 +99,12 @@ impl Documents {
 - A save that finds `ChangedOnDisk` writes nothing and shows the change bar: "This file changed on disk." **Reload**, **Overwrite**.
 - `disk_changed` loads the file again and compares stamps, so Trlui's own save causes nothing. Same: nothing. Changed and clean: `replace_all`, then caret and scroll through `carry_offset`; undo goes back to the earlier text. Changed and dirty: the change bar with **Reload** and **Keep mine**. Deleted and clean: the tab closes. Deleted and dirty: "This file was deleted." with **Save anyway**.
 - `replace_all` sends `InputEvent::Change`, so guard against marking the file dirty.
-- **Save all** (`Mod+Shift+S`) saves every dirty file, including those of other folders. One that fails or changed on disk doesn't stop the others: it stays dirty, and one toast names the files that weren't saved. With nothing to save it does nothing.
+- **Save all** (`Mod+Shift+S`) saves every dirty file, including those of other worktrees. One that fails or changed on disk doesn't stop the others: it stays dirty, and one toast names the files that weren't saved. With nothing to save it does nothing.
 - Closing a dirty file asks: **Save**, **Don't save**, **Cancel**, with the focus on Save. `open_confirm` has two buttons, so this is a small dialog in `close_dialog.rs`. A failed save keeps the file open.
 - `unfinished_work`: "2 files have unsaved changes", with the warning "Unsaved changes will be lost." `shutdown` waits for running saves. It never saves by itself.
-- Switching folder keeps dirty files open in the background and brings them back with their folder. They still count when quitting.
+- **Each worktree has its own set of tabs.** Switching worktree puts the set away and shows the other one, without asking. Unsaved files stay in memory with their undo, count when quitting, and give their worktree a dot in the selector. Clean ones are let go and loaded again on return.
+- The same relative file in two worktrees is two documents. Never mix them: the breadcrumb is relative to the root, and identity is the full path.
+- **The worktree is gone** with unsaved files in it: their tabs stay, with "The worktree of this file was deleted." and **Copy all text** and **Close**. Saving isn't offered, so a deleted worktree's folder is never created again. If only its project was removed from Trlui and the files still exist, saving works as usual.
 
 **Look**
 - **File tabs:** 36 px, name only, plus the parent folder's name when two are equal. Active: `SURFACE`, medium weight, 2 px `ACCENT` line below. Others: `CHROME`, muted. The close button shows on hover and on the active tab; a dirty file shows an accent dot there until hovered. Middle click closes. See the next section for when they don't fit.
@@ -118,11 +120,11 @@ Built on the component's `TabBar`.
 - **The active tab is always brought into view** when it changes, by any route: a click, `Ctrl+Tab`, the tree, quick open, a search result, closing its neighbour, or start-up. `TabBar` does this only for clicks, so scroll with the tracked `ScrollHandle`. Do it once per change: scrolling away by hand afterwards must stick. A window resize brings it back into view too.
 - **Overflow menu:** when the tabs don't fit, a button at the right end lists all open files in tab order, with the full name, the folder in muted text, a dot for unsaved ones and the active one marked. It stays in place while the row scrolls. Show it when `scroll_handle.max_offset().x > 0`.
 - **One file, one tab.** Opening a file that is open goes to its tab, whatever the route and however the path is written (`\` and `/`, upper and lower case on Windows and macOS, a symlink). Compare resolved paths.
-- **Where tabs go:** a new tab opens right after the active one. Dragging reorders. The order is remembered per folder.
+- **Where tabs go:** a new tab opens right after the active one. Dragging reorders. The order is remembered per worktree.
 - **Closing the active tab** activates its right neighbour, or the left one at the end. Closing another tab changes neither the active file nor its scroll position. After closing with the mouse, the widths stay as they are, so the next close button is under the pointer.
 - **Menu per tab:** Close, Close others, Close to the right, Close saved, Close all; then Copy path, Copy relative path, Show in the tree.
 - **Closing several with unsaved files asks once:** "Save changes to 3 files?", naming up to five and then "and 4 more", with **Save all**, **Don't save** and **Cancel**. Cancel closes nothing. If a save fails, that file stays open and the others close.
-- **Open again:** the last 20 closed files of a folder, with caret and scroll. Text discarded with Don't save doesn't come back. Off macOS `Ctrl+Shift+T` is also the app-wide New Terminal; bind it at `Code`, where it wins, and test that AI Sessions still gets it.
+- **Open again:** the last 20 closed files of a worktree, with caret and scroll. Text discarded with Don't save doesn't come back. Off macOS `Ctrl+Shift+T` is also the app-wide New Terminal; bind it at `Code`, where it wins, and test that AI Sessions still gets it.
 - **Equal names** show the shortest part of the path that tells them apart: `core/mod.rs` and `app/mod.rs`. Worked out again when tabs open, close or are renamed.
 - **Cost:** restored tabs are only names until first shown, so starting with 50 costs the same as with one. A hidden tab does no highlighting or word indexing. Tabs are never closed automatically.
 
@@ -143,6 +145,7 @@ Built on the component's `TabBar`.
   - Open again restores the caret.
   - Shortest different names for `a/x/mod.rs`, `b/x/mod.rs` and `mod.rs`.
   - 50 restored tabs load one file.
+  - Two worktrees with the same file: edits, tabs and undo stay apart; switching there and back keeps an unsaved edit; `unfinished_work` counts it while hidden; a deleted worktree offers no save and creates no folder.
   - `Enter` in the close dialog saves, `Escape` cancels. The quit question lists unsaved files.
 - [ ] **7. Wire** `TreeEvent` to `Documents` in `view.rs`, and remember open files, caret and scroll.
 - [ ] **8. Try it:** one real file each of Python, Go, Java, Scala, PHP, TypeScript, Rust, HTML and SQL. Check colours, comments, indentation after `:` and `{`, and auto-close. In Rust and Scala, `'` starts lifetimes and symbols: turn off its auto-close there with `set_language_config`. Then let Claude edit an open file, clean and dirty. Screenshots.
@@ -152,7 +155,7 @@ Built on the component's `TabBar`.
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. Then `cargo clippy --workspace --all-targets`.
 
 ## Review focus
-1. Every way text could be lost: closing, quitting, switching folder, reload, failed save, rename or delete in the tree.
+1. Every way text could be lost: closing, quitting, switching or deleting a worktree, reload, failed save, rename or delete in the tree.
 2. `set_language_config` is app-wide: the SQL editor of the Database tab must behave as before.
 3. No `text.to_string()` on the main thread per keystroke for large files.
 

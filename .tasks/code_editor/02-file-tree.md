@@ -2,7 +2,7 @@
 
 > **For agentic workers:** read [INDEX.md](./INDEX.md) first; its decisions and rules apply here. Implement step by step, test first.
 
-**Goal:** The left sidebar: see the folder, open files from it, and create, rename and delete files and folders. It follows changes made by Claude, Git or anything else.
+**Goal:** The left sidebar: see the chosen worktree's files, open files from it, and create, rename and delete files and folders. It follows changes made by Claude, Git or anything else.
 
 **Depends on:** C1. **Unblocks:** C4. **May run in parallel with** C3. **No shared files.**
 
@@ -12,7 +12,7 @@
 | :--- | :--- |
 | `trlui-code/src/tree.rs` | Pure: folder contents, expansion, the flat list of rows |
 | `trlui-code/src/fs_ops.rs` | Create, rename, delete, with their checks |
-| `trlui-code/src/watch.rs` | Watching the folder, debounced |
+| `trlui-code/src/watch.rs` | Watching the worktree, debounced |
 | `code/tree_view.rs` | The list, keyboard, menus |
 | `code/name_input.rs` | Editing a name in a row, with its validation message |
 
@@ -37,7 +37,7 @@ impl Tree {
     pub fn collapse_all(&mut self);
 }
 
-// trlui-code::fs_ops — every function takes the open folder and refuses anything not strictly inside it
+// trlui-code::fs_ops — every function takes the worktree's root and refuses anything not strictly inside it
 pub enum FsError { BadName(&'static str), Exists, Outside, Protected, Io(io::Error) }
 pub fn check_name(name: &str) -> Result<(), &'static str>;
 pub fn create_file(root: &Path, path: &Path) -> Result<(), FsError>;   // parents created: "a/b/c.rs"
@@ -73,7 +73,8 @@ C3 subscribes to `TreeEvent` in `view.rs` to open, move, close and reload docume
 - **Protected:** the root itself and any path with a `.git` component.
 - **Symlinks:** a linked folder can be opened in the tree but is deleted and renamed as a link; what it points to is never touched. Use `trlui_core::paths::is_strict_descendant`, which doesn't follow the last component.
 - **Watching:** recursive on Windows and macOS; on Linux only the open folders, because a recursive watch of `node_modules` runs out of watches. Debounce 150 ms and join events per folder. On an overflow or watcher error set `everything` and reload the loaded folders. Only loaded folders are read again.
-- **The folder disappears** (a worktree deleted in AI Sessions): drop the watcher, show "This folder no longer exists" with the selector. Unsaved files stay open.
+- **Switching worktree** drops the old watcher and tree and starts new ones. Listings still on their way for the old one are ignored.
+- **The worktree disappears:** drop the watcher at once when `CodeState::root()` becomes `None`, or when the root itself is gone. The message is C1's.
 
 ## Steps
 
@@ -81,7 +82,7 @@ C3 subscribes to `TreeEvent` in `view.rs` to open, move, close and reload docume
 - [ ] **2. File operations.** Tests: every rule above; `../x`, an absolute path elsewhere and a path through a symlink that leaves the root are `Outside`; the root and `.git` are `Protected`; creating over an existing file never truncates it (`create_new`); renaming over an existing one is `Exists`; case-only rename. Tests of `move_to_bin` delete only a file they made in a temporary folder, and are `#[ignore]`d where there is no bin (CI on Linux).
 - [ ] **3. Watcher.** Tests: a burst of 500 writes gives few `Changes`; create, rename and delete are seen; **`watched_folder_can_be_deleted`**: start a watcher, remove the root, expect success. On Windows also check `git worktree remove` on a watched worktree. If it fails, watch the parent folder instead and filter.
 - [ ] **4. View.** GPUI tests: arrows and `Enter` open a file; a new file named with `Enter` exists and opens; `Escape` creates nothing; `F2` renames and keeps the selection; delete asks, `Enter` on the dialog doesn't delete, confirming does; a late listing of the previous folder is dropped.
-- [ ] **5. Remember** open folders in `FolderMemory::expanded`.
+- [ ] **5. Remember** unfolded folders in `WorktreeMemory::expanded`.
 - [ ] **6. Try it** on this repository with a Claude session creating and deleting files in the same worktree. Screenshot next to the AI Sessions sidebar.
 - [ ] **7. Commit**, set C2 to Done in [INDEX.md](./INDEX.md).
 
@@ -89,7 +90,7 @@ C3 subscribes to `TreeEvent` in `view.rs` to open, move, close and reload docume
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. Then `cargo clippy --workspace --all-targets`.
 
 ## Review focus
-1. A path outside the folder can't be deleted or renamed, by any route: typed names, symlinks, `..`, another drive.
+1. A path outside the worktree can't be deleted or renamed, by any route: typed names, symlinks, `..`, another drive.
 2. Deleting a worktree from AI Sessions works while the Code tab shows it.
 3. Nothing reads the disk on the main thread.
 

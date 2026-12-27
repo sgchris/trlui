@@ -20,7 +20,9 @@
 By hand, in a scratch clone. Each must end with no text lost, or with a question first.
 - [ ] Claude edits a file that is open and clean; open and dirty; being saved.
 - [ ] `git checkout` of another branch with five files open, one dirty.
-- [ ] Delete the shown worktree from AI Sessions, with a dirty file.
+- [ ] Delete the shown worktree from AI Sessions, with a dirty file. Then a worktree that isn't shown but has one. Neither folder comes back.
+- [ ] Edit the same file in two worktrees without saving, switch back and forth, save both: each got its own text.
+- [ ] Create a worktree, rename a branch and remove a project in AI Sessions: the selector follows.
 - [ ] Rename and delete a folder holding a dirty file, in the tree and in a terminal.
 - [ ] Save to a read-only file, and to a file held open by another program (Windows).
 - [ ] Close all with three dirty files: Cancel, Don't save, and Save all with one of them read-only.
@@ -32,7 +34,7 @@ Release build; a repository of at least 50,000 files. Write the numbers here. A 
 
 | Action | Target | Measured |
 | :--- | :--- | :--- |
-| First rows after choosing a folder | 100 ms | |
+| First rows after choosing a worktree | 100 ms | |
 | Quick open box | next frame | |
 | Quick open keystroke, 100,000 paths | 50 ms | |
 | Open a 200 KB file | 100 ms | |
@@ -41,10 +43,10 @@ Release build; a repository of at least 50,000 files. Write the numbers here. A 
 | Switching tabs with 50 open | next frame | |
 | Starting with 50 tabs remembered | same as with 1 | |
 | Memory with 10 files open and the index built | under 150 MB more | |
-| Idle, folder open | 0 % CPU | |
+| Idle, worktree shown | 0 % CPU | |
 
 ### 5. Look at it
-- [ ] Screenshots of: the tree with a file open, each empty state, name editing with an error, quick open, search with replace, the change bar, each dialog. Put them next to AI Sessions and Database and go through `.claude/rules/ui-style.md` line by line.
+- [ ] Screenshots of: the tree with a file open, the worktree selector open, each empty state, name editing with an error, quick open, search with replace, the change bar, each dialog. Put them next to AI Sessions and Database and go through `.claude/rules/ui-style.md` line by line.
 - [ ] Narrow window (minimum size), 150 % scaling, long names, a 12-level deep tree.
 - [ ] 50 open files, several with the same name and some unsaved: scroll, reorder, the overflow menu, each close command, `Ctrl+Tab` through all of them, quit and start again.
 - [ ] Everything works with the keyboard alone, and the focus is always visible.

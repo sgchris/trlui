@@ -2,7 +2,7 @@
 
 > **For agentic workers:** read [INDEX.md](./INDEX.md) first; its decisions and rules apply here. Implement step by step, test first.
 
-**Goal:** Reach any file in a few keystrokes, and find or replace text across the folder. Both feel instant, and replacing is safe.
+**Goal:** Reach any file in a few keystrokes, and find or replace text across the chosen worktree. Both feel instant, and replacing is safe.
 
 **Depends on:** C2, C3. **Unblocks:** C5. **No shared files.**
 
@@ -50,7 +50,7 @@ pub fn undo_replace(done: &[Replaced]) -> Vec<(PathBuf, String)>;   // returns t
 - **Empty input:** recent files, latest first, without the current one, so `Mod+P`, `Enter` goes back to the previous file.
 - **Ranking:** `nucleo-matcher` with `Config::DEFAULT.match_paths()`, `CaseMatching::Smart`. Then a bonus when the whole pattern matches inside the file name, a larger one when the name starts with it, and a small one for recent files. Ties: shorter path. `sesscr` must find `sessions_screen.rs` first in this repository, and `main` must put `main.rs` files above `domain.rs`.
 - **Line:** `main.rs:120` opens at the line; `:120` goes there in the current file. `Ctrl+G` opens the box with `:`.
-- **Speed:** the index is built in the background when a folder is opened and kept. File changes from the watcher add and remove entries; `everything`, or a changed `.gitignore`, rebuilds it. While it is being built, results come from what is there, with "Indexing…" at the bottom. Each keystroke cancels the ranking before it, and ranking runs in the background, split over threads above 20,000 files. Old results stay on screen until new ones arrive, so nothing flickers. Compute `matched` only for the rows returned.
+- **Speed:** the index is built in the background when a worktree is chosen, and kept while it is. Quick open, recent files and search only ever cover that worktree. Search results are cleared on a switch. File changes from the watcher add and remove entries; `everything`, or a changed `.gitignore`, rebuilds it. While it is being built, results come from what is there, with "Indexing…" at the bottom. Each keystroke cancels the ranking before it, and ranking runs in the background, split over threads above 20,000 files. Old results stay on screen until new ones arrive, so nothing flickers. Compute `matched` only for the rows returned.
 - **Enter pressed before results arrive** waits for the ranking of the current text; it never opens a hit of the text before.
 
 ## Find in files
@@ -97,9 +97,9 @@ pub fn undo_replace(done: &[Replaced]) -> Vec<(PathBuf, String)>;   // returns t
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`, and in a separate target folder the release benchmarks. Then `cargo clippy --workspace --all-targets`.
 
 ## Review focus
-1. Replace never touches a file the user didn't see in the results, or one that changed since.
+1. Replace never touches a file the user didn't see in the results, one that changed since, or one in another worktree.
 2. No result of an old query appears under a new one.
-3. Closing the tab, switching folder or quitting stops a running walk at once.
+3. Switching worktree or quitting stops a running walk at once.
 
 ## Definition of Done
 - [ ] Tests above exist and pass; clippy is clean.

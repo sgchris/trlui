@@ -8,7 +8,7 @@ This file holds the decisions every task shares. Each task file is a complete pl
 
 | Done | ID | Task | Depends on | Status |
 | :---: | :--- | :--- | :--- | :--- |
-| [ ] | **C1** | [Foundation: crate, empty Code tab, folders, all shared-file edits](./01-foundation.md) | — | Not Started |
+| [ ] | **C1** | [Foundation: crate, empty Code tab, worktree selector, all shared-file edits](./01-foundation.md) | — | Not Started |
 | [ ] | **C2** | [File tree sidebar](./02-file-tree.md) | C1 | Not Started |
 | [ ] | **C3** | [Editor](./03-editor.md) | C1 | Not Started |
 | [ ] | **C4** | [Quick open, find and replace in files](./04-quick-open-and-search.md) | C2, C3 | Not Started |
@@ -24,7 +24,7 @@ The other tab is developed in another worktree. The rule: **C1 makes every edit 
 
 | Shared file | Edit | Task | If both branches changed it |
 | :--- | :--- | :---: | :--- |
-| `crates/trlui-app/src/main.rs` | `mod code;`, one line in the screen list, `impl code::FolderSource for Entity<AppState>` | C1 | Keep both lines in the screen list; every screen but the last takes `paths.clone()` |
+| `crates/trlui-app/src/main.rs` | `mod code;`, one line in the screen list, `impl code::WorktreeSource for Entity<AppState>` | C1 | Keep both lines in the screen list; every screen but the last takes `paths.clone()` |
 | root `Cargo.toml` | `members = ["crates/*"]` | C1 | Keep the glob; it covers any new crate |
 | `crates/trlui-app/Cargo.toml` | `trlui-code`, grammar features | C1 | Keep both |
 | `Cargo.lock` | generated | C1 | Take master's, then `cargo check` |
@@ -33,7 +33,7 @@ The other tab is developed in another worktree. The rule: **C1 makes every edit 
 
 Merging was simulated with `git merge-file` on `main.rs`, with a second made-up tab on the other side. The result was one conflict, in the screen list.
 
-**Recommended: merge C1 into master as soon as it is done, and merge master into the other branch.** C1 is small and leaves the app working. After that the two branches share no edited line except the version. An unfinished Code tab must not surprise anyone, so C1 shows a plain "Open a folder" screen and nothing that looks broken. Merging is the owner's step; agents don't merge or push (`stay-on-branch.md`).
+**Recommended: merge C1 into master as soon as it is done, and merge master into the other branch.** C1 is small and leaves the app working. After that the two branches share no edited line except the version. An unfinished Code tab must not surprise anyone, so C1 shows the working worktree selector over a plain empty area, and nothing that looks broken. Merging is the owner's step; agents don't merge or push (`stay-on-branch.md`).
 
 To keep it that way:
 - Everything else is in new files: `crates/trlui-code/` and `crates/trlui-app/src/code/`.
@@ -48,22 +48,24 @@ To keep it that way:
 
 ```text
 ┌ Trlui  [AI Sessions] [Database] [Code] ──────────────────── ─ □ × ┐
+├───────────────────────────────────────────────────────────────────┤
+│ [⎇ trlui / gregory-chris/code_editor ▾]                           │
 ├──────────────────────┬────────────────────────────────────────────┤
-│ trlui · code_editor ▾│ main.rs   ● lib.rs   Cargo.toml          │
-│ [Files|Search] + 🗀 ⟳ │ crates › trlui-app › src › lib.rs          │
-│ ▾ crates             ├────────────────────────────────────────────┤
-│   ▾ trlui-app        │  1  //! Headless core for Trlui.           │
-│     ▸ src            │  2                                         │
-│       Cargo.toml     │  3  pub mod claude;                        │
-│   ▸ trlui-core       │  4  pub mod config;                        │
-│ ▸ scripts            │                                            │
+│ [Files|Search]  + 🗀 ⊟│ main.rs   ● lib.rs   Cargo.toml          ⌄ │
+│ ▾ crates             │ crates › trlui-app › src › lib.rs          │
+│   ▾ trlui-app        ├────────────────────────────────────────────┤
+│     ▸ src            │  1  //! Headless core for Trlui.           │
+│       Cargo.toml     │  2                                         │
+│   ▸ trlui-core       │  3  pub mod claude;                        │
+│ ▸ scripts            │  4  pub mod config;                        │
 │   Cargo.toml         ├────────────────────────────────────────────┤
 │   README.md          │ Rust   Ln 3, Col 9   Spaces: 4   LF        │
 └──────────────────────┴────────────────────────────────────────────┘
 ```
 (Icons are Lucide icons; the sketch only shows where they go.)
 
-- **Sidebar:** `CHROME`, min 200, default 280, max 520 px. A 44 px header with the folder selector; below it a 36 px row with Files / Search and the New file, New folder and Collapse all buttons.
+- **Top bar:** full width, 44 px, the same as the Database tab's, with the worktree selector at the left.
+- **Sidebar:** `CHROME`, min 200, default 280, max 520 px. A 36 px row with Files / Search and the New file, New folder and Collapse all buttons.
 - **Main:** `SURFACE`. A 36 px row of open files, a 28 px breadcrumb, the editor, and `status_bar_shell()`.
 - Tree rows are 28 px, indented 12 px per level.
 
@@ -71,7 +73,7 @@ To keep it that way:
 
 Items marked **[Default]** are choices made for the owner while planning. Change them here before the task that uses them starts. Items marked **[Decided]** were confirmed by the owner on 2026-12-27.
 
-1. **Which folder.** The tab shows one folder at a time. The selector lists every worktree known to AI Sessions, by project, plus recent folders and **Open folder…**. The first time, it opens the worktree selected in AI Sessions; afterwards, the last folder used. **[Default]**
+1. **Which worktree.** The tab works on one worktree at a time, chosen in the top bar. The list holds exactly the worktrees AI Sessions shows, grouped by project. There is no way to open any other folder; a project is added in AI Sessions. **[Decided]** The first time, it opens the worktree selected in AI Sessions; afterwards, the last one used here. The two tabs then choose independently: switching in one never moves the other. **[Default]**
 2. **Several files can be open**, shown as a row of file tabs. Each keeps its own text, caret, scroll and undo. The row must stay easy to use with 50 files open; the rules are in [C3](./03-editor.md#many-tabs). **[Decided]**
 3. **Saving is explicit:** `Ctrl+S` / `Cmd+S`, and `Ctrl+Shift+S` / `Cmd+Shift+S` for all files. No autosave. A dot marks unsaved files. Closing one, or quitting, asks first. **[Decided]**
 4. **Files change under the editor**, because Claude edits the same worktree. An unedited file reloads by itself and keeps the caret. An edited one shows a bar with **Reload** and **Keep mine**. A save never overwrites a change the user hasn't been told about.
@@ -82,12 +84,12 @@ Items marked **[Default]** are choices made for the owner while planning. Change
 9. **Limits:** up to 2 MB everything works; from 2 to 20 MB there is no highlighting and no suggestions; above 20 MB the file isn't opened.
 
 ### Not in this version
-Language servers, go to definition, diagnostics, formatting, Git status or diff in the tree, split editors, dragging files in the tree, minimap, settings, themes, regex in find within one file (the component has none), backup of unsaved text after a crash.
+Folders that aren't worktrees in AI Sessions, language servers, go to definition, diagnostics, formatting, Git status or diff in the tree, split editors, dragging files in the tree, minimap, settings, themes, regex in find within one file (the component has none), backup of unsaved text after a crash.
 
 ### What would make it a failure
 - Losing or overwriting the user's text, or Claude's.
 - Rewriting a whole file's line endings on save.
-- Deleting anything outside the open folder.
+- Deleting anything outside the chosen worktree.
 - A tab that freezes the window: on opening a big repository, on a keystroke, on a search.
 - Blocking the deletion of a worktree because the Code tab is watching it.
 
@@ -113,13 +115,13 @@ crates/trlui-code/        headless; same bans as trlui-core (no gpui, no tokio)
   index.rs  search.rs                       C4
 
 crates/trlui-app/src/code/
-  mod.rs  screen.rs  state.rs  view.rs  folders.rs   C1
+  mod.rs  screen.rs  state.rs  view.rs  worktrees.rs  top_bar.rs   C1
   tree_view.rs  name_input.rs                        C2
   documents.rs  document.rs  editor.rs  completion.rs  file_tabs.rs   C3
   quick_open.rs  search_view.rs                      C4
 ```
 
-- `CodeState` (one entity) owns the folder, what is remembered per folder, and is the only writer of `~/.trlui/code.json`.
+- `CodeState` (one entity) owns the chosen worktree, what is remembered per worktree, and is the only writer of `~/.trlui/code.json`.
 - `Documents` (one entity) owns the open files. Everything that reads or changes an open file goes through it.
 - `TreeView`, `QuickOpen` and `SearchView` are views. They talk to `CodeState` and `Documents`, never to each other.
 - **The main thread never touches the disk.** Listing, reading, writing, walking, matching and searching run in `cx.background_spawn`. Each result carries the generation it was asked for, and a late one is dropped.
@@ -131,7 +133,7 @@ Measured in C5 on a release build and a repository of at least 50,000 files (gen
 
 | Action | Target |
 | :--- | :--- |
-| Folder shown after choosing it | 100 ms to the first rows |
+| Worktree shown after choosing it | 100 ms to the first rows |
 | Quick open: open the box | next frame |
 | Quick open: result of a keystroke, 100,000 paths | 50 ms |
 | Open a 200 KB file | 100 ms |
