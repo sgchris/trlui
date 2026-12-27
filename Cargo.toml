@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/trlui-core", "crates/trlui-cli", "crates/trlui-app", "crates/trlui-db"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.11.0"

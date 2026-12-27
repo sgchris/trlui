@@ -1,0 +1,27 @@
+[package]
+name = "trlui-code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+trlui-core.workspace = true
+smol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+notify.workspace = true
+nucleo-matcher.workspace = true
+ignore = "0.4.35"
+globset = "0.4.22"
+regex = "1.13.2"
+trash = "=5.4.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# Declared up front so that the later Code tab tasks touch no manifest.
+[lints.cargo]
+unused_dependencies = "allow"
