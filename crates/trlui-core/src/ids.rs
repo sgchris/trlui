@@ -1,4 +1,4 @@
-//! Typed identifiers: `proj_`/`wt_`/`sess_`/`db_` + ULID, and Claude's UUID v4.
+//! Typed identifiers: `proj_`/`wt_`/`sess_`/`db_`/`tab_` + ULID, and Claude's UUID v4.
 
 use std::fmt;
 
@@ -67,6 +67,16 @@ prefixed_id!(ProjectId, "proj_");
 prefixed_id!(WorktreeId, "wt_");
 prefixed_id!(SessionId, "sess_");
 prefixed_id!(ConnectionId, "db_");
+prefixed_id!(TabId, "tab_");
+
+impl TabId {
+    /// The tab a connection's one query text moves to on upgrade: the same
+    /// ULID, so it is found again after an interrupted upgrade.
+    pub fn from_connection(id: &ConnectionId) -> TabId {
+        let ulid = &id.as_str()[ConnectionId::PREFIX.len()..];
+        Self(format!("{}{ulid}", Self::PREFIX))
+    }
+}
 
 /// Claude Code's session UUID (v4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -111,6 +121,14 @@ mod tests {
         let id = ConnectionId::new();
         assert!(id.as_str().starts_with("db_"));
         assert_eq!(id.as_str().parse::<ConnectionId>().unwrap(), id);
+    }
+
+    #[test]
+    fn a_tab_id_from_a_connection_keeps_its_ulid() {
+        let id = ConnectionId::new();
+        let tab = TabId::from_connection(&id);
+        assert_eq!(tab.as_str(), id.as_str().replacen("db_", "tab_", 1));
+        assert_eq!(tab.as_str().parse::<TabId>().unwrap(), tab);
     }
 
     #[test]

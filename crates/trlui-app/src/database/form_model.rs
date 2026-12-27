@@ -258,8 +258,7 @@ impl FormValues {
             (None, Ok(target)) => Ok(ConnectionConfig {
                 id,
                 name: name.to_string(),
-                caret: 0,
-                scroll_line: 0,
+                tabs: Default::default(),
                 target,
             }),
             (name_error, target) => {

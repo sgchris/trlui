@@ -353,8 +353,7 @@ impl ConnectionForm {
         let config = ConnectionConfig {
             id: self.id.clone(),
             name: String::new(),
-            caret: 0,
-            scroll_line: 0,
+            tabs: Default::default(),
             target,
         };
         self.test = Test::Testing;
@@ -420,7 +419,7 @@ impl ConnectionForm {
         let db = self.db.read(cx);
         let changed = db.connection(&self.id).is_some_and(|c| &c.target != target);
         changed
-            && db.existing_session(&self.id).is_some_and(|session| {
+            && db.connection(&self.id).and_then(|c| db.existing_session(c.tabs.active())).is_some_and(|session| {
                 let session = session.read(cx);
                 !matches!(session.activity(), Activity::Idle)
                     || session.tx() != TxState::None
@@ -433,7 +432,8 @@ impl ConnectionForm {
         let session = self.db.update(cx, |db, cx| {
             db.save_connection(config, cx);
             db.select(&id, cx);
-            db.session(&id, cx)
+            let tab = db.active_tab()?.clone();
+            db.session(&tab, cx)
         });
         if let Some(session) = session {
             session.update(cx, |s, cx| s.connect(cx));
@@ -813,16 +813,16 @@ mod tests {
     fn login_dialog_focuses_enter_connects_escape_cancels(cx: &mut TestAppContext) {
         use crate::database::login_dialog;
         use crate::database::session::ConnState;
-        use crate::database::test_support::postgres;
+        use crate::database::test_support::{postgres, tab};
         use trlui_db::model::{DbError, ErrorKind, Target};
 
         let mut f = fixture(cx);
         let config = postgres("shop");
-        let id = config.id.clone();
+        let (id, tab) = (config.id.clone(), tab(&config));
         let db = f.db.clone();
         let session = db.update(f.cx, |db, cx| {
             db.save_connection(config, cx);
-            db.session(&id, cx).unwrap()
+            db.session(&tab, cx).unwrap()
         });
         let fail = |f: &mut Fixture| {
             session.update(f.cx, |s, _| {

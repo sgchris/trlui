@@ -191,8 +191,7 @@ fn config(url: &str, change: impl FnOnce(&mut PostgresConfig)) -> ConnectionConf
     ConnectionConfig {
         id: ConnectionId::new(),
         name: "test".into(),
-        caret: 0,
-        scroll_line: 0,
+        tabs: Default::default(),
         target: Target::Postgres(pg),
     }
 }

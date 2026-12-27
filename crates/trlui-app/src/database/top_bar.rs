@@ -356,14 +356,15 @@ fn menu(
         .iter()
         .map(|config| {
             let conn = db
-                .existing_session(&config.id)
+                .existing_session(config.tabs.active())
                 .map(|s| s.read(cx).conn().clone());
             let is_selected = selected.as_ref() == Some(&config.id);
             row(view.clone(), config, conn.as_ref(), is_selected)
         })
         .collect();
-    let connected = selected
-        .and_then(|id| db.existing_session(&id))
+    let connected = db
+        .active_tab()
+        .and_then(|tab| db.existing_session(tab))
         .is_some_and(|s| matches!(s.read(cx).conn(), ConnState::Connected(_)));
     let (disconnect, new) = (view.clone(), view);
     let item = |id: &'static str, label: &'static str| {

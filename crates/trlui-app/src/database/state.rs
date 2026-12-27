@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use trlui_core::TrluiPaths;
-use trlui_core::ids::ConnectionId;
+use trlui_core::ids::{ConnectionId, TabId};
 use trlui_db::model::{ConnectionConfig, Password, Target, TxState};
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
@@ -24,7 +24,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
     Connections,
-    Query(ConnectionId),
+    Query(TabId),
 }
 
 /// Which changes of a file have reached the disk.
@@ -53,8 +53,8 @@ struct QueryText {
 
 enum Write {
     Connections(DatabasesFile),
-    Query(ConnectionId, String),
-    Delete(ConnectionId),
+    Query(TabId, String),
+    Delete(TabId),
 }
 
 impl Write {
@@ -96,11 +96,11 @@ pub struct DbState {
     file: DatabasesFile,
     /// Why nothing may be changed.
     locked: Option<String>,
-    sessions: HashMap<ConnectionId, Entity<DbSession>>,
+    sessions: HashMap<TabId, Entity<DbSession>>,
     /// Sessions made from now on refuse work too.
     quitting: bool,
     /// Query texts read or typed so far.
-    queries: RefCell<HashMap<ConnectionId, QueryText>>,
+    queries: RefCell<HashMap<TabId, QueryText>>,
     file_revision: Revision,
     /// A caret or scroll line moved; written with the next save of the connections.
     moved: bool,
@@ -180,10 +180,8 @@ impl DbState {
             return;
         }
         // The text being left is saved at once.
-        if let Some(left) = self.file.selected.clone()
-            && let Some(job) = self.query_job(&left)
-        {
-            self.write(vec![job], cx);
+        if let Some(left) = self.active_tab().cloned() {
+            self.save_text(&left, cx);
         }
         self.file.selected = Some(id.clone());
         self.changed(cx);
@@ -196,12 +194,11 @@ impl DbState {
         }
         // Another target needs another connection.
         if self.connection(&config.id).is_some_and(|c| c.target != config.target) {
-            self.close(&config.id, cx);
+            self.end_sessions(&config.id, cx);
         }
         match self.file.connections.iter_mut().find(|c| c.id == config.id) {
             Some(old) => {
-                config.caret = old.caret;
-                config.scroll_line = old.scroll_line;
+                config.tabs = old.tabs.clone();
                 *old = config;
             }
             None => self.file.connections.push(config),
@@ -210,53 +207,152 @@ impl DbState {
         self.changed(cx);
     }
 
-    /// Forget a connection, its saved password and its query text.
+    /// Forget a connection, its saved password and its query texts.
     pub fn delete_connection(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
-        if self.locked.is_some() || self.connection(id).is_none() {
+        if self.locked.is_some() {
             return;
         }
-        self.close(id, cx);
-        self.queries.get_mut().remove(id);
-        self.failing.remove(&Key::Query(id.clone()));
+        let tabs = self.tab_ids(id);
+        if self.connection(id).is_none() {
+            return;
+        }
         self.file.connections.retain(|c| &c.id != id);
         if self.file.selected.as_ref() == Some(id) {
             self.file.selected = self.file.connections.first().map(|c| c.id.clone());
         }
-        let delete = self.job(Key::Query(id.clone()), 0, Write::Delete(id.clone()));
-        self.write(vec![delete], cx);
+        for tab in &tabs {
+            self.discard(tab, cx);
+        }
         self.changed(cx);
     }
 
-    /// The session of a saved connection, created on first use.
-    pub fn session(
-        &mut self,
-        id: &ConnectionId,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<DbSession>> {
-        if let Some(session) = self.sessions.get(id) {
+    /// The selected connection's active tab.
+    pub fn active_tab(&self) -> Option<&TabId> {
+        let id = self.selected()?;
+        self.connection(id).map(|c| c.tabs.active())
+    }
+
+    /// The connection `tab` belongs to.
+    pub fn connection_of(&self, tab: &TabId) -> Option<&ConnectionConfig> {
+        self.file.connections.iter().find(|c| c.tabs.get(tab).is_some())
+    }
+
+    fn connection_of_mut(&mut self, tab: &TabId) -> Option<&mut ConnectionConfig> {
+        self.file
+            .connections
+            .iter_mut()
+            .find(|c| c.tabs.get(tab).is_some())
+    }
+
+    fn tab_ids(&self, id: &ConnectionId) -> Vec<TabId> {
+        self.connection(id).map_or_else(Vec::new, |c| {
+            c.tabs.items().iter().map(|t| t.id.clone()).collect()
+        })
+    }
+
+    /// A new tab at the end of the connection's row, which becomes active.
+    pub fn add_tab(&mut self, id: &ConnectionId, cx: &mut Context<Self>) -> Option<TabId> {
+        if self.locked.is_some() {
+            return None;
+        }
+        let left = self.connection(id)?.tabs.active().clone();
+        self.save_text(&left, cx);
+        let connection = self.file.connections.iter_mut().find(|c| &c.id == id)?;
+        let tab = connection.tabs.add();
+        self.changed(cx);
+        Some(tab)
+    }
+
+    pub fn activate_tab(&mut self, tab: &TabId, cx: &mut Context<Self>) {
+        if self.locked.is_some() {
+            return;
+        }
+        let Some(left) = self.connection_of(tab).map(|c| c.tabs.active().clone()) else {
+            return;
+        };
+        if &left == tab {
+            return;
+        }
+        // The text being left is saved at once.
+        self.save_text(&left, cx);
+        if self.connection_of_mut(tab).is_some_and(|c| c.tabs.activate(tab)) {
+            self.changed(cx);
+        }
+    }
+
+    pub fn rename_tab(&mut self, tab: &TabId, name: &str, cx: &mut Context<Self>) {
+        if self.locked.is_none()
+            && self
+                .connection_of_mut(tab)
+                .is_some_and(|c| c.tabs.rename(tab, name))
+        {
+            self.changed(cx);
+        }
+    }
+
+    /// Close a tab, ending its work and deleting its text for good.
+    pub fn close_tab(&mut self, tab: &TabId, cx: &mut Context<Self>) {
+        if self.locked.is_some()
+            || !self
+                .connection_of_mut(tab)
+                .is_some_and(|c| c.tabs.close(tab))
+        {
+            return;
+        }
+        self.discard(tab, cx);
+        self.changed(cx);
+    }
+
+    /// Drop the session and text of a tab that is gone.
+    fn discard(&mut self, tab: &TabId, cx: &mut Context<Self>) {
+        self.end_session(tab, cx);
+        self.queries.get_mut().remove(tab);
+        self.failing.remove(&Key::Query(tab.clone()));
+        // Queued like a save, so an older save can't win.
+        let delete = self.job(Key::Query(tab.clone()), 0, Write::Delete(tab.clone()));
+        self.write(vec![delete], cx);
+    }
+
+    /// The session of a tab, created on first use.
+    pub fn session(&mut self, tab: &TabId, cx: &mut Context<Self>) -> Option<Entity<DbSession>> {
+        if let Some(session) = self.sessions.get(tab) {
             return Some(session.clone());
         }
-        let config = self.connection(id)?.clone();
+        let config = self.connection_of(tab)?.clone();
         let tmp = self.paths.db_tmp_dir();
         let session = cx.new(|cx| DbSession::new(config, tmp, cx));
         if self.quitting {
             session.update(cx, |s, cx| s.shutdown(cx));
         }
-        self.sessions.insert(id.clone(), session.clone());
+        self.sessions.insert(tab.clone(), session.clone());
         Some(session)
     }
 
-    pub fn existing_session(&self, id: &ConnectionId) -> Option<Entity<DbSession>> {
-        self.sessions.get(id).cloned()
+    pub fn existing_session(&self, tab: &TabId) -> Option<Entity<DbSession>> {
+        self.sessions.get(tab).cloned()
     }
 
-    /// Close one connection, stopping what it runs.
-    fn close(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
-        if let Some(session) = self.sessions.remove(id) {
+    /// The connection's existing sessions, in the order of its tabs.
+    pub fn sessions_of(&self, id: &ConnectionId) -> Vec<Entity<DbSession>> {
+        self.tab_ids(id)
+            .iter()
+            .filter_map(|tab| self.existing_session(tab))
+            .collect()
+    }
+
+    /// Close one tab's connection, stopping what it runs.
+    fn end_session(&mut self, tab: &TabId, cx: &mut Context<Self>) {
+        if let Some(session) = self.sessions.remove(tab) {
             session.update(cx, |s, cx| {
                 s.abort_export(cx);
                 s.disconnect(cx);
             });
+        }
+    }
+
+    fn end_sessions(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+        for tab in self.tab_ids(id) {
+            self.end_session(&tab, cx);
         }
     }
 
@@ -307,20 +403,20 @@ impl DbState {
         self.drop_sessions(cx);
     }
 
-    /// The connection's query text, read from its file once.
-    pub fn query_text(&self, id: &ConnectionId) -> String {
-        if let Some(query) = self.queries.borrow().get(id) {
+    /// The tab's query text, read from its file once.
+    pub fn query_text(&self, tab: &TabId) -> String {
+        if let Some(query) = self.queries.borrow().get(tab) {
             return query.text.clone();
         }
-        let (text, unreadable) = match store::load_query(&self.paths, id) {
+        let (text, unreadable) = match store::load_query(&self.paths, tab) {
             Ok(text) => (text, false),
             Err(e) => {
                 tracing::error!(%e, "query text not loaded");
                 self.notices.borrow_mut().push(Toast {
                     kind: ToastKind::Error,
                     message: format!(
-                        "Couldn't read the query text of “{}”. Changes to it won't be saved: {e}",
-                        self.name_of(id)
+                        "Couldn't read {}. Changes to it won't be saved: {e}",
+                        self.text_name(tab)
                     )
                     .into(),
                 });
@@ -328,7 +424,7 @@ impl DbState {
             }
         };
         self.queries.borrow_mut().insert(
-            id.clone(),
+            tab.clone(),
             QueryText {
                 text: text.clone(),
                 revision: Revision::default(),
@@ -340,25 +436,25 @@ impl DbState {
 
     pub fn set_query(
         &mut self,
-        id: &ConnectionId,
+        tab: &TabId,
         text: String,
         caret: usize,
         scroll_line: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.locked.is_some() || self.connection(id).is_none() {
+        if self.locked.is_some() {
             return;
         }
-        if let Some(c) = self.file.connections.iter_mut().find(|c| &c.id == id)
-            && (c.caret, c.scroll_line) != (caret, scroll_line)
-        {
-            (c.caret, c.scroll_line) = (caret, scroll_line);
+        let Some(connection) = self.connection_of_mut(tab) else {
+            return;
+        };
+        if connection.tabs.set_position(tab, caret, scroll_line) {
             self.moved = true;
         }
-        if self.query_text(id) == text {
+        if self.query_text(tab) == text {
             return;
         }
-        if let Some(query) = self.queries.get_mut().get_mut(id) {
+        if let Some(query) = self.queries.get_mut().get_mut(tab) {
             query.text = text;
             query.revision.touch();
         }
@@ -432,8 +528,15 @@ impl DbState {
         std::mem::take(self.notices.get_mut())
     }
 
-    fn name_of(&self, id: &ConnectionId) -> String {
-        self.connection(id).map(|c| c.name.clone()).unwrap_or_default()
+    /// What a tab's text is called in messages.
+    fn text_name(&self, tab: &TabId) -> String {
+        let connection = self.connection_of(tab);
+        let tab_name = connection.and_then(|c| c.tabs.get(tab));
+        format!(
+            "the query text of “{}” in “{}”",
+            tab_name.map_or("", |t| &t.name),
+            connection.map_or("", |c| &c.name)
+        )
     }
 
     /// The connections file has changed.
@@ -472,7 +575,14 @@ impl DbState {
         }
     }
 
-    fn query_job(&mut self, id: &ConnectionId) -> Option<Job> {
+    /// Write the tab's text now, if it has changed.
+    fn save_text(&mut self, tab: &TabId, cx: &mut Context<Self>) {
+        if let Some(job) = self.query_job(tab) {
+            self.write(vec![job], cx);
+        }
+    }
+
+    fn query_job(&mut self, id: &TabId) -> Option<Job> {
         let (text, revision) = {
             let queries = self.queries.get_mut();
             let query = queries.get(id)?;
@@ -485,7 +595,7 @@ impl DbState {
     }
 
     fn dirty_jobs(&mut self) -> Vec<Job> {
-        let ids: Vec<ConnectionId> = self.queries.get_mut().keys().cloned().collect();
+        let ids: Vec<TabId> = self.queries.get_mut().keys().cloned().collect();
         let mut jobs: Vec<Job> = ids.iter().filter_map(|id| self.query_job(id)).collect();
         if self.file_revision.dirty() {
             self.moved = false;
@@ -532,12 +642,24 @@ impl DbState {
             }
             Some(Err(e)) => {
                 tracing::error!(%e, "database save failed");
+                if let Write::Delete(_) = job.write {
+                    self.notices.get_mut().push(Toast {
+                        kind: ToastKind::Error,
+                        message: format!("Couldn't delete a query text: {e}").into(),
+                    });
+                    cx.notify();
+                    return;
+                }
+                // Nothing is owed to a tab closed meanwhile.
+                if matches!(&job.key, Key::Query(tab) if self.connection_of(tab).is_none()) {
+                    return;
+                }
                 let first = self.failing.is_empty();
                 self.failing.insert(job.key.clone());
                 if first {
                     let what = match &job.key {
                         Key::Connections => "the database connections".to_string(),
-                        Key::Query(id) => format!("the query text of “{}”", self.name_of(id)),
+                        Key::Query(tab) => self.text_name(tab),
                     };
                     self.notices.get_mut().push(Toast {
                         kind: ToastKind::Error,
@@ -563,7 +685,7 @@ mod tests {
     use trlui_db::store;
 
     use super::*;
-    use crate::database::test_support::{postgres, sqlite};
+    use crate::database::test_support::{postgres, sqlite, tab};
 
     fn paths(dir: &tempfile::TempDir) -> TrluiPaths {
         TrluiPaths::from_base(dir.path().join(".trlui"))
@@ -589,14 +711,14 @@ mod tests {
             for (i, c) in configs.iter().enumerate() {
                 db.save_connection(c.clone(), cx);
                 db.select(&c.id, cx);
-                db.set_query(&c.id, format!("select {i}"), i + 1, i, cx);
+                db.set_query(&tab(&c), format!("select {i}"), i + 1, i, cx);
             }
             let names: Vec<_> = db.connections().iter().map(|c| c.name.as_str()).collect();
             assert_eq!(names, ["a", "b", "C", "d"]);
             for (i, c) in configs.iter().enumerate() {
                 db.select(&c.id, cx);
                 assert_eq!(db.selected(), Some(&c.id));
-                assert_eq!(db.query_text(&c.id), format!("select {i}"));
+                assert_eq!(db.query_text(&tab(c)), format!("select {i}"));
             }
             db.flush_sync();
         });
@@ -604,9 +726,9 @@ mod tests {
         again.update(cx, |db, _| {
             assert_eq!(db.selected(), Some(&configs[3].id));
             for (i, c) in configs.iter().enumerate() {
-                assert_eq!(db.query_text(&c.id), format!("select {i}"));
+                assert_eq!(db.query_text(&tab(c)), format!("select {i}"));
                 let saved = db.connections().iter().find(|s| s.id == c.id).unwrap();
-                assert_eq!((saved.caret, saved.scroll_line), (i + 1, i));
+                assert_eq!((saved.tabs.items()[0].caret, saved.tabs.items()[0].scroll_line), (i + 1, i));
             }
         });
     }
@@ -622,12 +744,12 @@ mod tests {
         cx.run_until_parked();
         let connections = std::fs::read(paths.databases_path()).unwrap();
 
-        db.update(cx, |db, cx| db.set_query(&c.id, "select 1".into(), 8, 0, cx));
+        db.update(cx, |db, cx| db.set_query(&tab(&c), "select 1".into(), 8, 0, cx));
         cx.run_until_parked();
-        assert_eq!(store::load_query(&paths, &c.id).unwrap(), "");
+        assert_eq!(store::load_query(&paths, &tab(&c)).unwrap(), "");
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(store::load_query(&paths, &c.id).unwrap(), "select 1");
+        assert_eq!(store::load_query(&paths, &tab(&c)).unwrap(), "select 1");
         assert_eq!(std::fs::read(paths.databases_path()).unwrap(), connections);
     }
 
@@ -639,11 +761,11 @@ mod tests {
         let c = sqlite("a", "a.db");
         db.update(cx, |db, cx| {
             db.save_connection(c.clone(), cx);
-            db.set_query(&c.id, "select 'last words'".into(), 0, 0, cx);
+            db.set_query(&tab(&c), "select 'last words'".into(), 0, 0, cx);
             db.flush_sync();
         });
         assert_eq!(
-            store::load_query(&paths, &c.id).unwrap(),
+            store::load_query(&paths, &tab(&c)).unwrap(),
             "select 'last words'"
         );
         assert!(paths.databases_path().exists());
@@ -659,18 +781,157 @@ mod tests {
             db.save_connection(kept.clone(), cx);
             db.save_connection(gone.clone(), cx);
             db.select(&gone.id, cx);
-            db.set_query(&gone.id, "select 1".into(), 0, 0, cx);
+            db.set_query(&tab(&gone), "select 1".into(), 0, 0, cx);
             db.flush_sync();
-            db.set_query(&gone.id, "select 2".into(), 0, 0, cx);
+            db.set_query(&tab(&gone), "select 2".into(), 0, 0, cx);
             db.delete_connection(&gone.id, cx);
             assert_eq!(db.selected(), Some(&kept.id));
-            assert!(db.session(&gone.id, cx).is_none());
+            assert!(db.session(&tab(&gone), cx).is_none());
         });
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         db.update(cx, |db, _| db.flush_sync());
-        assert!(!paths.query_path(&gone.id).exists());
+        assert!(!paths.query_path(&tab(&gone)).exists());
         open(cx, &paths).update(cx, |db, _| assert_eq!(db.connections().len(), 1));
+    }
+
+    /// Add `more` tabs and return all of the connection's.
+    fn add_tabs(
+        db: &mut DbState,
+        id: &ConnectionId,
+        more: usize,
+        cx: &mut Context<DbState>,
+    ) -> Vec<TabId> {
+        for _ in 0..more {
+            db.add_tab(id, cx).unwrap();
+        }
+        let tabs = &db.connection(id).unwrap().tabs;
+        tabs.items().iter().map(|t| t.id.clone()).collect()
+    }
+
+    #[gpui::test]
+    fn each_tab_keeps_its_text(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let db = open(cx, &paths);
+        let (a, b) = (sqlite("a", "a.db"), sqlite("b", "b.db"));
+        let (tabs, saved) = db.update(cx, |db, cx| {
+            db.save_connection(a.clone(), cx);
+            db.save_connection(b.clone(), cx);
+            db.select(&a.id, cx);
+            let mut tabs = add_tabs(db, &a.id, 3, cx);
+            tabs.push(tab(&b));
+            for (i, t) in tabs.iter().enumerate() {
+                db.set_query(t, format!("select {i}"), i + 1, i, cx);
+            }
+            db.rename_tab(&tabs[1], " orders ", cx);
+            db.activate_tab(&tabs[2], cx);
+            assert_eq!(db.active_tab(), Some(&tabs[2]));
+            db.flush_sync();
+            (tabs, db.connections().to_vec())
+        });
+        let again = open(cx, &paths);
+        again.update(cx, |db, _| {
+            assert_eq!(db.connections(), saved);
+            assert_eq!(db.active_tab(), Some(&tabs[2]));
+            let names: Vec<_> = saved[0].tabs.items().iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["Tab 1", "orders", "Tab 3", "Tab 4"]);
+            for (i, t) in tabs.iter().enumerate() {
+                assert_eq!(db.query_text(t), format!("select {i}"));
+                let kept = db.connection_of(t).unwrap().tabs.get(t).unwrap();
+                assert_eq!((kept.caret, kept.scroll_line), (i + 1, i));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_deletes_only_its_text(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let db = open(cx, &paths);
+        let c = sqlite("a", "a.db");
+        let tabs = db.update(cx, |db, cx| {
+            db.save_connection(c.clone(), cx);
+            let tabs = add_tabs(db, &c.id, 1, cx);
+            db.set_query(&tabs[0], "one".into(), 0, 0, cx);
+            db.set_query(&tabs[1], "two".into(), 0, 0, cx);
+            db.flush_sync();
+            assert!(db.session(&tabs[1], cx).is_some());
+            db.close_tab(&tabs[1], cx);
+            assert!(db.existing_session(&tabs[1]).is_none());
+            assert!(db.session(&tabs[1], cx).is_none());
+            tabs
+        });
+        cx.run_until_parked();
+        assert!(!paths.query_path(&tabs[1]).exists());
+        assert_eq!(store::load_query(&paths, &tabs[0]).unwrap(), "one");
+    }
+
+    #[gpui::test]
+    fn a_pending_save_does_not_bring_a_closed_tab_back(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let db = open(cx, &paths);
+        let c = sqlite("a", "a.db");
+        let closed = tab(&c);
+        db.update(cx, |db, cx| {
+            db.save_connection(c.clone(), cx);
+            db.set_query(&closed, "select 1".into(), 0, 0, cx);
+            db.close_tab(&closed, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        db.update(cx, |db, cx| {
+            db.flush_sync();
+            db.set_query(&closed, "select 2".into(), 0, 0, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        db.update(cx, |db, _| db.flush_sync());
+        assert!(!paths.query_path(&closed).exists());
+    }
+
+    #[gpui::test]
+    fn deleting_a_connection_deletes_all_its_texts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let c = sqlite("a", "a.db");
+        let tabs = open(cx, &paths).update(cx, |db, cx| {
+            db.save_connection(c.clone(), cx);
+            let tabs = add_tabs(db, &c.id, 2, cx);
+            for t in &tabs {
+                db.set_query(t, "select 1".into(), 0, 0, cx);
+            }
+            db.flush_sync();
+            tabs
+        });
+        // The last tab's text is never read by this one.
+        open(cx, &paths).update(cx, |db, cx| {
+            db.query_text(&tabs[0]);
+            db.query_text(&tabs[1]);
+            db.delete_connection(&c.id, cx);
+        });
+        cx.run_until_parked();
+        for t in &tabs {
+            assert!(!paths.query_path(t).exists());
+        }
+    }
+
+    #[gpui::test]
+    fn editing_a_connection_keeps_its_tabs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(cx, &paths(&dir));
+        let c = sqlite("a", "a.db");
+        db.update(cx, |db, cx| {
+            db.save_connection(c.clone(), cx);
+            add_tabs(db, &c.id, 2, cx);
+            let before = db.connection(&c.id).unwrap().tabs.clone();
+            let mut edited = c.clone();
+            edited.name = "b".into();
+            edited.tabs = Default::default();
+            db.save_connection(edited, cx);
+            assert_eq!(db.connection(&c.id).unwrap().tabs, before);
+        });
     }
 
     #[gpui::test]
@@ -678,7 +939,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
         std::fs::create_dir_all(paths.base()).unwrap();
-        let newer = br#"{"version":2,"connections":[]}"#;
+        let newer = br#"{"version":3,"connections":[]}"#;
         std::fs::write(paths.databases_path(), newer).unwrap();
         let db = open(cx, &paths);
         let c = sqlite("a", "a.db");
@@ -686,7 +947,7 @@ mod tests {
             assert!(db.locked().unwrap().contains("update Trlui"));
             db.save_connection(c.clone(), cx);
             db.select(&c.id, cx);
-            db.set_query(&c.id, "select 1".into(), 0, 0, cx);
+            db.set_query(&tab(&c), "select 1".into(), 0, 0, cx);
             db.set_fractions(Some(0.5), None, cx);
             db.delete_connection(&c.id, cx);
             db.flush_sync();
@@ -704,7 +965,7 @@ mod tests {
         let paths = paths(&dir);
         let c = sqlite("a", "a.db");
         std::fs::create_dir_all(paths.queries_dir()).unwrap();
-        std::fs::write(paths.query_path(&c.id), "select 1").unwrap();
+        std::fs::write(paths.query_path(&tab(&c)), "select 1").unwrap();
         std::fs::write(paths.databases_path(), "{ not json").unwrap();
         let db = open(cx, &paths);
         db.update(cx, |db, _| {
@@ -714,7 +975,7 @@ mod tests {
             assert!(notices[0].message.contains("corrupt"));
             assert!(db.take_notices().is_empty());
         });
-        assert!(paths.query_path(&c.id).exists());
+        assert!(paths.query_path(&tab(&c)).exists());
     }
 
     #[gpui::test]
@@ -728,7 +989,7 @@ mod tests {
         std::fs::create_dir_all(paths.base()).unwrap();
         std::fs::write(paths.queries_dir(), "").unwrap();
         for text in ["one", "two"] {
-            db.update(cx, |db, cx| db.set_query(&c.id, text.into(), 0, 0, cx));
+            db.update(cx, |db, cx| db.set_query(&tab(&c), text.into(), 0, 0, cx));
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
         }
@@ -737,6 +998,6 @@ mod tests {
         db.update(cx, |db, cx| db.set_fractions(Some(0.5), None, cx));
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
-        assert_eq!(store::load_query(&paths, &c.id).unwrap(), "two");
+        assert_eq!(store::load_query(&paths, &tab(&c)).unwrap(), "two");
     }
 }

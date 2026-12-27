@@ -1,4 +1,4 @@
-//! The SQL editor of one connection: highlighting, keys and the mark beside the
+//! The SQL editor of one query tab: highlighting, keys and the mark beside the
 //! query that would run.
 
 use std::ops::Range;
@@ -14,7 +14,7 @@ use gpui_component::input::{
     HighlightStyleResolver, IndentInline, InputEdit, InputEvent, InputHighlighter, Position, Rope,
     RopeExt as _, ShowCompletions,
 };
-use trlui_core::ids::ConnectionId;
+use trlui_core::ids::TabId;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
 use trlui_db::sql::statements::{AtCaret, at_caret};
@@ -217,7 +217,7 @@ pub enum SqlEditorEvent {
 pub struct SqlEditor {
     state: Entity<EditorState>,
     db: Entity<DbState>,
-    id: ConnectionId,
+    tab: TabId,
     dialect: Dialect,
     /// The bar beside the query that would run.
     bar: GutterDecorationCollection,
@@ -234,7 +234,7 @@ impl EventEmitter<SqlEditorEvent> for SqlEditor {}
 impl SqlEditor {
     pub fn new(
         db: Entity<DbState>,
-        id: ConnectionId,
+        tab: TabId,
         dialect: Dialect,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -242,9 +242,10 @@ impl SqlEditor {
         let (text, caret, line) = {
             let db = db.read(cx);
             let (caret, line) = db
-                .connection(&id)
-                .map_or((0, 0), |c| (c.caret, c.scroll_line));
-            (db.query_text(&id), caret, line)
+                .connection_of(&tab)
+                .and_then(|c| c.tabs.get(&tab))
+                .map_or((0, 0), |t| (t.caret, t.scroll_line));
+            (db.query_text(&tab), caret, line)
         };
         let mut caret = caret.min(text.len());
         while !text.is_char_boundary(caret) {
@@ -259,7 +260,7 @@ impl SqlEditor {
                 .folding(false)
                 .default_value(text)
         });
-        let completion = Rc::new(SqlCompletion::new(db.downgrade(), id.clone(), dialect));
+        let completion = Rc::new(SqlCompletion::new(db.downgrade(), tab.clone(), dialect));
         let bar = state.update(cx, |s, cx| {
             s.lsp_mut().completion_provider = Some(completion);
             s.set_highlighter_factory(
@@ -282,7 +283,7 @@ impl SqlEditor {
         let mut editor = Self {
             state,
             db,
-            id,
+            tab,
             dialect,
             bar,
             target: None,
@@ -345,9 +346,9 @@ impl SqlEditor {
     fn store(&mut self, cx: &mut Context<Self>) {
         self.position = self.current_position(cx);
         let text = self.state.read(cx).value().to_string();
-        let (id, (caret, line)) = (self.id.clone(), self.position);
+        let (tab, (caret, line)) = (self.tab.clone(), self.position);
         self.db
-            .update(cx, |db, cx| db.set_query(&id, text, caret, line, cx));
+            .update(cx, |db, cx| db.set_query(&tab, text, caret, line, cx));
     }
 
     fn mark_target(&mut self, cx: &mut Context<Self>) {
@@ -405,8 +406,8 @@ mod tests {
     use trlui_core::TrluiPaths;
 
     use super::*;
-    use crate::database::test_support::sqlite;
-    use trlui_core::ids::ConnectionId;
+    use crate::database::test_support::{sqlite, tab};
+    use trlui_core::ids::TabId;
 
     const SAMPLE: &str = "-- orders\nselect id, name from orders where total > 100;\n\nselect 'it''s' as x, $1, 2.5 /* a\ncomment */ from \"Mixed Case\";\n\nupdate t set a = 1\n";
 
@@ -467,7 +468,7 @@ mod tests {
         editor: Entity<SqlEditor>,
         runs: Rc<RefCell<usize>>,
         db: Entity<DbState>,
-        id: ConnectionId,
+        tab: TabId,
         cx: &'a mut VisualTestContext,
         _dir: tempfile::TempDir,
     }
@@ -481,15 +482,15 @@ mod tests {
         let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
         let db = cx.new(|cx| DbState::new(paths, cx));
         let config = sqlite("a", "a.db");
-        let id = config.id.clone();
+        let tab = tab(&config);
         db.update(cx, |db, cx| {
             db.save_connection(config, cx);
-            db.set_query(&id, text.into(), caret, 0, cx);
+            db.set_query(&tab, text.into(), caret, 0, cx);
         });
-        let (db_handle, id_handle) = (db.clone(), id.clone());
+        let (db_handle, tab_handle) = (db.clone(), tab.clone());
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let editor = cx.new(|cx| SqlEditor::new(db, id, Dialect::Sqlite, window, cx));
+            let editor = cx.new(|cx| SqlEditor::new(db, tab, Dialect::Sqlite, window, cx));
             built = Some(editor.clone());
             gpui_component::Root::new(editor, window, cx)
         });
@@ -508,7 +509,7 @@ mod tests {
             editor,
             runs,
             db: db_handle,
-            id: id_handle,
+            tab: tab_handle,
             cx,
             _dir: dir,
         };
@@ -629,11 +630,11 @@ mod tests {
         assert_eq!(f.cx.update(|_, cx| editor.read(cx).target()), Some(0..9));
         f.press("end");
         f.type_text(" ");
-        let (db, id) = (f.db.clone(), f.id.clone());
+        let (db, tab) = (f.db.clone(), f.tab.clone());
         f.cx.update(|_, cx| {
             let db = db.read(cx);
-            assert_eq!(db.query_text(&id), "select 1; \n\nselect 2");
-            assert_eq!(db.connection(&id).unwrap().caret, 10);
+            assert_eq!(db.query_text(&tab), "select 1; \n\nselect 2");
+            assert_eq!(db.connection_of(&tab).unwrap().tabs.get(&tab).unwrap().caret, 10);
         });
     }
 }

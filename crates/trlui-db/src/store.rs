@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use trlui_core::TrluiPaths;
-use trlui_core::ids::ConnectionId;
+use trlui_core::ids::{ConnectionId, TabId};
 
 use crate::model::{ConnectionConfig, Target};
+use crate::tabs::QueryTabs;
 
-pub const DATABASES_VERSION: u32 = 1;
+pub const DATABASES_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DatabasesFile {
@@ -83,7 +84,22 @@ struct VersionPeek {
     version: u32,
 }
 
-/// A missing file is an empty `DatabasesFile`.
+/// What version 1 kept on each connection, in the file's order.
+#[derive(Deserialize)]
+struct Version1 {
+    #[serde(default)]
+    connections: Vec<Version1Position>,
+}
+
+#[derive(Deserialize)]
+struct Version1Position {
+    #[serde(default)]
+    caret: usize,
+    #[serde(default)]
+    scroll_line: usize,
+}
+
+/// A missing file is an empty `DatabasesFile`. A version 1 file is upgraded.
 pub fn load(paths: &TrluiPaths) -> Result<DbLoad, DbStoreError> {
     let path = paths.databases_path();
     let bytes = match fs::read(&path) {
@@ -101,8 +117,13 @@ pub fn load(paths: &TrluiPaths) -> Result<DbLoad, DbStoreError> {
             found: peek.version,
         });
     }
-    match serde_json::from_slice(&bytes) {
-        Ok(file) => Ok(DbLoad::Loaded(file)),
+    match parse(&bytes) {
+        Ok((mut file, positions)) => {
+            if let Some(positions) = positions {
+                upgrade(paths, &mut file, positions)?;
+            }
+            Ok(DbLoad::Loaded(file))
+        }
         Err(e) => {
             // Only the position: serde's message can quote a value, such as a password.
             tracing::warn!(
@@ -118,6 +139,35 @@ pub fn load(paths: &TrluiPaths) -> Result<DbLoad, DbStoreError> {
             })
         }
     }
+}
+
+/// The file, and the positions of a version 1 file.
+fn parse(bytes: &[u8]) -> serde_json::Result<(DatabasesFile, Option<Version1>)> {
+    let file: DatabasesFile = serde_json::from_slice(bytes)?;
+    let positions = (file.version == 1)
+        .then(|| serde_json::from_slice(bytes))
+        .transpose()?;
+    Ok((file, positions))
+}
+
+/// Give each connection a `Tab 1` holding its query text. The tab's id comes
+/// from the connection, so running this again after a crash finds the same files.
+fn upgrade(
+    paths: &TrluiPaths,
+    file: &mut DatabasesFile,
+    old: Version1,
+) -> Result<(), DbStoreError> {
+    for (connection, position) in file.connections.iter_mut().zip(old.connections) {
+        let tab = TabId::from_connection(&connection.id);
+        let (from, to) = (paths.legacy_query_path(&connection.id), paths.query_path(&tab));
+        connection.tabs = QueryTabs::single(tab, position.caret, position.scroll_line);
+        // A text already moved wins; both files are then left alone.
+        if !to.is_file() && from.try_exists().map_err(store_io(&from))? {
+            fs::rename(&from, &to).map_err(store_io(&from))?;
+        }
+    }
+    file.version = DATABASES_VERSION;
+    save(paths, file)
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -155,18 +205,18 @@ pub fn save(paths: &TrluiPaths, file: &DatabasesFile) -> Result<(), DbStoreError
 }
 
 /// A missing file is `""`.
-pub fn load_query(paths: &TrluiPaths, id: &ConnectionId) -> io::Result<String> {
+pub fn load_query(paths: &TrluiPaths, id: &TabId) -> io::Result<String> {
     match fs::read_to_string(paths.query_path(id)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         other => other,
     }
 }
 
-pub fn save_query(paths: &TrluiPaths, id: &ConnectionId, text: &str) -> io::Result<()> {
+pub fn save_query(paths: &TrluiPaths, id: &TabId, text: &str) -> io::Result<()> {
     write_private(&paths.query_path(id), text.as_bytes())
 }
 
-pub fn delete_query(paths: &TrluiPaths, id: &ConnectionId) -> io::Result<()> {
+pub fn delete_query(paths: &TrluiPaths, id: &TabId) -> io::Result<()> {
     match fs::remove_file(paths.query_path(id)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
@@ -223,6 +273,8 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::model::{Password, PostgresConfig, SqliteConfig, Target};
+    use crate::tabs::QueryTabs;
+    use trlui_core::ids::TabId;
 
     fn paths() -> (tempfile::TempDir, TrluiPaths) {
         let dir = tempfile::tempdir().unwrap();
@@ -234,8 +286,7 @@ mod tests {
         ConnectionConfig {
             id: ConnectionId::new(),
             name: "n".into(),
-            caret: 3,
-            scroll_line: 1,
+            tabs: QueryTabs::single(TabId::new(), 3, 1),
             target,
         }
     }
@@ -274,7 +325,7 @@ mod tests {
                 file.ui.editor_fraction,
                 file.ui.value_panel_fraction
             ),
-            (1, 0.4, 0.25)
+            (2, 0.4, 0.25)
         );
     }
 
@@ -295,7 +346,7 @@ mod tests {
     #[test]
     fn corrupt_file_is_moved_aside() {
         let (_dir, paths) = paths();
-        let id = ConnectionId::new();
+        let id = TabId::new();
         save_query(&paths, &id, "select 1").unwrap();
         fs::write(paths.databases_path(), "{ nope").unwrap();
         let DbLoad::Recovered { file, backup } = load(&paths).unwrap() else {
@@ -318,20 +369,96 @@ mod tests {
     fn newer_version_is_refused_and_untouched() {
         let (_dir, paths) = paths();
         fs::create_dir_all(paths.base()).unwrap();
-        let text = r#"{"version":2,"shape":"unknown"}"#;
+        let text = r#"{"version":3,"shape":"unknown"}"#;
         fs::write(paths.databases_path(), text).unwrap();
         assert!(matches!(
             load(&paths),
-            Err(DbStoreError::UnsupportedVersion { found: 2 })
+            Err(DbStoreError::UnsupportedVersion { found: 3 })
         ));
         assert_eq!(fs::read_to_string(paths.databases_path()).unwrap(), text);
 
         let newer = DatabasesFile {
-            version: 2,
+            version: 3,
             ..Default::default()
         };
         assert!(save(&paths, &newer).is_err());
         assert_eq!(fs::read_to_string(paths.databases_path()).unwrap(), text);
+    }
+
+    /// A version 1 file holding SQLite connections with these positions.
+    fn version_1(paths: &TrluiPaths, connections: &[(&ConnectionId, usize, usize)]) -> String {
+        let entries: Vec<String> = connections
+            .iter()
+            .map(|(id, caret, line)| {
+                format!(
+                    r#"{{"id":"{id}","name":"{id}","caret":{caret},"scroll_line":{line},"kind":"sqlite","path":"a.db"}}"#
+                )
+            })
+            .collect();
+        let text = format!(r#"{{"version":1,"connections":[{}]}}"#, entries.join(","));
+        fs::create_dir_all(paths.queries_dir()).unwrap();
+        fs::write(paths.databases_path(), &text).unwrap();
+        text
+    }
+
+    #[test]
+    fn version_1_becomes_tab_1() {
+        let (_dir, paths) = paths();
+        let (with, without) = (ConnectionId::new(), ConnectionId::new());
+        version_1(&paths, &[(&with, 42, 3), (&without, 0, 0)]);
+        fs::write(paths.legacy_query_path(&with), "select 1").unwrap();
+
+        let file = loaded(&paths);
+        for (connection, id, position) in [
+            (&file.connections[0], &with, (42, 3)),
+            (&file.connections[1], &without, (0, 0)),
+        ] {
+            let tabs = connection.tabs.items();
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(tabs[0].name, "Tab 1");
+            assert_eq!(tabs[0].id, TabId::from_connection(id));
+            assert_eq!((tabs[0].caret, tabs[0].scroll_line), position);
+        }
+        let tab = TabId::from_connection(&with);
+        assert_eq!(load_query(&paths, &tab).unwrap(), "select 1");
+        assert!(!paths.legacy_query_path(&with).exists());
+        let written = fs::read_to_string(paths.databases_path()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(json["version"], 2);
+        assert_eq!(loaded(&paths), file);
+    }
+
+    #[test]
+    fn an_interrupted_upgrade_finishes() {
+        let (_dir, paths) = paths();
+        let (moved, both) = (ConnectionId::new(), ConnectionId::new());
+        version_1(&paths, &[(&moved, 0, 0), (&both, 0, 0)]);
+        let tab = |id| TabId::from_connection(id);
+        save_query(&paths, &tab(&moved), "moved").unwrap();
+        save_query(&paths, &tab(&both), "new").unwrap();
+        fs::write(paths.legacy_query_path(&both), "old").unwrap();
+
+        loaded(&paths);
+        assert_eq!(load_query(&paths, &tab(&moved)).unwrap(), "moved");
+        assert_eq!(load_query(&paths, &tab(&both)).unwrap(), "new");
+        assert_eq!(fs::read_to_string(paths.legacy_query_path(&both)).unwrap(), "old");
+    }
+
+    #[test]
+    fn a_failed_upgrade_changes_nothing() {
+        let (_dir, paths) = paths();
+        let id = ConnectionId::new();
+        let before = version_1(&paths, &[(&id, 1, 0)]);
+        fs::write(paths.legacy_query_path(&id), "select 1").unwrap();
+        let blocked = paths.query_path(&TabId::from_connection(&id));
+        fs::create_dir_all(blocked.join("not-empty")).unwrap();
+
+        assert!(matches!(load(&paths), Err(DbStoreError::Io { .. })));
+        assert_eq!(fs::read_to_string(paths.databases_path()).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(paths.legacy_query_path(&id)).unwrap(),
+            "select 1"
+        );
     }
 
     #[test]
@@ -351,7 +478,7 @@ mod tests {
     #[test]
     fn query_text_round_trips() {
         let (_dir, paths) = paths();
-        let id = ConnectionId::new();
+        let id = TabId::new();
         assert_eq!(load_query(&paths, &id).unwrap(), "");
         let text = "שלום\r\n\n";
         save_query(&paths, &id, text).unwrap();
@@ -367,7 +494,7 @@ mod tests {
     fn files_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, paths) = paths();
-        let id = ConnectionId::new();
+        let id = TabId::new();
         save(&paths, &DatabasesFile::default()).unwrap();
         save_query(&paths, &id, "x").unwrap();
         for path in [paths.databases_path(), paths.query_path(&id)] {

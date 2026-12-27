@@ -104,11 +104,11 @@ mod tests {
     use gpui::{App, Entity, TestAppContext, VisualTestContext};
     use trlui_core::TrluiPaths;
     use trlui_core::config::WindowBounds;
-    use trlui_core::ids::ConnectionId;
+    use trlui_core::ids::{ConnectionId, TabId};
 
     use super::*;
     use crate::database::session::{Activity, DbSession, ExportFormat, Exported};
-    use crate::database::test_support::sqlite;
+    use crate::database::test_support::{sqlite, tab};
     use crate::shell::{Screen, Shell, ShellPrefs};
 
     #[derive(Default)]
@@ -162,6 +162,7 @@ mod tests {
         db: Entity<DbState>,
         session: Entity<DbSession>,
         id: ConnectionId,
+        tab: TabId,
         paths: TrluiPaths,
         cx: &'a mut VisualTestContext,
         dir: tempfile::TempDir,
@@ -184,11 +185,11 @@ mod tests {
         });
         let (shell, screen, db) = built.unwrap();
         let config = sqlite("a", dir.path().join("a.db"));
-        let id = config.id.clone();
+        let (id, tab) = (config.id.clone(), tab(&config));
         let session = db.update(cx, |db, cx| {
             db.save_connection(config, cx);
             db.select(&id, cx);
-            db.session(&id, cx).unwrap()
+            db.session(&tab, cx).unwrap()
         });
         Quitting {
             shell,
@@ -196,6 +197,7 @@ mod tests {
             db,
             session,
             id,
+            tab,
             paths,
             cx,
             dir,
@@ -305,15 +307,15 @@ mod tests {
     #[gpui::test]
     fn emergency_stop_keeps_the_text(cx: &mut TestAppContext) {
         let q = quitting(cx);
-        let id = q.id.clone();
-        q.db.update(q.cx, |db, cx| db.set_query(&id, "select 42".into(), 0, 0, cx));
+        let tab = q.tab.clone();
+        q.db.update(q.cx, |db, cx| db.set_query(&tab, "select 42".into(), 0, 0, cx));
         q.session
             .update(q.cx, |s, cx| s.run_now(ENDLESS.into(), 0, cx));
         q.cx.run_until_parked();
         let shell = q.shell.clone();
         q.cx.update(|_, cx| shell.update(cx, |s, cx| s.emergency_stop(cx)));
         assert_eq!(
-            trlui_db::store::load_query(&q.paths, &q.id).unwrap(),
+            trlui_db::store::load_query(&q.paths, &q.tab).unwrap(),
             "select 42"
         );
     }
