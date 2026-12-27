@@ -8,6 +8,7 @@ Trlui is a minimal native (GPUI) desktop wrapper for Git worktrees, Claude Code 
 2. **Plan:** [`.foundation/trlui_implementation_plan.md`](.foundation/trlui_implementation_plan.md)
 3. **Database spec:** [`.foundation/trlui_database_client_specification.md`](.foundation/trlui_database_client_specification.md) (the Database tab; wins over the spec there)
 4. **Tasks:** [`.tasks/INDEX.md`](.tasks/INDEX.md) and the numbered task files under `.tasks/`
+5. **Code tab:** [`.tasks/code_editor/INDEX.md`](.tasks/code_editor/INDEX.md) (its decisions, tasks and statuses)
 
 Implement from the active task file. Do not invent features outside the spec. If the task and spec disagree, follow the spec and note the mismatch.
 
@@ -18,6 +19,7 @@ crates/trlui-core/   # headless: config, git, paths, IPC, claude protocol, trans
 crates/trlui-cli/    # `trlui` CLI only (depends on trlui-core)
 crates/trlui-app/    # GUI (gpui); depends on trlui-core
 crates/trlui-db/     # headless database client; depends on trlui-core
+crates/trlui-code/   # headless core of the Code tab; depends on trlui-core
 ```
 
 ## How to work

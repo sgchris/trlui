@@ -112,32 +112,46 @@ impl CodeScreen { pub fn new(paths: TrluiPaths, source: Rc<dyn WorktreeSource>, 
 
 ## Steps
 
-- [ ] **1. Dependencies.** Root `Cargo.toml`: `members = ["crates/*"]`. New crate with, in its own `Cargo.toml`: workspace `trlui-core`, `smol`, `serde`, `serde_json`, `thiserror`, `tracing`, `notify`, `nucleo-matcher`, and `ignore = "0.4.35"`, `globset = "0.4.22"`, `regex = "1.13.2"`, `trash = "=5.4.2"`. In `crates/trlui-app/Cargo.toml` add `trlui-code = { path = "../trlui-code" }` and replace the component's line with `gpui-component = { workspace = true, features = [...] }`, one `tree-sitter-<x>` each for: `bash c cmake cpp csharp css diff elixir go html java javascript kotlin lua make markdown php proto python ruby rust scala swift toml tsx typescript yaml zig`. **Not `sql` or `graphql`** (see the index). Run `cargo check`; then `git diff Cargo.lock` must show added packages only.
-- [ ] **2. Languages.** Test first: a table of at least 45 file names covering every language in the index, including `build.sbt`, `a.sc` → Scala; `a.phtml`, `a.php` → PHP; `Dockerfile` → plain text with `#` comments; `a.H` → C++; no extension with `#!/usr/bin/env python3` → Python. A second test in `trlui-app` checks that every `grammar` except `text` and `sql` is in `LanguageRegistry::singleton().languages()`, and that Scala, PHP, Python, Go and Java samples produce coloured spans. Try a real Makefile too; if it has no colours, drop `make` and treat it as plain text with `#` comments.
-- [ ] **3. Files.** Test first, on temporary files: LF, CRLF and mixed files round-trip byte for byte; editing one line of a CRLF file changes only that line; pasted CRLF in an LF file is saved as LF; BOM kept; a UTF-16 file and a PNG are `NotText`; a file changed since loading gives `ChangedOnDisk` and stays as it was; a deleted one gives `Missing`; the size limits; permissions kept (Unix); a symlink stays a symlink; no temporary file is left after success or failure.
-- [ ] **4. Store.** Test first: round trip, corrupt, newer version untouched, 51st worktree dropped, missing fields filled in.
-- [ ] **5. State and worktrees.** Test first with a fake `WorktreeSource`: the first start opens `current()`; later starts the saved worktree; one that is no longer listed, or is missing, falls back to `current()`, then to the first that exists; `select` refuses an unlisted and a missing path; switching keeps each worktree's memory; a change of `current()` later does not switch; removing the chosen one from the list gives no root and keeps its memory; a changed branch changes the name. Then the selector, with GPUI tests: choose by click and by arrows and `Enter`; filter; `Escape` changes nothing and gives the focus back.
-- [ ] **6. Screen and view.** Title "Code", icon `IconName::CodeXml`. `CodeView` is the top bar, and below it the sidebar and main area in an `h_resizable`, following `database/view.rs`. Empty states, centred and muted: the two above, and no open file (the names and keys of quick open, find in files and new file; until C4 leave out what doesn't work yet). Fixed slots for the later tasks: `sidebar_body`, `file_tabs`, `editor`, `status_bar`, `overlay`. Key context `Code` on the root. `bind_keys` is called from `CodeScreen::new`.
-- [ ] **7. `main.rs`.** Add `mod code;` after `mod actions;`; one line at the end of the screen list; and `impl code::WorktreeSource for Entity<AppState>` just above `fn show_sessions`, using `config().projects`, `branch()`, `is_project_missing()`, `is_worktree_missing()`, `target_worktree()` and `cx.observe`. `AppState` notifies often, so `CodeState` compares the new list with the old one and does nothing when they are equal. Nothing else. `Ctrl+1` and `Ctrl+2` keep their meaning, and Code is `Ctrl+3`.
-- [ ] **8. Documents.** All in one commit, few words each:
+- [x] **1. Dependencies.** Root `Cargo.toml`: `members = ["crates/*"]`. New crate with, in its own `Cargo.toml`: workspace `trlui-core`, `smol`, `serde`, `serde_json`, `thiserror`, `tracing`, `notify`, `nucleo-matcher`, and `ignore = "0.4.35"`, `globset = "0.4.22"`, `regex = "1.13.2"`, `trash = "=5.4.2"`. In `crates/trlui-app/Cargo.toml` add `trlui-code = { path = "../trlui-code" }` and replace the component's line with `gpui-component = { workspace = true, features = [...] }`, one `tree-sitter-<x>` each for: `bash c cmake cpp csharp css diff elixir go html java javascript kotlin lua make markdown php proto python ruby rust scala swift toml tsx typescript yaml zig`. **Not `sql` or `graphql`** (see the index). Run `cargo check`; then `git diff Cargo.lock` must show added packages only.
+- [x] **2. Languages.** Test first: a table of at least 45 file names covering every language in the index, including `build.sbt`, `a.sc` → Scala; `a.phtml`, `a.php` → PHP; `Dockerfile` → plain text with `#` comments; `a.H` → C++; no extension with `#!/usr/bin/env python3` → Python. A second test in `trlui-app` checks that every `grammar` except `text` and `sql` is in `LanguageRegistry::singleton().languages()`, and that Scala, PHP, Python, Go and Java samples produce coloured spans. Try a real Makefile too; if it has no colours, drop `make` and treat it as plain text with `#` comments.
+- [x] **3. Files.** Test first, on temporary files: LF, CRLF and mixed files round-trip byte for byte; editing one line of a CRLF file changes only that line; pasted CRLF in an LF file is saved as LF; BOM kept; a UTF-16 file and a PNG are `NotText`; a file changed since loading gives `ChangedOnDisk` and stays as it was; a deleted one gives `Missing`; the size limits; permissions kept (Unix); a symlink stays a symlink; no temporary file is left after success or failure.
+- [x] **4. Store.** Test first: round trip, corrupt, newer version untouched, 51st worktree dropped, missing fields filled in.
+- [x] **5. State and worktrees.** Test first with a fake `WorktreeSource`: the first start opens `current()`; later starts the saved worktree; one that is no longer listed, or is missing, falls back to `current()`, then to the first that exists; `select` refuses an unlisted and a missing path; switching keeps each worktree's memory; a change of `current()` later does not switch; removing the chosen one from the list gives no root and keeps its memory; a changed branch changes the name. Then the selector, with GPUI tests: choose by click and by arrows and `Enter`; filter; `Escape` changes nothing and gives the focus back.
+- [x] **6. Screen and view.** Title "Code", icon `IconName::CodeXml`. `CodeView` is the top bar, and below it the sidebar and main area in an `h_resizable`, following `database/view.rs`. Empty states, centred and muted: the two above, and no open file (the names and keys of quick open, find in files and new file; until C4 leave out what doesn't work yet). Fixed slots for the later tasks: `sidebar_body`, `file_tabs`, `editor`, `status_bar`, `overlay`. Key context `Code` on the root. `bind_keys` is called from `CodeScreen::new`.
+- [x] **7. `main.rs`.** Add `mod code;` after `mod actions;`; one line at the end of the screen list; and `impl code::WorktreeSource for Entity<AppState>` just above `fn show_sessions`, using `config().projects`, `branch()`, `is_project_missing()`, `is_worktree_missing()`, `target_worktree()` and `cx.observe`. `AppState` notifies often, so `CodeState` compares the new list with the old one and does nothing when they are equal. Nothing else. `Ctrl+1` and `Ctrl+2` keep their meaning, and Code is `Ctrl+3`.
+- [x] **8. Documents.** All in one commit, few words each:
   - Main spec: the tab in §1 and §7.1; the crate in §2.2 and §2.3; `code.json` in §10.1; a pointer to `.tasks/code_editor/INDEX.md` for keys in §7.6. In §14, replace the first line with "No Git diff viewer, and no language servers in the Code tab."
   - `CLAUDE.md`: this index as a source of truth for the Code tab; the crate in the layout.
   - `architecture.md`: `trlui-code` has the same bans as `trlui-core`; only `CodeState` writes `code.json`.
   - `safety-and-mvp.md`: drop "no editor for project files, diff viewer" in favour of "no diff viewer". After the rule about deleting folders add: "Exception: the Code tab moves files and folders the user picked to the recycle bin, only strictly inside the worktree chosen there, and never a `.git`."
   - `.tasks/INDEX.md`: one line pointing here.
-- [ ] **9. Independence test** in `code/mod.rs`, modelled on `screens_do_not_know_each_other`: files under `code/` never contain `AppState`, `crate::state` or `crate::database`, and only the shared `crate::ui::` helpers; files outside `code/`, except `main.rs`, never contain `crate::code`.
-- [ ] **10. Look at it.** Run the app. Compare the new tab with Database next to it. Open a Claude chat with a code block, see whether it is coloured now, and check that it reads well. Record the size of the release exe before and after the grammars in the notes below.
-- [ ] **11. Commit** in logical units (`feat(code): ...`). No version bump. Set C1 to Done in [INDEX.md](./INDEX.md), then **tell the owner this is the moment to merge into master**.
+- [x] **9. Independence test** in `code/mod.rs`, modelled on `screens_do_not_know_each_other`: files under `code/` never contain `AppState`, `crate::state` or `crate::database`, and only the shared `crate::ui::` helpers; files outside `code/`, except `main.rs`, never contain `crate::code`.
+- [x] **10. Look at it.** Run the app. Compare the new tab with Database next to it. Open a Claude chat with a code block, see whether it is coloured now, and check that it reads well. Record the size of the release exe before and after the grammars in the notes below.
+- [x] **11. Commit** in logical units (`feat(code): ...`). No version bump. Set C1 to Done in [INDEX.md](./INDEX.md), then **tell the owner this is the moment to merge into master**.
 
 ## Verification
 
 Run these at the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app`. Then `cargo clippy --workspace --all-targets`.
 
 ## Definition of Done
-- [ ] Every test named above exists and passes; clippy is clean.
-- [ ] Every shared-file edit in the index's table, except the version, is made.
-- [ ] `git diff master --stat` lists no other existing file.
-- [ ] AI Sessions and Database behave as before.
+- [x] Every test named above exists and passes; clippy is clean.
+- [x] Every shared-file edit in the index's table, except the version, is made.
+- [x] `git diff master --stat` lists no other existing file.
+- [x] AI Sessions and Database behave as before.
 
 ## Notes
-_Exe size before / after:_
+_Exe size before / after:_ 45.8 MB / 86.0 MB (Windows, release). Almost all of it is grammar parsers.
+
+- Make highlights a real Makefile, so it stays. Chat code blocks are now coloured and read well.
+- Scala comments were plain: the component's query captures them as `@spell @comment`. `code/grammars.rs` corrects it.
+- SCSS `//` comments stay plain: it is coloured by the CSS grammar.
+- The choice made at the start may be revised for 10 s, and by the first opening if the tab was never used.
+- If writing a held file in place fails, the text is kept in `.<name>.trlui-recovered`; `save` reports where.
+- `cargo test -p trlui-app` often aborts in `ui::modals` and `ui::terminal` tests ("activity on thread"), as it did before this task. The other 291 tests pass. Not fixed here.
+- The symlink test skips itself on Windows without the right to create symlinks.
+
+For later tasks:
+- C3: `remember` writes to the chosen worktree only, and `WorktreeChanged` comes after the choice has changed. Keep a document's worktree and add `remember_for(path, ..)` when saving carets.
+- C4: remove `[lints.cargo]` from `trlui-code` once every declared dependency is used.
+
+Left as they are, from review: the menu highlights a row number, so a worktree added while it is open moves the highlight; crossing 8 worktrees with the menu open loses its keys; two adjacent projects with one name share a heading; on macOS a read-only file is replaced; a slow disk can make a second save of `code.json` wait on the main thread; a hand-written `"version": 0` can't be saved.

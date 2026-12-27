@@ -3,7 +3,7 @@
 Spec revision 2 · 2026-12-22
 
 ## 1. Overview & Design Philosophy
-**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**. A **Database** tab adds a small SQL client for SQLite and PostgreSQL ([database specification](./trlui_database_client_specification.md)).
+**Trlui** is a minimal, native, GPU-accelerated desktop wrapper for managing **Git worktrees**, **Claude Code sessions**, and **local terminals**. A **Database** tab adds a small SQL client for SQLite and PostgreSQL ([database specification](./trlui_database_client_specification.md)). A **Code** tab adds a file tree and an editor for the worktrees ([tasks](../.tasks/code_editor/INDEX.md)).
 
 - **Minimal Wrapper Principle:** Trlui owns the layout, Git worktree orchestration, process lifecycle, and session metadata. All AI agent logic, subscription authentication, `CLAUDE.md` memory, MCP servers, hooks, and tool execution are delegated to the local `claude` CLI. All shell sessions are delegated to the user's login shell via a PTY.
 - **Zero Proprietary Workspace:** Trlui never moves repositories. Users register existing local Git repositories. Trlui's own configuration and display transcripts live only in `~/.trlui/`. The only things Trlui creates outside `~/.trlui/` are worktrees and branches the user explicitly asks for (§5.3).
@@ -32,6 +32,7 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
 | Database Drivers | `sqlx` **0.9.1** (`runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres`) | `trlui-db` only. SQLite is bundled. |
 | Database Helpers | `futures-util` **0.3**, `url` **2** | Row streams; pasted `postgres://` URLs. |
+| Code Tab | `ignore` **0.4.35**, `globset` **0.4.22**, `regex` **1.13.2**, `trash` **5.4.2** | `trlui-code` only: walking and searching a worktree; the recycle bin. `gpui-component` is built with its `tree-sitter-*` grammars. |
 | Terminal Engine | `alacritty_terminal` **0.26.0** | PTY spawn (`alacritty_terminal::tty`), PTY I/O event loop, VT parser, and cell grid. Same approach as Zed. |
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
 | Fuzzy Matching | `nucleo-matcher` **0.3.1** | Fuzzy filter in the "Attach Existing Worktree" modal. |
@@ -52,6 +53,7 @@ trlui/
 │   ├── trlui-core/   # config model, git ops, path resolution, IPC protocol (no gpui)
 │   ├── trlui-app/    # GUI binary (gpui), depends on trlui-core
 │   ├── trlui-db/     # headless database client, depends on trlui-core (no gpui, no tokio)
+│   ├── trlui-code/   # headless core of the Code tab, depends on trlui-core (no gpui, no tokio)
 │   └── trlui-cli/    # `trlui` CLI binary, depends on trlui-core only (fast startup, no gpui)
 └── scripts/bundle-macos.sh
 ```
@@ -273,7 +275,7 @@ Any number of sessions and terminals can run at the same time, including several
 
 The window draws its own title bar (sidebar toggle on AI Sessions, app mark, name, tabs) in the chrome color.
 
-**Screens and tabs.** Each tab, **AI Sessions** and **Database**, is an independent screen with its own state, files, shortcuts, notifications and shutdown; the window frame knows them only through one interface. The active tab has the selection background and accent text, and its id is saved as `ui.active_tab`. A hidden screen keeps running, and focus returns to where it was. The sidebar, its toggle, the tool banners and the session shortcuts belong to AI Sessions. Opening a path from outside switches to AI Sessions. The Database screen is specified in the [database specification](./trlui_database_client_specification.md).
+**Screens and tabs.** Each tab, **AI Sessions**, **Database** and **Code**, is an independent screen with its own state, files, shortcuts, notifications and shutdown; the window frame knows them only through one interface. The active tab has the selection background and accent text, and its id is saved as `ui.active_tab`. A hidden screen keeps running, and focus returns to where it was. The sidebar, its toggle, the tool banners and the session shortcuts belong to AI Sessions. Opening a path from outside switches to AI Sessions. The Database screen is specified in the [database specification](./trlui_database_client_specification.md). The Code screen works on one worktree at a time, chosen in its top bar from those AI Sessions shows ([Code tab plan](../.tasks/code_editor/INDEX.md)).
 
 ### 7.2 Resizable Panels
 On AI Sessions there is one resizable panel, the sidebar; its size persists in `config.ui` (the Database panels are in database spec §10):
@@ -379,6 +381,8 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+W` / `Cmd+Q` | Close the window / quit. Trlui is single-window, so closing the window quits through §11.2. |
 
 Off macOS these use `Ctrl+Shift+<letter>`, `Ctrl+.`, `Ctrl+1`… and `Ctrl+Enter`, and do not fire while a terminal has focus (§7.5).
+
+The keys of the Code tab are in [its plan](../.tasks/code_editor/INDEX.md#keys).
 
 ---
 
@@ -494,6 +498,7 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 ├── trlui.lock             # single-instance lock (held while the GUI runs)
 ├── trlui.sock             # IPC socket (runtime only)
 ├── databases.json         # database connections and Database tab state
+├── code.json              # Code tab: chosen worktree and what is remembered per worktree
 ├── queries/<db_id>.sql    # query text, one file per connection
 ├── tmp/<ulid>.rows        # rows of large results, never kept across runs
 ├── logs/trlui.log         # tracing output
@@ -682,7 +687,7 @@ The CLI finds the bundle by canonicalizing `current_exe()`, so it works through 
 ---
 
 ## 14. Explicit MVP Non-Goals
-- No code editor for project files, file tree, or Git diff viewer.
+- No Git diff viewer, and no language servers in the Code tab.
 - No dark mode or theming engine.
 - No providers other than Claude; no API-key billing flows. Trlui relies on the existing `claude` login.
 - No bare repositories (§4.1).
