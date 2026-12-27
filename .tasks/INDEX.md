@@ -25,8 +25,9 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **13** | [PostgreSQL Driver](./13-database-postgresql.md) (needs a test server) | 9 | 11 | 12 | Done |
 | [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | In Progress |
 | [x] | **15** | [Fold Worktrees, 8 Recent Sessions, Reorder Projects](./15-sidebar-fold-limit-reorder.md) | 11 | 05, 06, 09 | — | Done |
+| [ ] | **16** | [Query Tabs in the Database Screen](./16-database-query-tabs.md) | 12 | 12, 13, 14 | — | Not Started |
 
-Tasks 11–14 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
+Tasks 11–14 and 16 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
 
 ---
 
@@ -147,3 +148,4 @@ Tasks 11–14 implement the [Database Client Specification](../.foundation/trlui
 | DB spec §3–§6, §8.2, §8.6, §10 | Tabs, connections, editor, running, results table | 12 |
 | DB spec §4.2–§4.3, §6.4–§6.6, §7.4, §14.2 | PostgreSQL | 13 |
 | DB spec §7–§9, §12, §14.3 | Suggestions, copying, value panel, JSON view, download, quit | 14 |
+| DB spec §1.3, §4.1, §5, §11 (changed by the task) | Independent query tabs per connection | 16 |
