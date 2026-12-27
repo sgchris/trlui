@@ -54,6 +54,9 @@ pub const PROJECT_FONT_SIZE: f32 = 17.0;
 pub const META_FONT_SIZE: f32 = 12.0;
 pub const CHAT_FONT_SIZE: f32 = 15.0;
 pub const CHAT_LINE_HEIGHT: f32 = 24.0;
+/// The row of query tabs in the Database screen.
+pub const QUERY_TAB_BAR_HEIGHT: f32 = 36.0;
+pub const QUERY_TAB_MAX_WIDTH: f32 = 180.0;
 /// Code in chat, tool cards and dialogs.
 pub const MONO_FONT_SIZE: f32 = 13.0;
 pub const TERMINAL_FONT_SIZE: f32 = 15.0;

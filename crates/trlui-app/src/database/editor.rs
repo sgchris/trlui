@@ -32,9 +32,9 @@ const ENTER: Enter = Enter {
     shift: false,
 };
 /// The component's own input, inside this editor.
-const INPUT_CONTEXT: &str = "SqlEditor > Input";
+pub(super) const INPUT_CONTEXT: &str = "SqlEditor > Input";
 /// Where `StopQuery` applies; deeper than the app-wide `Ctrl+.`.
-const SCREEN_CONTEXT: &str = "Database";
+pub(super) const SCREEN_CONTEXT: &str = "Database";
 
 /// Call after `gpui_component::init`, so these win over the component's keys.
 pub fn bind_keys(cx: &mut App) {
@@ -52,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(stop, StopQuery, Some(SCREEN_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(INPUT_CONTEXT)),
     ]);
+    super::tab_bar::bind_keys(cx);
 }
 
 /// Joins neighbouring spans of one kind, which paint the same.

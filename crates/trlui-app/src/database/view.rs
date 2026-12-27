@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    ScrollHandle, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
@@ -23,8 +23,11 @@ use super::results::{ResultsEvent, ResultsView};
 use super::run::grouped;
 use super::session::{Activity, ConnState, DbSession, Exported, RunRequest};
 use super::state::DbState;
+use super::tab_bar::{
+    CloseQueryTab, NewQueryTab, NextQueryTab, PreviousQueryTab, Renaming,
+};
 use crate::shell::confirm::{ConfirmSpec, open_confirm, open_query_confirm};
-use crate::theme::{color, tokens};
+use crate::theme::{QUERY_TAB_BAR_HEIGHT, color, tokens};
 use crate::ui::icon;
 
 pub(super) const TOP_BAR_HEIGHT: f32 = 44.0;
@@ -72,6 +75,10 @@ pub struct DatabaseView {
     watched: HashMap<TabId, (EntityId, [Subscription; 2])>,
     /// A login dialog was already opened for this tab's failure.
     asked_login: Option<TabId>,
+    pub(super) renaming: Option<Renaming>,
+    pub(super) tab_scroll: ScrollHandle,
+    /// The active tab the row was last scrolled to.
+    pub(super) scrolled_to: Option<TabId>,
     split: Entity<ResizableState>,
     /// The height the split was laid out for.
     split_height: f32,
@@ -97,6 +104,9 @@ impl DatabaseView {
             results: HashMap::new(),
             watched: HashMap::new(),
             asked_login: None,
+            renaming: None,
+            tab_scroll: ScrollHandle::new(),
+            scrolled_to: None,
             split: cx.new(|_| ResizableState::default()),
             split_height: 0.0,
             menu_open: false,
@@ -139,6 +149,7 @@ impl DatabaseView {
 
     pub(super) fn select(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
         self.menu_open = false;
+        self.end_rename_tab(cx);
         self.db.update(cx, |db, cx| db.select(id, cx));
         if let Some(session) = self.session(cx) {
             session.update(cx, |s, cx| s.connect(cx));
@@ -398,6 +409,9 @@ impl DatabaseView {
         self.editor_subs.retain(|tab, _| open(tab));
         self.watched.retain(|tab, _| open(tab));
         self.results.retain(|tab, _| open(tab));
+        if self.renaming.as_ref().is_some_and(|r| !open(&r.tab)) {
+            self.renaming = None;
+        }
     }
 
     /// Redraw the elapsed time, only while something runs.
@@ -430,7 +444,8 @@ impl DatabaseView {
         let results = self.results(tab, session, &editor, window, cx);
         let available = (f32::from(window.viewport_size().height)
             - f32::from(TITLE_BAR_HEIGHT)
-            - TOP_BAR_HEIGHT)
+            - TOP_BAR_HEIGHT
+            - QUERY_TAB_BAR_HEIGHT)
             .max(EDITOR_MIN + RESULTS_MIN);
         // A new window height applies the saved share again.
         if self.split_height != available {
@@ -519,6 +534,7 @@ impl Render for DatabaseView {
             .is_some_and(|s| s.read(cx).export_in_flight());
         self.tick(running || saving, cx);
 
+        let has_tab = locked.is_none() && tab.is_some();
         let content = match (locked, tab) {
             (Some(reason), _) => div()
                 .size_full()
@@ -535,9 +551,11 @@ impl Render for DatabaseView {
                     .as_ref()
                     .map(|session| self.body(&tab, session, window, cx));
                 let bar = self.top_bar(session, window, cx);
+                let tabs = self.tab_bar(window, cx);
                 v_flex()
                     .size_full()
                     .child(bar)
+                    .child(tabs)
                     .child(div().flex_1().min_h_0().children(body))
                     .into_any_element()
             }
@@ -551,12 +569,29 @@ impl Render for DatabaseView {
             .when(running, |root| {
                 root.on_action(cx.listener(|this, _: &StopQuery, _, cx| this.stop(cx)))
             })
+            // With no tab, these keys keep their app-wide meaning.
+            .when(has_tab, |root| {
+                root.on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
+                    this.new_tab(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CloseQueryTab, window, cx| {
+                    if let Some(tab) = this.active_tab(cx) {
+                        this.confirm_close_tab(tab, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| {
+                    this.cycle_tab(1, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PreviousQueryTab, window, cx| {
+                    this.cycle_tab(-1, window, cx)
+                }))
+            })
             .child(content)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
@@ -576,15 +611,15 @@ mod tests {
         assert_eq!(editor_height(0.4, 200.0), 120.0);
     }
 
-    struct Fixture<'a> {
-        db: Entity<DbState>,
-        view: Entity<DatabaseView>,
-        id: ConnectionId,
-        cx: &'a mut VisualTestContext,
-        _dir: tempfile::TempDir,
+    pub struct Fixture<'a> {
+        pub db: Entity<DbState>,
+        pub view: Entity<DatabaseView>,
+        pub id: ConnectionId,
+        pub cx: &'a mut VisualTestContext,
+        pub _dir: tempfile::TempDir,
     }
 
-    fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> Fixture<'a> {
+    pub fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> Fixture<'a> {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -619,19 +654,19 @@ mod tests {
     }
 
     impl Fixture<'_> {
-        fn draw(&mut self) {
+        pub fn draw(&mut self) {
             self.cx.run_until_parked();
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
         }
 
-        fn tab(&mut self) -> TabId {
+        pub fn tab(&mut self) -> TabId {
             let id = self.id.clone();
             self.db
                 .read_with(self.cx, |db, _| db.connection(&id).unwrap().tabs.active().clone())
         }
 
-        fn session(&mut self) -> Entity<DbSession> {
+        pub fn session(&mut self) -> Entity<DbSession> {
             let (db, id) = (self.db.clone(), self.id.clone());
             db.update(self.cx, |db, cx| {
                 let tab = db.connection(&id).unwrap().tabs.active().clone();
@@ -639,14 +674,14 @@ mod tests {
             })
         }
 
-        fn shown(&mut self) {
+        pub fn shown(&mut self) {
             let view = self.view.clone();
             self.cx
                 .update(|window, cx| view.update(cx, |v, cx| v.shown(window, cx)));
             self.draw();
         }
 
-        fn wait(&mut self, done: impl Fn(&DbSession) -> bool) {
+        pub fn wait(&mut self, done: impl Fn(&DbSession) -> bool) {
             let session = self.session();
             let started = Instant::now();
             loop {
@@ -659,18 +694,18 @@ mod tests {
             }
         }
 
-        fn dialog_open(&mut self) -> bool {
+        pub fn dialog_open(&mut self) -> bool {
             self.cx.update(|window, cx| window.has_active_dialog(cx))
         }
 
-        fn click(&mut self, selector: &'static str) {
+        pub fn click(&mut self, selector: &'static str) {
             let bounds = self.cx.debug_bounds(selector).expect(selector);
             self.cx.simulate_click(bounds.center(), Modifiers::default());
             self.draw();
         }
     }
 
-    fn connected(s: &DbSession) -> bool {
+    pub fn connected(s: &DbSession) -> bool {
         matches!(s.conn(), ConnState::Connected(_)) && matches!(s.activity(), Activity::Idle)
     }
 

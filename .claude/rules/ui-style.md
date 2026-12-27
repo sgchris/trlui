@@ -26,6 +26,10 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 ## Sidebar hierarchy
 - Project → branch → session/terminal must be readable at a glance: each level is smaller or lighter and further in than its parent, and projects are divided by a rule.
 
+## Tab rows
+- A row of tabs inside a screen (query tabs) is 36 px high with a 1 px `BORDER` line below. Its tabs match the window tabs: 28 px high, 6 px radius, at most 180 px wide.
+- `×` shows on the active tab and on hover, and its space is reserved so tabs keep their width. **+** stays reachable when the tabs scroll.
+
 ## Interaction
 - Lucide icons at 16 px through `icon`. No emoji or text glyphs as icons.
 - Every clickable thing has a hover state; keyboard focus is visible; icon-only buttons have a tooltip.

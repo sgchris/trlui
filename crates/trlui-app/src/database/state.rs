@@ -769,7 +769,7 @@ mod tests {
             for (i, c) in configs.iter().enumerate() {
                 db.save_connection(c.clone(), cx);
                 db.select(&c.id, cx);
-                db.set_query(&tab(&c), format!("select {i}"), i + 1, i, cx);
+                db.set_query(&tab(c), format!("select {i}"), i + 1, i, cx);
             }
             let names: Vec<_> = db.connections().iter().map(|c| c.name.as_str()).collect();
             assert_eq!(names, ["a", "b", "C", "d"]);

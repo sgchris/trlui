@@ -45,7 +45,17 @@ pub fn open_confirm(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open(spec, None, on_confirm, window, cx);
+    open(spec, None, false, on_confirm, window, cx);
+}
+
+/// A confirmation that starts on its primary button, so that `Enter` presses it.
+pub fn open_confirm_on_primary(
+    spec: ConfirmSpec,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open(spec, None, true, on_confirm, window, cx);
 }
 
 /// A confirmation that also shows the query it is about.
@@ -56,23 +66,28 @@ pub fn open_query_confirm(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open(spec, Some(query), on_confirm, window, cx);
+    open(spec, Some(query), false, on_confirm, window, cx);
 }
 
 fn open(
     spec: ConfirmSpec,
     query: Option<SharedString>,
+    on_primary: bool,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let spec = Rc::new(spec);
     let on_confirm = Rc::new(on_confirm);
-    let cancel = cx.focus_handle();
+    let (cancel, ok) = (cx.focus_handle(), cx.focus_handle());
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) && spec.focus_cancel {
-            window.focus(&cancel, cx);
+        if first.replace(false) {
+            if spec.focus_cancel {
+                window.focus(&cancel, cx);
+            } else if on_primary {
+                window.focus(&ok, cx);
+            }
         }
         let mut body = v_flex().gap_2().child(spec.body.clone());
         if let Some(query) = &query {
@@ -117,6 +132,7 @@ fn open(
         }
         let on_confirm = on_confirm.clone();
         let mut confirm = Button::new("confirm-ok")
+            .when(on_primary, |b| b.track_focus(&ok))
             .label(spec.confirm_label.clone())
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
