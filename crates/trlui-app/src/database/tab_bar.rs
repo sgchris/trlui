@@ -6,7 +6,7 @@ use gpui::{
     Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Sizable as _;
-use gpui_component::h_flex;
+use gpui_component::{WindowExt as _, h_flex};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -56,18 +56,40 @@ pub(super) struct Renaming {
     _events: Subscription,
 }
 
-/// What the close dialog says will be lost.
-fn close_body(running: bool, download: bool, transaction: bool) -> String {
+/// What stopping work would lose, a sentence each.
+fn lost_work(running: bool, download: bool, transaction: bool) -> Vec<&'static str> {
     [
-        (true, "This deletes the tab and its query text."),
         (running, "The running query is stopped."),
         (download, "The download in progress is cancelled."),
         (transaction, "Uncommitted changes will be lost."),
     ]
     .into_iter()
     .filter_map(|(applies, sentence)| applies.then_some(sentence))
-    .collect::<Vec<_>>()
-    .join(" ")
+    .collect()
+}
+
+/// `first`, then what is lost.
+fn warning(first: &'static str, running: bool, download: bool, transaction: bool) -> String {
+    let mut sentences = vec![first];
+    sentences.extend(lost_work(running, download, transaction));
+    sentences.join(" ")
+}
+
+/// What the close dialog says.
+fn close_body(running: bool, download: bool, transaction: bool) -> String {
+    let first = "This deletes the tab and its query text.";
+    warning(first, running, download, transaction)
+}
+
+/// What the dialog that deletes a connection says.
+pub(super) fn delete_body(running: bool, download: bool, transaction: bool) -> String {
+    let first = "This removes the connection, its saved password and the query texts of all its tabs. The database is not touched.";
+    warning(first, running, download, transaction)
+}
+
+/// What the dialog that disconnects says; empty when nothing would be lost.
+pub(super) fn disconnect_body(running: bool, download: bool, transaction: bool) -> String {
+    lost_work(running, download, transaction).join(" ")
 }
 
 /// The colour of a tab's activity dot, if it has one.
@@ -83,7 +105,7 @@ impl DatabaseView {
     /// The row of the selected connection's tabs.
     pub(super) fn tab_bar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let db = self.db.read(cx);
@@ -100,6 +122,14 @@ impl DatabaseView {
                 self.tab_scroll.scroll_to_item(index);
             }
             self.scrolled_to = Some(tabs.active().clone());
+            // Another connection, a delete or the form can change the active
+            // tab too. The keys need the focus on an editor that is drawn, and
+            // a closing menu or dialog gives it back first.
+            cx.defer_in(window, |this, window, cx| {
+                if this.renaming.is_none() && !window.has_active_dialog(cx) {
+                    this.focus_editor(window, cx);
+                }
+            });
         }
         let row: Vec<AnyElement> = tabs
             .items()
@@ -243,7 +273,7 @@ impl DatabaseView {
 
     /// The active tab has just come into view: its editor takes the caret and
     /// its link opens.
-    fn show_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_editor(window, cx);
         if let Some(session) = self.session(cx) {
             session.update(cx, |s, cx| s.connect(cx));
@@ -293,7 +323,11 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.end_rename_tab(cx);
+        if self.renaming.is_some() {
+            self.end_rename_tab(cx);
+            // The dialog gives the focus back, so not to the field just gone.
+            self.focus_editor(window, cx);
+        }
         let db = self.db.read(cx);
         let Some(name) = db
             .connection_of(&tab)
@@ -450,6 +484,16 @@ mod tests {
         let view = f.view.clone();
         f.cx.update(|window, cx| {
             let editor = view.read(cx).editors.get(&tab).expect("an editor").clone();
+            editor.read(cx).state().focus_handle(cx).is_focused(window)
+        })
+    }
+
+    fn editor_focused_on_selected(f: &mut Fixture) -> bool {
+        let view = f.view.clone();
+        f.cx.update(|window, cx| {
+            let view = view.read(cx);
+            let tab = view.db.read(cx).active_tab().unwrap();
+            let editor = view.editors.get(tab).expect("an editor");
             editor.read(cx).state().focus_handle(cx).is_focused(window)
         })
     }
@@ -748,12 +792,106 @@ mod tests {
         let (a, b) = (f.id.clone(), other.id.clone());
         f.db.update(f.cx, |db, cx| db.save_connection(other, cx));
         let view = f.view.clone();
-        f.cx.update(|_, cx| view.update(cx, |v, cx| v.select(&b, cx)));
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.select(&b, window, cx)));
         f.draw();
         assert!(f.cx.debug_bounds("query-tab-0").is_some());
         assert!(f.cx.debug_bounds("query-tab-1").is_none());
-        f.cx.update(|_, cx| view.update(cx, |v, cx| v.select(&a, cx)));
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.select(&a, window, cx)));
         f.draw();
         assert!(f.cx.debug_bounds("query-tab-3").is_some());
+    }
+
+    fn new_tab_key(f: &mut Fixture) -> usize {
+        press(f, pick("cmd-t", "ctrl-t"));
+        let db = f.db.clone();
+        db.read_with(f.cx, |db, _| {
+            let id = db.selected().unwrap();
+            db.connection(id).unwrap().tabs.items().len()
+        })
+    }
+
+    #[gpui::test]
+    fn keys_still_work_after_choosing_another_connection(cx: &mut TestAppContext) {
+        let mut f = open(cx, "");
+        let other = sqlite("zzz", f._dir.path().join("zzz.db"));
+        f.db.update(f.cx, |db, cx| db.save_connection(other, cx));
+        f.draw();
+        focus_editor(&mut f);
+        f.click("connection-selector");
+        f.click("connection-row-1");
+        assert_eq!(new_tab_key(&mut f), 2);
+        assert!(editor_focused_on_selected(&mut f));
+    }
+
+    #[gpui::test]
+    fn keys_still_work_after_deleting_and_duplicating(cx: &mut TestAppContext) {
+        use crate::database::connection_form::FormMode;
+
+        let mut f = open(cx, "");
+        let other = sqlite("zzz", f._dir.path().join("zzz.db"));
+        let other_id = other.id.clone();
+        f.db.update(f.cx, |db, cx| db.save_connection(other, cx));
+        f.draw();
+        focus_editor(&mut f);
+        let (view, id) = (f.view.clone(), f.id.clone());
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.confirm_delete(id, window, cx)));
+        f.draw();
+        f.click("confirm-ok");
+        assert_eq!(new_tab_key(&mut f), 2);
+
+        f.cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.edit(FormMode::Duplicate(other_id), window, cx))
+        });
+        f.draw();
+        press(&mut f, "enter");
+        assert!(!f.dialog_open());
+        assert_eq!(new_tab_key(&mut f), 2);
+    }
+
+    #[gpui::test]
+    fn keys_still_work_after_cancelling_a_close_during_a_rename(cx: &mut TestAppContext) {
+        let mut f = open(cx, "");
+        click_with(&mut f, "query-tab-0", MouseButton::Left, 2);
+        press(&mut f, pick("cmd-w", "ctrl-w"));
+        assert!(f.dialog_open());
+        press(&mut f, "escape");
+        assert!(!f.dialog_open());
+        assert_eq!(new_tab_key(&mut f), 2);
+    }
+
+    #[test]
+    fn warnings_about_the_whole_connection_name_the_work() {
+        assert_eq!(disconnect_body(false, false, false), "");
+        assert_eq!(
+            disconnect_body(true, true, true),
+            "The running query is stopped. The download in progress is cancelled. Uncommitted changes will be lost."
+        );
+        let delete = "This removes the connection, its saved password and the query texts of all its tabs. The database is not touched.";
+        assert_eq!(delete_body(false, false, false), delete);
+        assert_eq!(
+            delete_body(true, false, false),
+            format!("{delete} The running query is stopped.")
+        );
+    }
+
+    #[gpui::test]
+    fn disconnect_asks_about_a_query_in_a_hidden_tab(cx: &mut TestAppContext) {
+        let mut f = open(cx, "");
+        f.shown();
+        f.wait(connected);
+        let slow = f.session();
+        slow.update(f.cx, |s, cx| s.run_now(ENDLESS.into(), 0, cx));
+        f.draw();
+        f.click("new-tab");
+        f.wait(connected);
+        let view = f.view.clone();
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.disconnect(window, cx)));
+        f.draw();
+        assert!(f.dialog_open());
+        slow.read_with(f.cx, |s, _| {
+            assert!(matches!(s.activity(), Activity::Running { .. }));
+        });
+        slow.update(f.cx, |s, cx| s.stop(cx));
+        until(&mut f, &slow, connected);
     }
 }

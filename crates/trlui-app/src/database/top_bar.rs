@@ -64,6 +64,7 @@ fn muted() -> Div {
 
 /// One connection in the selector's list.
 fn row(
+    index: usize,
     view: WeakEntity<DatabaseView>,
     config: &ConnectionConfig,
     conn: Option<&ConnState>,
@@ -82,6 +83,7 @@ fn row(
     h_flex()
         .id(gpui::SharedString::from(format!("connection-{id}")))
         .group("connection-row")
+        .debug_selector(move || format!("connection-row-{index}"))
         .w_full()
         .min_h(px(40.0))
         .px(px(8.0))
@@ -145,8 +147,10 @@ fn row(
                     ),
                 ),
         )
-        .on_click(move |_, _, cx| {
-            on_select.update(cx, |v, cx| v.select(&selector, cx)).ok();
+        .on_click(move |_, window, cx| {
+            on_select
+                .update(cx, |v, cx| v.select(&selector, window, cx))
+                .ok();
         })
         .into_any_element()
 }
@@ -166,6 +170,7 @@ impl DatabaseView {
             .map_or_else(String::new, |c| c.name.clone());
         let conn = session.map(|s| s.read(cx).conn().clone());
         let trigger = Button::new("connection-selector")
+            .debug_selector(|| "connection-selector".into())
             .ghost()
             .child(
                 h_flex()
@@ -360,10 +365,11 @@ fn menu(
     let rows: Vec<AnyElement> = db
         .connections()
         .iter()
-        .map(|config| {
+        .enumerate()
+        .map(|(index, config)| {
             let conn = db.conn_state(&config.id, cx);
             let is_selected = selected.as_ref() == Some(&config.id);
-            row(view.clone(), config, Some(&conn), is_selected)
+            row(index, view.clone(), config, Some(&conn), is_selected)
         })
         .collect();
     let connected = selected

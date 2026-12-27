@@ -24,7 +24,8 @@ use super::run::grouped;
 use super::session::{Activity, ConnState, DbSession, Exported, RunRequest};
 use super::state::DbState;
 use super::tab_bar::{
-    CloseQueryTab, NewQueryTab, NextQueryTab, PreviousQueryTab, Renaming,
+    CloseQueryTab, NewQueryTab, NextQueryTab, PreviousQueryTab, Renaming, delete_body,
+    disconnect_body,
 };
 use crate::shell::confirm::{ConfirmSpec, open_confirm, open_query_confirm};
 use crate::theme::{QUERY_TAB_BAR_HEIGHT, color, tokens};
@@ -147,14 +148,17 @@ impl DatabaseView {
         self.db.read(cx).active_tab().cloned()
     }
 
-    pub(super) fn select(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+    pub(super) fn select(
+        &mut self,
+        id: &ConnectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu_open = false;
         self.end_rename_tab(cx);
         self.db.update(cx, |db, cx| db.select(id, cx));
-        if let Some(session) = self.session(cx) {
-            session.update(cx, |s, cx| s.connect(cx));
-        }
-        cx.notify();
+        // Focused now, so the closing menu has nothing to give the focus back to.
+        self.show_tab(window, cx);
     }
 
     /// Run the query at the caret.
@@ -225,18 +229,31 @@ impl DatabaseView {
         sessions.iter().any(|s| s.read(cx).export_in_flight())
     }
 
+    fn has_running_query(&self, id: &ConnectionId, cx: &App) -> bool {
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions
+            .iter()
+            .any(|s| matches!(s.read(cx).activity(), Activity::Running { .. }))
+    }
+
+    /// Whether disconnecting would end a download: one that runs its query again.
+    fn has_running_download(&self, id: &ConnectionId, cx: &App) -> bool {
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions
+            .iter()
+            .any(|s| matches!(s.read(cx).activity(), Activity::Exporting { .. }))
+    }
+
     pub fn confirm_delete(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
         let Some(name) = self.db.read(cx).connection(&id).map(|c| c.name.clone()) else {
             return;
         };
-        let mut body = "This removes the connection, its saved password and its query text. The database is not touched.".to_string();
-        if self.has_open_transaction(&id, cx) {
-            body.push_str(" Uncommitted changes will be lost.");
-        }
-        if self.has_download(&id, cx) {
-            body.push_str(" The download in progress is cancelled.");
-        }
+        let body = delete_body(
+            self.has_running_query(&id, cx),
+            self.has_download(&id, cx),
+            self.has_open_transaction(&id, cx),
+        );
         let db = self.db.clone();
         open_confirm(
             ConfirmSpec {
@@ -259,14 +276,19 @@ impl DatabaseView {
             return;
         };
         let db = self.db.clone();
-        if !self.has_open_transaction(&id, cx) {
+        let body = disconnect_body(
+            self.has_running_query(&id, cx),
+            self.has_running_download(&id, cx),
+            self.has_open_transaction(&id, cx),
+        );
+        if body.is_empty() {
             db.update(cx, |db, cx| db.disconnect_all(&id, cx));
             return;
         }
         open_confirm(
             ConfirmSpec {
                 title: "Disconnect?".into(),
-                body: "A transaction is open. Uncommitted changes will be lost.".into(),
+                body: body.into(),
                 items: vec![],
                 confirm_label: "Disconnect".into(),
                 destructive: true,
