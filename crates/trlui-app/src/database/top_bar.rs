@@ -208,7 +208,11 @@ impl DatabaseView {
         });
         let (conn, activity, tx) =
             state.unwrap_or((ConnState::Disconnected, Activity::Idle, TxState::None));
-        let connected = matches!(conn, ConnState::Connected(_));
+        // Refresh covers every tab, so any connected one enables it.
+        let db = self.db.read(cx);
+        let connected = db
+            .selected()
+            .is_some_and(|id| matches!(db.conn_state(id, cx), ConnState::Connected(_)));
         let status = match &conn {
             ConnState::Connecting => Some(
                 h_flex()
@@ -320,9 +324,11 @@ impl DatabaseView {
                     .tooltip("Refresh the tables used for suggestions")
                     .disabled(!connected)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(session) = this.session(cx) {
-                            session.update(cx, |s, cx| s.reload_schema(cx));
-                        }
+                        this.db.update(cx, |db, cx| {
+                            if let Some(id) = db.selected().cloned() {
+                                db.reload_schemas(&id, cx);
+                            }
+                        });
                     })),
             )
             .children(transaction.map(|text| {
@@ -355,17 +361,13 @@ fn menu(
         .connections()
         .iter()
         .map(|config| {
-            let conn = db
-                .existing_session(config.tabs.active())
-                .map(|s| s.read(cx).conn().clone());
+            let conn = db.conn_state(&config.id, cx);
             let is_selected = selected.as_ref() == Some(&config.id);
-            row(view.clone(), config, conn.as_ref(), is_selected)
+            row(view.clone(), config, Some(&conn), is_selected)
         })
         .collect();
-    let connected = db
-        .active_tab()
-        .and_then(|tab| db.existing_session(tab))
-        .is_some_and(|s| matches!(s.read(cx).conn(), ConnState::Connected(_)));
+    let connected = selected
+        .is_some_and(|id| matches!(db.conn_state(&id, cx), ConnState::Connected(_)));
     let (disconnect, new) = (view.clone(), view);
     let item = |id: &'static str, label: &'static str| {
         Button::new(id).ghost().label(label).w_full().justify_start()

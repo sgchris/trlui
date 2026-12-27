@@ -203,20 +203,15 @@ impl DatabaseView {
         cx.notify();
     }
 
-    /// The session of a connection's active tab, if it has one.
-    fn session_shown_by(&self, id: &ConnectionId, cx: &App) -> Option<Entity<DbSession>> {
-        let db = self.db.read(cx);
-        db.existing_session(db.connection(id)?.tabs.active())
-    }
-
+    /// Whether any tab of the connection has an open transaction.
     fn has_open_transaction(&self, id: &ConnectionId, cx: &App) -> bool {
-        let session = self.session_shown_by(id, cx);
-        session.is_some_and(|s| s.read(cx).tx() != TxState::None)
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions.iter().any(|s| s.read(cx).tx() != TxState::None)
     }
 
     fn has_download(&self, id: &ConnectionId, cx: &App) -> bool {
-        let session = self.session_shown_by(id, cx);
-        session.is_some_and(|s| s.read(cx).export_in_flight())
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions.iter().any(|s| s.read(cx).export_in_flight())
     }
 
     pub fn confirm_delete(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -249,11 +244,12 @@ impl DatabaseView {
 
     pub(super) fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
-        let Some(session) = self.session(cx) else {
+        let Some(id) = self.db.read(cx).selected().cloned() else {
             return;
         };
-        if session.read(cx).tx() == TxState::None {
-            session.update(cx, |s, cx| s.disconnect(cx));
+        let db = self.db.clone();
+        if !self.has_open_transaction(&id, cx) {
+            db.update(cx, |db, cx| db.disconnect_all(&id, cx));
             return;
         }
         open_confirm(
@@ -265,7 +261,7 @@ impl DatabaseView {
                 destructive: true,
                 focus_cancel: false,
             },
-            move |_, cx| session.update(cx, |s, cx| s.disconnect(cx)),
+            move |_, cx| db.update(cx, |db, cx| db.disconnect_all(&id, cx)),
             window,
             cx,
         );
@@ -829,5 +825,61 @@ mod tests {
         f.wait(connected);
         fast.read_with(f.cx, |s, _| assert_eq!(s.last().unwrap().sql, "select 2"));
         db.read_with(f.cx, |db, _| assert_eq!(db.query_text(&second), "select 2"));
+    }
+
+    /// A second tab, not shown, with an open transaction.
+    fn hidden_transaction(f: &mut Fixture) -> [Entity<DbSession>; 2] {
+        f.shown();
+        f.wait(connected);
+        let (db, id, first) = (f.db.clone(), f.id.clone(), f.tab());
+        let hidden = db.update(f.cx, |db, cx| {
+            let tab = db.add_tab(&id, cx).unwrap();
+            db.activate_tab(&first, cx);
+            db.session(&tab, cx).unwrap()
+        });
+        hidden.update(f.cx, |s, cx| s.run_now("begin".into(), 0, cx));
+        let started = Instant::now();
+        while hidden.read_with(f.cx, |s, _| s.tx() == TxState::None) {
+            f.draw();
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        [f.session(), hidden]
+    }
+
+    #[gpui::test]
+    fn disconnect_and_delete_cover_every_tab(cx: &mut TestAppContext) {
+        let mut f = open(cx, "");
+        let sessions = hidden_transaction(&mut f);
+        let (view, id) = (f.view.clone(), f.id.clone());
+        let disconnected = |f: &mut Fixture| {
+            sessions.iter().all(|s| {
+                s.read_with(f.cx, |s, _| matches!(s.conn(), ConnState::Disconnected))
+            })
+        };
+
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.disconnect(window, cx)));
+        f.draw();
+        assert!(f.dialog_open());
+        f.click("confirm-ok");
+        assert!(disconnected(&mut f));
+
+        sessions[1].update(f.cx, |s, cx| s.run_now("begin".into(), 0, cx));
+        let started = Instant::now();
+        while sessions[1].read_with(f.cx, |s, _| s.tx() == TxState::None) {
+            f.draw();
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        f.cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.has_open_transaction(&id, cx));
+                v.confirm_delete(id.clone(), window, cx);
+            })
+        });
+        f.draw();
+        f.click("confirm-ok");
+        assert!(disconnected(&mut f));
+        f.db.read_with(f.cx, |db, _| assert!(db.connections().is_empty()));
     }
 }

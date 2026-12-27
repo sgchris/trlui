@@ -5,13 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Task};
 use trlui_core::TrluiPaths;
 use trlui_core::ids::{ConnectionId, TabId};
 use trlui_db::model::{ConnectionConfig, Password, Target, TxState};
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
-use super::session::{Activity, DbSession};
+use super::session::{Activity, ConnState, DbSession, SchemaChanged};
 use crate::shell::save::SaveSequencer;
 use crate::shell::toast::{Toast, ToastKind};
 
@@ -324,6 +324,12 @@ impl DbState {
         if self.quitting {
             session.update(cx, |s, cx| s.shutdown(cx));
         }
+        // The sender reloads by itself; its siblings are told here.
+        cx.subscribe(&session, |db, sender, _: &SchemaChanged, cx| {
+            let id = sender.read(cx).config().id.clone();
+            db.reload_schemas_but(&id, Some(sender.entity_id()), cx);
+        })
+        .detach();
         self.sessions.insert(tab.clone(), session.clone());
         Some(session)
     }
@@ -338,6 +344,49 @@ impl DbState {
             .iter()
             .filter_map(|tab| self.existing_session(tab))
             .collect()
+    }
+
+    /// The best state of the connection's tabs: connected, then connecting,
+    /// then failed, then disconnected.
+    pub fn conn_state(&self, id: &ConnectionId, cx: &App) -> ConnState {
+        let rank = |conn: &ConnState| match conn {
+            ConnState::Connected(_) => 3,
+            ConnState::Connecting => 2,
+            ConnState::Failed(_) => 1,
+            ConnState::Disconnected => 0,
+        };
+        self.sessions_of(id)
+            .iter()
+            .map(|s| s.read(cx).conn().clone())
+            .max_by_key(rank)
+            .unwrap_or(ConnState::Disconnected)
+    }
+
+    /// Reload the suggestions of every connected tab.
+    pub fn reload_schemas(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+        self.reload_schemas_but(id, None, cx);
+    }
+
+    fn reload_schemas_but(
+        &mut self,
+        id: &ConnectionId,
+        but: Option<EntityId>,
+        cx: &mut Context<Self>,
+    ) {
+        for session in self.sessions_of(id) {
+            if Some(session.entity_id()) != but
+                && matches!(session.read(cx).conn(), ConnState::Connected(_))
+            {
+                session.update(cx, |s, cx| s.reload_schema(cx));
+            }
+        }
+    }
+
+    /// Disconnect every tab of the connection.
+    pub fn disconnect_all(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+        for session in self.sessions_of(id) {
+            session.update(cx, |s, cx| s.disconnect(cx));
+        }
     }
 
     /// Close one tab's connection, stopping what it runs.
@@ -461,7 +510,8 @@ impl DbState {
         self.schedule_save(cx);
     }
 
-    /// Remember a login typed after a rejection. The open session is kept.
+    /// Remember a login typed after a rejection. Open sessions are kept; those
+    /// not connected use it next.
     pub fn set_login(
         &mut self,
         id: &ConnectionId,
@@ -475,10 +525,16 @@ impl DbState {
         }
         let found = self.file.connections.iter_mut().find(|c| &c.id == id);
         if let Some(Target::Postgres(pg)) = found.map(|c| &mut c.target) {
-            pg.username = username;
-            pg.password = password;
+            pg.username = username.clone();
+            pg.password = password.clone();
             pg.save_password = save_password;
             self.changed(cx);
+            for session in self.sessions_of(id) {
+                let conn = session.read(cx).conn();
+                if !matches!(conn, ConnState::Connected(_) | ConnState::Connecting) {
+                    session.update(cx, |s, _| s.use_login(username.clone(), password.clone()));
+                }
+            }
         }
     }
 
@@ -678,13 +734,15 @@ fn sort(connections: &mut [ConnectionConfig]) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use gpui::{Entity, TestAppContext};
     use trlui_core::TrluiPaths;
+    use trlui_db::model::{DbError, ErrorKind, ServerInfo};
     use trlui_db::store;
 
     use super::*;
+    use crate::database::session::ConnState;
     use crate::database::test_support::{postgres, sqlite, tab};
 
     fn paths(dir: &tempfile::TempDir) -> TrluiPaths {
@@ -999,5 +1057,96 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(store::load_query(&paths, &tab(&c)).unwrap(), "two");
+    }
+
+    /// A connection with two tabs, each with its session.
+    fn two_sessions(
+        cx: &mut TestAppContext,
+        dir: &tempfile::TempDir,
+        busy_timeout_secs: u16,
+    ) -> (Entity<DbState>, ConnectionId, [Entity<DbSession>; 2]) {
+        // SQLite works on its own thread.
+        cx.executor().allow_parking();
+        let db = open(cx, &paths(dir));
+        let mut c = sqlite("a", dir.path().join("a.db"));
+        if let Target::Sqlite(lite) = &mut c.target {
+            lite.busy_timeout_secs = busy_timeout_secs;
+        }
+        let sessions = db.update(cx, |db, cx| {
+            db.save_connection(c.clone(), cx);
+            let tabs = add_tabs(db, &c.id, 1, cx);
+            [0, 1].map(|i| db.session(&tabs[i], cx).unwrap())
+        });
+        (db, c.id, sessions)
+    }
+
+    fn wait(cx: &mut TestAppContext, s: &Entity<DbSession>, done: impl Fn(&DbSession) -> bool) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if s.read_with(cx, |s, _| done(s)) {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn run(cx: &mut TestAppContext, s: &Entity<DbSession>, sql: &str) {
+        s.update(cx, |s, cx| s.run_now(sql.into(), 0, cx));
+        wait(cx, s, |s| {
+            matches!(s.activity(), Activity::Idle) && s.last().is_some_and(|r| r.sql == sql)
+        });
+    }
+
+    #[gpui::test]
+    fn a_schema_change_reaches_the_other_tabs(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_db, _, [one, two]) = two_sessions(cx, &dir, 5);
+        run(cx, &one, "select 1");
+        run(cx, &two, "select 1");
+        two.read_with(cx, |s, _| assert!(s.schema().tables.is_empty()));
+        run(cx, &one, "create table t (x)");
+        wait(cx, &two, |s| s.schema().tables.iter().any(|t| t.name == "t"));
+    }
+
+    #[gpui::test]
+    fn a_lock_in_one_tab_is_an_error_in_the_other(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_db, _, [one, two]) = two_sessions(cx, &dir, 1);
+        run(cx, &one, "create table t (x)");
+        run(cx, &two, "select 1");
+        run(cx, &one, "begin immediate");
+        run(cx, &two, "insert into t values (1)");
+        two.read_with(cx, |s, _| {
+            let error = s.last().unwrap().result.as_ref().unwrap_err();
+            assert!(error.message.contains("locked"), "{error}");
+        });
+        run(cx, &two, "select 2");
+        two.read_with(cx, |s, _| assert!(s.last().unwrap().result.is_ok()));
+    }
+
+    #[gpui::test]
+    fn the_list_shows_the_best_state(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, id, [one, two]) = two_sessions(cx, &dir, 5);
+        let failed = || ConnState::Failed(DbError::new(ErrorKind::Connect, "no"));
+        let connected = || {
+            ConnState::Connected(ServerInfo {
+                version: "3".into(),
+                elapsed: Duration::ZERO,
+            })
+        };
+        let state = |cx: &mut TestAppContext| db.read_with(cx, |db, cx| db.conn_state(&id, cx));
+        one.update(cx, |s, _| s.conn = failed());
+        assert_eq!(state(cx), failed());
+        two.update(cx, |s, _| s.conn = connected());
+        assert_eq!(state(cx), connected());
+        two.update(cx, |s, _| s.conn = ConnState::Connecting);
+        assert_eq!(state(cx), ConnState::Connecting);
+        two.update(cx, |s, _| s.conn = ConnState::Disconnected);
+        assert_eq!(state(cx), failed());
+        one.update(cx, |s, _| s.conn = ConnState::Disconnected);
+        assert_eq!(state(cx), ConnState::Disconnected);
     }
 }
