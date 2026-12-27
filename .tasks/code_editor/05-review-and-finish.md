@@ -23,6 +23,7 @@ By hand, in a scratch clone. Each must end with no text lost, or with a question
 - [ ] Delete the shown worktree from AI Sessions, with a dirty file.
 - [ ] Rename and delete a folder holding a dirty file, in the tree and in a terminal.
 - [ ] Save to a read-only file, and to a file held open by another program (Windows).
+- [ ] Close all with three dirty files: Cancel, Don't save, and Save all with one of them read-only.
 - [ ] Quit with dirty files; end the process while a save runs: the file is the old or the new one, never half.
 - [ ] Replace in files, then Undo. `git status` is clean.
 
@@ -37,12 +38,15 @@ Release build; a repository of at least 50,000 files. Write the numbers here. A 
 | Open a 200 KB file | 100 ms | |
 | Longest frame typing in a 1 MB file | 16 ms | |
 | First search results | 200 ms | |
+| Switching tabs with 50 open | next frame | |
+| Starting with 50 tabs remembered | same as with 1 | |
 | Memory with 10 files open and the index built | under 150 MB more | |
 | Idle, folder open | 0 % CPU | |
 
 ### 5. Look at it
 - [ ] Screenshots of: the tree with a file open, each empty state, name editing with an error, quick open, search with replace, the change bar, each dialog. Put them next to AI Sessions and Database and go through `.claude/rules/ui-style.md` line by line.
-- [ ] Narrow window (minimum size), 150 % scaling, long names, a 12-level deep tree, 30 open files.
+- [ ] Narrow window (minimum size), 150 % scaling, long names, a 12-level deep tree.
+- [ ] 50 open files, several with the same name and some unsaved: scroll, reorder, the overflow menu, each close command, `Ctrl+Tab` through all of them, quit and start again.
 - [ ] Everything works with the keyboard alone, and the focus is always visible.
 - [ ] One file of every language in the index: sensible colours, right comment marker.
 - [ ] AI Sessions and Database are unchanged, including the SQL editor's quotes and suggestions and code blocks in the chat.

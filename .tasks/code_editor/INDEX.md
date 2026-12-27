@@ -69,13 +69,13 @@ To keep it that way:
 
 ## Decisions
 
-Items marked **[Default]** are choices made for the owner while planning. Change them here before the task that uses them starts.
+Items marked **[Default]** are choices made for the owner while planning. Change them here before the task that uses them starts. Items marked **[Decided]** were confirmed by the owner on 2026-12-27.
 
 1. **Which folder.** The tab shows one folder at a time. The selector lists every worktree known to AI Sessions, by project, plus recent folders and **Open folder…**. The first time, it opens the worktree selected in AI Sessions; afterwards, the last folder used. **[Default]**
-2. **Several files can be open**, shown as a row of file tabs. Each keeps its own text, caret, scroll and undo. **[Default]**
-3. **Saving is explicit** (`Ctrl+S`). A dot marks unsaved files. Closing one, or quitting, asks first. **[Default]**
+2. **Several files can be open**, shown as a row of file tabs. Each keeps its own text, caret, scroll and undo. The row must stay easy to use with 50 files open; the rules are in [C3](./03-editor.md#many-tabs). **[Decided]**
+3. **Saving is explicit:** `Ctrl+S` / `Cmd+S`, and `Ctrl+Shift+S` / `Cmd+Shift+S` for all files. No autosave. A dot marks unsaved files. Closing one, or quitting, asks first. **[Decided]**
 4. **Files change under the editor**, because Claude edits the same worktree. An unedited file reloads by itself and keeps the caret. An edited one shows a bar with **Reload** and **Keep mine**. A save never overwrites a change the user hasn't been told about.
-5. **Delete moves to the recycle bin**, after a confirmation. If the bin isn't available, nothing is deleted and the error says so. **[Default]**
+5. **Delete moves to the recycle bin**, after a confirmation. If the bin isn't available, nothing is deleted and the error says so. The two project rules that forbid an editor and deleting folders are changed in C1, step 8. **[Decided]**
 6. **Suggestions are simple:** the language's keywords and words from open files of that language. No language servers.
 7. **Tree shows everything** except `.git`. Quick open and search skip what `.gitignore` skips.
 8. **Text is UTF-8.** Other files show "This file can't be shown as text" with **Open in default app**. A BOM and the line endings are kept exactly.
@@ -144,9 +144,10 @@ Measured in C5 on a release build and a repository of at least 50,000 files (gen
 
 | Key | Action | From |
 | :--- | :--- | :---: |
-| `Mod+S`, `Mod+Alt+S` | Save, save all | C3 |
+| `Mod+S`, `Mod+Shift+S` | Save, save all | C3 |
 | `Mod+W` | Close the file; with none open it does what it does today | C3 |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next, previous file | C3 |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next, previous file tab, in the order shown | C3 |
+| `Mod+Shift+T` | Open the last closed file again | C3 |
 | `Mod+/` | Comment or uncomment lines | C3 |
 | `Alt+Up/Down` | Move lines | C3 |
 | `Mod+Shift+D`, `Mod+Shift+K` | Duplicate, delete lines | C3 |
@@ -174,4 +175,5 @@ Read in the sources of `gpui-component` 1.1.0 and `gpui-base` 1.1.0, or tried in
 - With no selection, the component's copy and cut do nothing.
 - `Cmd+Shift+F` is bound to Replace by the component on macOS, so it must be rebound at `CodeEditor > Input`.
 - `notify` opens watched folders on Windows with delete sharing, so a watched folder should be deletable. C2 proves it.
+- `TabBar` has an overflow menu (`menu`), `max_width`, `track_scroll`, `on_reorder` and a menu per tab (`context_menu`). It scrolls to a tab only when that tab is clicked, so every other way of switching must scroll by itself.
 - `trash` 5.4.2 resolves, but its description now says it is unmaintained. It is pinned and called from one function, so it can be replaced.
