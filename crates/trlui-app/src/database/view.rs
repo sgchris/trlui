@@ -176,7 +176,7 @@ impl DatabaseView {
         let request = session.update(cx, |s, cx| s.request_run(&text, caret, cx));
         if let RunRequest::Confirm {
             sql,
-            start,
+            source,
             question,
             destructive,
         } = request
@@ -193,7 +193,7 @@ impl DatabaseView {
                 },
                 sql.clone().into(),
                 move |_, cx| {
-                    session.update(cx, |s, cx| s.run_now(sql.clone(), start, cx));
+                    session.update(cx, |s, cx| s.run_now(sql.clone(), source.clone(), cx));
                 },
                 window,
                 cx,

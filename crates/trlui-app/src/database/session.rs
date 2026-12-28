@@ -15,6 +15,7 @@ use trlui_db::model::{
 };
 use trlui_db::sql::classify::classify;
 use trlui_db::sql::statements::{AtCaret, at_caret};
+use trlui_db::sql::variables::{Filled, SourceMap, fill};
 
 pub use super::export::{ExportFormat, ExportPlan, export_plan, suggested_file_name};
 use super::export::{is_open_database, sink};
@@ -62,7 +63,7 @@ pub enum Activity {
 #[derive(Debug, Clone)]
 pub struct Ran {
     /// Where `sql` began in the editor's text.
-    pub sql_start: usize,
+    pub source: SourceMap,
     pub sql: String,
     pub result: Result<Arc<RunReport>, DbError>,
 }
@@ -72,17 +73,17 @@ pub enum RunRequest {
     Started,
     Confirm {
         sql: String,
-        start: usize,
+        source: SourceMap,
         question: String,
         /// Drops, empties or changes every row.
         destructive: bool,
     },
-    Refused(&'static str),
+    Refused(String),
 }
 
 struct Query {
     sql: String,
-    start: usize,
+    source: SourceMap,
 }
 
 /// A download that ended, well or not.
@@ -253,8 +254,10 @@ impl DbSession {
             AtCaret::Definition => return self.refuse(DEFINITION, cx),
             AtCaret::Nothing => return self.refuse(NO_QUERY, cx),
         };
-        let start = statement.sql.start;
-        let sql = text[statement.sql].to_string();
+        let Filled { sql, source } = match fill(text, &statement, self.config.dialect()) {
+            Ok(filled) => filled,
+            Err(why) => return self.refuse(why.to_string(), cx),
+        };
         let class = classify(&sql, self.config.dialect());
         if class.writes || class.destructive.is_some() {
             cx.notify();
@@ -265,17 +268,22 @@ impl DbSession {
             );
             return RunRequest::Confirm {
                 sql,
-                start,
+                source,
                 question,
                 destructive,
             };
         }
-        self.run_now(sql, start, cx);
+        self.run_now(sql, source, cx);
         RunRequest::Started
     }
 
     /// Run `sql`, connecting first if needed.
-    pub fn run_now(&mut self, sql: String, start: usize, cx: &mut Context<Self>) {
+    pub fn run_now(
+        &mut self,
+        sql: String,
+        source: impl Into<SourceMap>,
+        cx: &mut Context<Self>,
+    ) {
         if self.closing || !matches!(self.activity, Activity::Idle) {
             return;
         }
@@ -284,7 +292,8 @@ impl DbSession {
             since: Instant::now(),
             stopping: false,
         };
-        self.waiting = Some(Query { sql, start });
+        let source = source.into();
+        self.waiting = Some(Query { sql, source });
         match self.conn {
             ConnState::Connected(_) => self.advance(cx),
             ConnState::Connecting => {}
@@ -582,8 +591,9 @@ impl DbSession {
         self.start_connect(cx);
     }
 
-    fn refuse(&mut self, why: &'static str, cx: &mut Context<Self>) -> RunRequest {
-        self.message = Some(why.into());
+    fn refuse(&mut self, why: impl Into<String>, cx: &mut Context<Self>) -> RunRequest {
+        let why = why.into();
+        self.message = Some(why.clone().into());
         cx.notify();
         RunRequest::Refused(why)
     }
@@ -735,7 +745,7 @@ impl DbSession {
         let lost = matches!(&result, Err(e) if e.kind == ErrorKind::ConnectionLost);
         self.message = None;
         self.last = Some(Ran {
-            sql_start: query.start,
+            source: query.source,
             sql: query.sql,
             result,
         });
@@ -873,15 +883,63 @@ mod tests {
             assert!(matches!(s.activity(), Activity::Running { .. }));
             assert_eq!(
                 s.request_run("select 1", 0, cx),
-                RunRequest::Refused("A query is already running.")
+                RunRequest::Refused(BUSY.into())
             );
         });
         wait(cx, &s, idle);
         assert_eq!(rows(cx, &s), 2);
         s.read_with(cx, |s, _| {
             assert!(matches!(s.conn(), ConnState::Connected(_)));
-            assert_eq!(s.last().unwrap().sql_start, 10);
+            assert_eq!(s.last().unwrap().source.offset(0), 10);
         });
+    }
+
+    #[gpui::test]
+    fn variables_are_filled_in(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        let text = "n := 2 -- rows\n\nselect 1 where 2 = {{n}}";
+        assert_eq!(
+            s.update(cx, |s, cx| s.request_run(text, text.len(), cx)),
+            RunRequest::Started
+        );
+        wait(cx, &s, idle);
+        assert_eq!(rows(cx, &s), 1);
+        s.read_with(cx, |s, _| {
+            assert_eq!(s.last().unwrap().sql, "select 1 where 2 = 2")
+        });
+    }
+
+    #[gpui::test]
+    fn a_missing_variable_runs_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        run(cx, &s, "select 1");
+        for text in [
+            "select {{x}}",
+            "select 'a {{x}}'",
+            "delete from t where id = {{x}}",
+        ] {
+            let why = "`x` is not defined above this query.";
+            s.update(cx, |s, cx| {
+                assert_eq!(s.request_run(text, 0, cx), RunRequest::Refused(why.into()));
+                assert_eq!(s.message(), Some(why));
+                assert!(matches!(s.activity(), Activity::Idle));
+                assert_eq!(s.last().unwrap().sql, "select 1");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_write_check_sees_the_values(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(cx, &dir, "a");
+        let text = "w := delete from t\n\n{{w}}";
+        let asked = s.update(cx, |s, cx| s.request_run(text, text.len(), cx));
+        assert!(
+            matches!(&asked, RunRequest::Confirm { sql, destructive: true, .. } if sql == "delete from t"),
+            "{asked:?}"
+        );
     }
 
     #[gpui::test]
@@ -893,13 +951,13 @@ mod tests {
             let between = "select 1\n\nselect 2";
             assert_eq!(
                 s.request_run("select 1\n \nselect 2", 9, cx),
-                RunRequest::Refused(BETWEEN_TWO)
+                RunRequest::Refused(BETWEEN_TWO.into())
             );
             assert_eq!(s.message(), Some(BETWEEN_TWO));
-            assert_eq!(s.request_run("", 0, cx), RunRequest::Refused(NO_QUERY));
+            assert_eq!(s.request_run("", 0, cx), RunRequest::Refused(NO_QUERY.into()));
             assert_eq!(
                 s.request_run("a := 1\nselect {{a}}", 0, cx),
-                RunRequest::Refused(DEFINITION)
+                RunRequest::Refused(DEFINITION.into())
             );
             assert_eq!(s.message(), Some(DEFINITION));
             assert_eq!(s.last().unwrap().sql, "select 1");
@@ -918,7 +976,7 @@ mod tests {
         let asked = s.update(cx, |s, cx| s.request_run("delete from t", 0, cx));
         let RunRequest::Confirm {
             sql,
-            start,
+            source,
             question,
             destructive: true,
         } = asked
@@ -929,7 +987,7 @@ mod tests {
         cx.run_until_parked();
         run(cx, &s, "select x from t");
         assert_eq!(rows(cx, &s), 1);
-        s.update(cx, |s, cx| s.run_now(sql, start, cx));
+        s.update(cx, |s, cx| s.run_now(sql, source, cx));
         wait(cx, &s, idle);
         run(cx, &s, "select x from t");
         assert_eq!(rows(cx, &s), 0);

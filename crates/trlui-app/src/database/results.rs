@@ -15,6 +15,7 @@ use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::table::TableState;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use trlui_db::model::{DbError, Outcome, RunReport};
+use trlui_db::sql::variables::SourceMap;
 use trlui_db::store::DbUi;
 
 use super::grid::{GridDelegate, grid};
@@ -69,6 +70,22 @@ pub struct ResultsView {
 }
 
 impl EventEmitter<ResultsEvent> for ResultsView {}
+
+/// Where an error at `position` in the sent SQL is: the editor offset, and the
+/// line and column to show.
+fn error_place(
+    editor: Option<&str>,
+    sql: &str,
+    source: &SourceMap,
+    position: usize,
+) -> (usize, usize, usize) {
+    let offset = source.offset(position);
+    let (line, column) = match editor {
+        Some(text) => line_column(text, offset),
+        None => line_column(sql, position),
+    };
+    (offset, line, column)
+}
 
 /// The line and column of byte `offset`, both counted from 1.
 fn line_column(text: &str, offset: usize) -> (usize, usize) {
@@ -520,11 +537,9 @@ impl ResultsView {
         match ran.result.clone() {
             Err(error) => {
                 let link = error.position.map(|position| {
-                    let offset = ran.sql_start + position;
-                    let (line, column) = match &self.editor {
-                        Some(editor) => line_column(&editor.read(cx).value(), offset),
-                        None => line_column(&ran.sql, position),
-                    };
+                    let editor = self.editor.as_ref().map(|e| e.read(cx).value());
+                    let (offset, line, column) =
+                        error_place(editor.as_deref(), &ran.sql, &ran.source, position);
                     h_flex().child(
                         Button::new("error-position")
                             .link()
@@ -585,6 +600,9 @@ mod tests {
 
     use gpui::{Entity, TestAppContext};
 
+    use trlui_db::sql::statements::split;
+    use trlui_db::sql::variables::fill;
+
     use super::*;
     use crate::database::test_support::sqlite;
 
@@ -625,6 +643,24 @@ mod tests {
         run(cx, "select nope from t");
         assert!(cx.debug_bounds("query-error").is_some());
         assert!(cx.debug_bounds("header-some_column").is_none());
+    }
+
+    #[test]
+    fn an_error_after_a_filled_value_points_into_the_editor() {
+        let t = "c := 'a much longer value'\nselect {{c}},\n  oops";
+        let d = trlui_db::Dialect::Postgres;
+        let query = split(t, d).pop().unwrap();
+        let filled = fill(t, &query, d).unwrap();
+        let position = filled.sql.find("oops").unwrap();
+        assert_eq!(
+            error_place(Some(t), &filled.sql, &filled.source, position),
+            (t.find("oops").unwrap(), 3, 3)
+        );
+        // Without the editor the place is read from the query as sent.
+        assert_eq!(
+            error_place(None, &filled.sql, &filled.source, position),
+            (t.find("oops").unwrap(), 2, 3)
+        );
     }
 
     struct Grid<'a> {
