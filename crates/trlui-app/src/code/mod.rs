@@ -28,6 +28,8 @@ fn name_of(path: &std::path::Path) -> String {
 }
 
 #[cfg(test)]
+mod bench_tests;
+#[cfg(test)]
 mod documents_tests;
 #[cfg(test)]
 mod editor_tests;
