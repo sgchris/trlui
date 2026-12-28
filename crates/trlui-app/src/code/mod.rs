@@ -1,9 +1,11 @@
 //! The Code tab: everything it needs, and nothing from the other screens.
 
 mod grammars;
+mod name_input;
 pub mod screen;
 pub mod state;
 pub mod top_bar;
+pub mod tree_view;
 pub mod view;
 pub mod worktrees;
 

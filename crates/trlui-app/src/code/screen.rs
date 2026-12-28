@@ -28,6 +28,7 @@ impl CodeScreen {
     ) -> Self {
         super::grammars::install();
         super::top_bar::bind_keys(cx);
+        super::tree_view::bind_keys(cx);
         let state = cx.new(|cx| CodeState::new(paths, source, cx));
         let view = {
             let state = state.clone();

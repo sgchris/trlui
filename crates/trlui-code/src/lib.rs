@@ -1,5 +1,8 @@
 //! Headless core of the Code tab. No UI dependencies.
 
 pub mod file;
+pub mod fs_ops;
 pub mod language;
 pub mod store;
+pub mod tree;
+pub mod watch;

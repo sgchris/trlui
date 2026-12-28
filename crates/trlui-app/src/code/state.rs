@@ -151,15 +151,12 @@ impl CodeState {
         }
     }
 
-    // The tree and the editor will keep their state here.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn memory(&self) -> Option<&WorktreeMemory> {
         let path = &self.selected.as_ref()?.path;
         self.config.worktrees.iter().find(|m| &m.path == path)
     }
 
     /// Change what is remembered about the chosen worktree.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn remember(&mut self, change: impl FnOnce(&mut WorktreeMemory), cx: &mut Context<Self>) {
         let Some(path) = self.selected.as_ref().map(|w| w.path.clone()) else {
             return;

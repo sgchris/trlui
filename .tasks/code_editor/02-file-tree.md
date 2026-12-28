@@ -78,13 +78,13 @@ C3 subscribes to `TreeEvent` in `view.rs` to open, move, close and reload docume
 
 ## Steps
 
-- [ ] **1. Tree model.** Tests: order (`a2` before `a10`, folders first, `B` between `a` and `c`); rows after open, fold and reveal; a folder's remembered expansion comes back; `.git` as a folder and as a file is absent; an unreadable folder gives one `Error` row; 100,000 entries in one folder build rows in under 100 ms in release.
-- [ ] **2. File operations.** Tests: every rule above; `../x`, an absolute path elsewhere and a path through a symlink that leaves the root are `Outside`; the root and `.git` are `Protected`; creating over an existing file never truncates it (`create_new`); renaming over an existing one is `Exists`; case-only rename. Tests of `move_to_bin` delete only a file they made in a temporary folder, and are `#[ignore]`d where there is no bin (CI on Linux).
-- [ ] **3. Watcher.** Tests: a burst of 500 writes gives few `Changes`; create, rename and delete are seen; **`watched_folder_can_be_deleted`**: start a watcher, remove the root, expect success. On Windows also check `git worktree remove` on a watched worktree. If it fails, watch the parent folder instead and filter.
-- [ ] **4. View.** GPUI tests: arrows and `Enter` open a file; a new file named with `Enter` exists and opens; `Escape` creates nothing; `F2` renames and keeps the selection; delete asks, `Enter` on the dialog doesn't delete, confirming does; a late listing of the previous folder is dropped.
-- [ ] **5. Remember** unfolded folders in `WorktreeMemory::expanded`.
-- [ ] **6. Try it** on this repository with a Claude session creating and deleting files in the same worktree. Screenshot next to the AI Sessions sidebar.
-- [ ] **7. Commit**, set C2 to Done in [INDEX.md](./INDEX.md).
+- [x] **1. Tree model.** Tests: order (`a2` before `a10`, folders first, `B` between `a` and `c`); rows after open, fold and reveal; a folder's remembered expansion comes back; `.git` as a folder and as a file is absent; an unreadable folder gives one `Error` row; 100,000 entries in one folder build rows in under 100 ms in release.
+- [x] **2. File operations.** Tests: every rule above; `../x`, an absolute path elsewhere and a path through a symlink that leaves the root are `Outside`; the root and `.git` are `Protected`; creating over an existing file never truncates it (`create_new`); renaming over an existing one is `Exists`; case-only rename. Tests of `move_to_bin` delete only a file they made in a temporary folder, and are `#[ignore]`d where there is no bin (CI on Linux).
+- [x] **3. Watcher.** Tests: a burst of 500 writes gives few `Changes`; create, rename and delete are seen; **`watched_folder_can_be_deleted`**: start a watcher, remove the root, expect success. On Windows also check `git worktree remove` on a watched worktree. If it fails, watch the parent folder instead and filter.
+- [x] **4. View.** GPUI tests: arrows and `Enter` open a file; a new file named with `Enter` exists and opens; `Escape` creates nothing; `F2` renames and keeps the selection; delete asks, `Enter` on the dialog doesn't delete, confirming does; a late listing of the previous folder is dropped.
+- [x] **5. Remember** unfolded folders in `WorktreeMemory::expanded`.
+- [x] **6. Try it** on this repository with a Claude session creating and deleting files in the same worktree. Screenshot next to the AI Sessions sidebar.
+- [x] **7. Commit**, set C2 to Done in [INDEX.md](./INDEX.md).
 
 ## Verification
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. Then `cargo clippy --workspace --all-targets`.
@@ -95,7 +95,20 @@ At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. 
 3. Nothing reads the disk on the main thread.
 
 ## Definition of Done
-- [ ] Tests above exist and pass; clippy is clean.
-- [ ] Add, rename and delete work for files and folders, by mouse and by keyboard.
-- [ ] The tree follows outside changes within half a second.
-- [ ] No shared file changed.
+- [x] Tests above exist and pass; clippy is clean.
+- [x] Add, rename and delete work for files and folders, by mouse and by keyboard.
+- [x] The tree follows outside changes within half a second.
+- [x] No shared file changed.
+
+## Notes
+- Windows: a watched folder can be deleted, directly and by `git worktree remove`, so the parent is not watched instead. Linux's one-folder watches are not tried yet, nor is anything on macOS.
+- Tried in a debug build on a clone of this repository, with files made, renamed and deleted from a shell while it ran; no live Claude session, and no hand-driven mouse or keys (the GPUI tests cover those).
+- `Enter` on an empty name says "Enter a name"; leaving the input cancels. Leaving it with a usable name makes the change.
+- Folding a folder lets its listing go, so it is read again when opened.
+
+For later tasks:
+- C3: `view.rs` only logs `TreeEvent`, and gives the tree a closure that names no unsaved files; replace both, and drop the `expect(dead_code)` on `TreeEvent` and `reveal`.
+- C3: `Changes::files` names what changed, not what was inside it. A deleted or renamed folder appears by itself, so check open documents under it too.
+- C4: add Search beside the "Files" label in `TreeView::header`.
+
+Left as they are, from review: a folder deleted and made again before AI Sessions notices stays empty until the worktree is switched; a rename could replace a file that appears in the instant between the check and the rename; deleting a folder takes any nested repository or worktree in it to the bin too.

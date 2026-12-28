@@ -1,5 +1,8 @@
 //! Everything below the title bar while the Code tab is shown.
 
+use std::path::Path;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
@@ -9,6 +12,7 @@ use gpui_component::{WindowExt as _, v_flex};
 
 use super::state::{CodeEvent, CodeState};
 use super::top_bar::TopBar;
+use super::tree_view::{TreeEvent, TreeView};
 use crate::theme::{color, tokens};
 
 const SIDEBAR_MIN: f32 = 200.0;
@@ -17,10 +21,11 @@ const SIDEBAR_MAX: f32 = 520.0;
 pub struct CodeView {
     state: Entity<CodeState>,
     top_bar: Entity<TopBar>,
+    tree: Entity<TreeView>,
     split: Entity<ResizableState>,
     /// Keeps actions dispatching through this view when nothing else is focused.
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// A centred, muted message in place of content.
@@ -45,12 +50,20 @@ impl CodeView {
             }
         });
         let top_bar = cx.new(|cx| TopBar::new(state.clone(), window, cx));
+        // Nothing is edited yet, so nothing is unsaved.
+        let unsaved = Rc::new(|_: &Path, _: &App| Vec::new());
+        let tree = cx.new(|cx| TreeView::new(state.clone(), unsaved, window, cx));
+        // The editor will open and follow files from these.
+        let tree_events = cx.subscribe(&tree, |_, _, event: &TreeEvent, _| {
+            tracing::debug!(?event, "file tree");
+        });
         Self {
             state,
             top_bar,
+            tree,
             split: cx.new(|_| ResizableState::default()),
             focus: cx.focus_handle(),
-            _subscriptions: [observe, events],
+            _subscriptions: [observe, events, tree_events],
         }
     }
 
@@ -60,7 +73,7 @@ impl CodeView {
 
     /// The file tree and the search.
     fn sidebar_body(&mut self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+        Some(self.tree.clone().into_any_element())
     }
 
     /// The row of open files and the breadcrumb.
@@ -153,8 +166,6 @@ impl Render for CodeView {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use gpui::{TestAppContext, VisualTestContext};
     use trlui_core::TrluiPaths;
 

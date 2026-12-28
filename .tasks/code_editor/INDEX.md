@@ -9,7 +9,7 @@ This file holds the decisions every task shares. Each task file is a complete pl
 | Done | ID | Task | Depends on | Status |
 | :---: | :--- | :--- | :--- | :--- |
 | [x] | **C1** | [Foundation: crate, empty Code tab, worktree selector, all shared-file edits](./01-foundation.md) | — | Done |
-| [ ] | **C2** | [File tree sidebar](./02-file-tree.md) | C1 | Not Started |
+| [x] | **C2** | [File tree sidebar](./02-file-tree.md) | C1 | Done |
 | [ ] | **C3** | [Editor](./03-editor.md) | C1 | Not Started |
 | [ ] | **C4** | [Quick open, find and replace in files](./04-quick-open-and-search.md) | C2, C3 | Not Started |
 | [ ] | **C5** | [Review, performance, polish and release](./05-review-and-finish.md) | C4 | Not Started |
