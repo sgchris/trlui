@@ -2,6 +2,8 @@
 
 A third window tab, **Code**: a file tree on the left, an editor on the right, quick open, and find and replace in files. Fast, and quiet enough to look like it was always there.
 
+The tab is built. What it does is specified in [`.foundation/trlui_code_editor_specification.md`](../../.foundation/trlui_code_editor_specification.md), which wins over this plan.
+
 This file holds the decisions every task shares. Each task file is a complete plan of its own. Where a task and this file disagree, this file wins.
 
 ## Tasks
@@ -12,7 +14,7 @@ This file holds the decisions every task shares. Each task file is a complete pl
 | [x] | **C2** | [File tree sidebar](./02-file-tree.md) | C1 | Done |
 | [x] | **C3** | [Editor](./03-editor.md) | C1 | Done |
 | [x] | **C4** | [Quick open, find and replace in files](./04-quick-open-and-search.md) | C2, C3 | Done |
-| [ ] | **C5** | [Review, performance, polish and release](./05-review-and-finish.md) | C4 | Not Started |
+| [x] | **C5** | [Review, performance, polish and release](./05-review-and-finish.md) | C4 | Done |
 
 **Why five.** Each task ends with something usable and testable, and each has one kind of difficulty: plumbing, file operations, editing, searching, judging the whole. Fewer would mix file deletion with editor work in one review. More would cut the editor into pieces that can't be tried by hand. C2 and C3 own different files and can run in parallel after C1, but one after the other is simpler and is the default.
 

@@ -7,8 +7,9 @@ Trlui is a minimal native (GPUI) desktop wrapper for Git worktrees, Claude Code 
 1. **Spec:** [`.foundation/trlui_technical_specification.md`](.foundation/trlui_technical_specification.md) (Rev 2)
 2. **Plan:** [`.foundation/trlui_implementation_plan.md`](.foundation/trlui_implementation_plan.md)
 3. **Database spec:** [`.foundation/trlui_database_client_specification.md`](.foundation/trlui_database_client_specification.md) (the Database tab; wins over the spec there)
-4. **Tasks:** [`.tasks/INDEX.md`](.tasks/INDEX.md) and the numbered task files under `.tasks/`
-5. **Code tab:** [`.tasks/code_editor/INDEX.md`](.tasks/code_editor/INDEX.md) (its decisions, tasks and statuses)
+4. **Code tab spec:** [`.foundation/trlui_code_editor_specification.md`](.foundation/trlui_code_editor_specification.md) (the Code tab; wins over the spec there)
+5. **Tasks:** [`.tasks/INDEX.md`](.tasks/INDEX.md) and the numbered task files under `.tasks/`
+6. **Code tab tasks:** [`.tasks/code_editor/INDEX.md`](.tasks/code_editor/INDEX.md) (its plan and statuses)
 
 Implement from the active task file. Do not invent features outside the spec. If the task and spec disagree, follow the spec and note the mismatch.
 
