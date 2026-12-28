@@ -120,7 +120,8 @@ impl SearchView {
                     b.opacity(0.0)
                         .group_hover(group.clone(), |b| b.opacity(1.0))
                 })
-                .child(button)
+                // Not reached by `Tab` while it can't be seen.
+                .child(button.tab_stop(selected))
         };
         let button = |id: &'static str, name: IconName, tip: &'static str| {
             Button::new((id, index))

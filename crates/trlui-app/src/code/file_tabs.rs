@@ -144,6 +144,8 @@ impl FileTabs {
                 .xsmall()
                 .icon(IconName::X)
                 .tooltip("Close")
+                // Only the one that shows: `Mod+W` closes the rest.
+                .tab_stop(active && !dirty)
                 .w(px(MARK))
                 .h(px(MARK))
                 .on_click(cx.listener(move |this, _, window, cx| {

@@ -430,3 +430,26 @@ fn a_replacement_under_way_is_said_and_asked_about_on_quitting(cx: &mut TestAppC
     let code = f.view.clone();
     f.cx.update(|_, cx| assert!(!code.read(cx).is_replacing(cx)));
 }
+
+#[gpui::test]
+fn tab_never_lands_on_a_button_that_is_not_shown(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    let search = view(&mut f);
+    // No row is selected or pointed at, so no row shows its buttons.
+    for tabs in 1..16 {
+        f.cx.update(|window, cx| {
+            let query = search.read(cx).query().clone();
+            query.update(cx, |query, cx| query.focus(window, cx));
+        });
+        f.draw();
+        for _ in 0..tabs {
+            f.press("tab");
+        }
+        f.enter();
+        if !f.shows("code-search") {
+            f.click("code-show-search");
+        }
+        assert_eq!(listed(&mut f).len(), 3, "a hidden button, {tabs} tabs on");
+    }
+}
