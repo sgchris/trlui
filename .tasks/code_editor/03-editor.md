@@ -130,12 +130,12 @@ Built on the component's `TabBar`.
 
 ## Steps
 
-- [ ] **1. `edit.rs`.** Table tests for each function with carets drawn in the text (`|`), including: several cursors, two on one line, the first and last line, a last line without a line break, tabs, `é` and emoji, an empty file. Property: applying `edits` gives valid text and every selection lies on a character boundary.
-- [ ] **2. `complete.rs`.** Tests for the order above, PHP `$name`, Scala keywords, non-ASCII words, the 50 limit; 1 MB indexed in under 50 ms in release.
-- [ ] **3. Documents.** GPUI tests with temporary files: open, edit, save; dirty clears on undo; `late_load_does_not_take_over`; typing during a save; **`save_never_overwrites_an_outside_change`**; a clean file reloads and keeps the caret on its line; a dirty one shows the bar; own saves cause no reload; rename of a parent folder moves the document; CRLF file with one edited line differs in that line only.
-- [ ] **4. Editor and keys.** GPUI tests press the real keys: `Mod+/`, `Alt+Down`, `Mod+D` twice then typing, `Mod+S`, `Mod+Shift+S` with two dirty files and one clean, `Mod+W` with and without a file, line copy. One test each that a command is a single undo step.
-- [ ] **5. Suggestions.** GPUI tests as in `database/completion.rs`: `Enter` accepts when the list is open and makes a new line when it isn't.
-- [ ] **6. Tabs, bars, dialog.** Tests, with 50 files open in a narrow window where it matters:
+- [x] **1. `edit.rs`.** Table tests for each function with carets drawn in the text (`|`), including: several cursors, two on one line, the first and last line, a last line without a line break, tabs, `é` and emoji, an empty file. Property: applying `edits` gives valid text and every selection lies on a character boundary.
+- [x] **2. `complete.rs`.** Tests for the order above, PHP `$name`, Scala keywords, non-ASCII words, the 50 limit; 1 MB indexed in under 50 ms in release.
+- [x] **3. Documents.** GPUI tests with temporary files: open, edit, save; dirty clears on undo; `late_load_does_not_take_over`; typing during a save; **`save_never_overwrites_an_outside_change`**; a clean file reloads and keeps the caret on its line; a dirty one shows the bar; own saves cause no reload; rename of a parent folder moves the document; CRLF file with one edited line differs in that line only.
+- [x] **4. Editor and keys.** GPUI tests press the real keys: `Mod+/`, `Alt+Down`, `Mod+D` twice then typing, `Mod+S`, `Mod+Shift+S` with two dirty files and one clean, `Mod+W` with and without a file, line copy. One test each that a command is a single undo step.
+- [x] **5. Suggestions.** GPUI tests as in `database/completion.rs`: `Enter` accepts when the list is open and makes a new line when it isn't.
+- [x] **6. Tabs, bars, dialog.** Tests, with 50 files open in a narrow window where it matters:
   - `active_tab_is_brought_into_view` for `Ctrl+Tab`, `Documents::open` and closing a neighbour; scrolling away by hand isn't undone by a redraw.
   - The overflow menu appears only when needed and lists all 50.
   - The same file by two spellings gives one tab.
@@ -147,9 +147,9 @@ Built on the component's `TabBar`.
   - 50 restored tabs load one file.
   - Two worktrees with the same file: edits, tabs and undo stay apart; switching there and back keeps an unsaved edit; `unfinished_work` counts it while hidden; a deleted worktree offers no save and creates no folder.
   - `Enter` in the close dialog saves, `Escape` cancels. The quit question lists unsaved files.
-- [ ] **7. Wire** `TreeEvent` to `Documents` in `view.rs`, and remember open files, caret and scroll.
-- [ ] **8. Try it:** one real file each of Python, Go, Java, Scala, PHP, TypeScript, Rust, HTML and SQL. Check colours, comments, indentation after `:` and `{`, and auto-close. In Rust and Scala, `'` starts lifetimes and symbols: turn off its auto-close there with `set_language_config`. Then let Claude edit an open file, clean and dirty. Screenshots.
-- [ ] **9. Commit**, set C3 to Done in [INDEX.md](./INDEX.md).
+- [x] **7. Wire** `TreeEvent` to `Documents` in `view.rs`, and remember open files, caret and scroll.
+- [x] **8. Try it:** one real file each of Python, Go, Java, Scala, PHP, TypeScript, Rust, HTML and SQL. Check colours, comments, indentation after `:` and `{`, and auto-close. In Rust and Scala, `'` starts lifetimes and symbols: turn off its auto-close there with `set_language_config`. Then let Claude edit an open file, clean and dirty. Screenshots.
+- [x] **9. Commit**, set C3 to Done in [INDEX.md](./INDEX.md).
 
 ## Verification
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. Then `cargo clippy --workspace --all-targets`.
@@ -160,8 +160,8 @@ At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`. 
 3. No `text.to_string()` on the main thread per keystroke for large files.
 
 ## Definition of Done
-- [ ] Tests above exist and pass; clippy is clean.
-- [ ] Every C3 key in the index works.
-- [ ] With 50 files open, any of them is reached in two actions and the active tab is never out of sight after switching.
-- [ ] Editing and saving this repository's own CRLF files shows only the intended lines in `git diff`.
-- [ ] No shared file changed.
+- [x] Tests above exist and pass; clippy is clean.
+- [x] Every C3 key in the index works.
+- [x] With 50 files open, any of them is reached in two actions and the active tab is never out of sight after switching.
+- [x] Editing and saving this repository's own CRLF files shows only the intended lines in `git diff`.
+- [x] No shared file changed.
