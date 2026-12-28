@@ -366,6 +366,8 @@ mod tests {
             gpui_component::init(cx);
             cx.set_reduce_motion(true);
         });
+        // The app state looks for git on real threads.
+        cx.executor().allow_parking();
         let paths = TrluiPaths::from_base(base.to_path_buf());
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| gpui::Empty);

@@ -497,6 +497,8 @@ mod tests {
 
     #[gpui::test]
     fn focused_terminal_takes_keys_before_app_bindings(cx: &mut TestAppContext) {
+        // The shell runs on real threads.
+        cx.executor().allow_parking();
         let tmp = tempfile::tempdir().unwrap();
         let paths = TrluiPaths::from_base(tmp.path().to_path_buf());
         let hits = Rc::new(Cell::new(0));
