@@ -15,6 +15,8 @@ use super::state::CodeState;
 
 /// How often a first build hands over what it has.
 const PROGRESS: Duration = Duration::from_millis(200);
+/// The least pause between two walks.
+const PAUSE: Duration = Duration::from_secs(2);
 /// A change to one of these changes what is skipped.
 const IGNORE_FILES: [&str; 2] = [".gitignore", ".ignore"];
 
@@ -25,6 +27,11 @@ pub struct Indexer {
     updating: bool,
     /// Build once more when the running build is done.
     again: bool,
+    /// Goes up with every walk; an update begun before one is out of date.
+    builds: u64,
+    /// The pause after a walk, so that a storm of changes walks once more,
+    /// not once each.
+    cooling: Option<Task<()>>,
     /// Changes not yet taken in.
     changed: BTreeSet<PathBuf>,
     /// Set when another root is chosen; what runs for this one stops.
@@ -50,6 +57,8 @@ impl Indexer {
             building: false,
             updating: false,
             again: false,
+            builds: 0,
+            cooling: None,
             changed: BTreeSet::new(),
             cancel: Arc::default(),
             progress: None,
@@ -77,6 +86,12 @@ impl Indexer {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    /// How many walks have been started.
+    #[cfg(test)]
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
     fn follow(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
         if root == self.root {
             return;
@@ -88,6 +103,7 @@ impl Indexer {
         self.building = false;
         self.updating = false;
         self.again = false;
+        self.cooling = None;
         self.changed.clear();
         self.progress = None;
         self.rebuild(cx);
@@ -99,13 +115,16 @@ impl Indexer {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if self.building {
+        if self.building || self.cooling.is_some() {
             self.again = true;
             return;
         }
         self.building = true;
+        self.builds += 1;
         // What changed before now will be found by the walk.
         self.changed.clear();
+        self.again = false;
+        let started = cx.background_executor().now();
         let cancel = self.cancel.clone();
         let found: Arc<Mutex<Vec<Box<str>>>> = Arc::default();
         let walked = {
@@ -150,16 +169,29 @@ impl Indexer {
                 this.building = false;
                 this.progress = None;
                 this.index = Arc::new(index);
-                if std::mem::take(&mut this.again) {
-                    this.rebuild(cx);
-                } else {
-                    this.update_changed(cx);
-                }
+                let pause = cx.background_executor().now() - started;
+                this.cool(PAUSE.max(pause * 5), cx);
+                this.update_changed(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Walk again only after a while, if it is still asked for.
+    fn cool(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        let pause = cx.background_executor().timer(pause);
+        self.cooling = Some(cx.spawn(async move |this, cx| {
+            pause.await;
+            this.update(cx, |this, cx| {
+                this.cooling = None;
+                if this.again {
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Follow what the watcher saw.
@@ -188,7 +220,7 @@ impl Indexer {
         }
         self.updating = true;
         let changed = std::mem::take(&mut self.changed);
-        let (old, cancel) = (self.index.clone(), self.cancel.clone());
+        let (old, cancel, builds) = (self.index.clone(), self.cancel.clone(), self.builds);
         let updated = {
             let cancel = cancel.clone();
             cx.background_spawn(async move {
@@ -205,7 +237,7 @@ impl Indexer {
                 }
                 this.updating = false;
                 // A rebuild started meanwhile knows better.
-                if !this.building
+                if this.builds == builds
                     && let Some(index) = index
                 {
                     this.index = Arc::new(index);

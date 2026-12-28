@@ -224,6 +224,15 @@ pub fn update(
             stale[at] = true;
         }
     };
+    // Where case doesn't count, two changed paths that differ in nothing else
+    // are one renamed: neither says what is still there under the other.
+    let mut spellings: HashMap<String, usize> = HashMap::new();
+    let fold = cfg!(any(windows, target_os = "macos"));
+    if fold {
+        for rel in changed.iter().filter_map(|path| relative(root, path)) {
+            *spellings.entry(rel.to_lowercase()).or_default() += 1;
+        }
+    }
     for path in changed {
         let Some(rel) = relative(root, path) else {
             continue;
@@ -237,7 +246,8 @@ pub fn update(
             stale[under(&index.files, &prefix)].fill(true);
             continue;
         };
-        if metadata.is_dir() && wanted.listed.contains(&rel) {
+        let renamed = fold && spellings.get(&rel.to_lowercase()).is_some_and(|&n| n > 1);
+        if metadata.is_dir() && wanted.listed.contains(&rel) && !renamed {
             wanted.known.insert(rel.clone());
             let range = under(&index.files, &prefix);
             let mut gone: HashMap<&str, bool> = HashMap::new();
@@ -587,6 +597,20 @@ mod tests {
         let dir = tree();
         let index = build(dir.path(), &AtomicBool::new(true));
         assert!(index.files.is_empty());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_folder_renamed_in_case_only_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "src/deep/x.rs", "");
+        let mut index = build(root, &AtomicBool::new(false));
+        fs::rename(root.join("src"), root.join("Src")).unwrap();
+        let changed = [root.join("src"), root.join("Src")].into();
+        update(&mut index, root, &changed, &AtomicBool::new(false));
+        let files: Vec<&str> = index.files.iter().map(|f| &**f).collect();
+        assert_eq!(files, ["Src/deep/x.rs"]);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gpui::Focusable as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle,
@@ -114,7 +115,9 @@ impl QuickOpen {
                 // Nothing of the other worktree stays.
                 root = now;
                 this.rows.clear();
-                this.close(true, window, cx);
+                // The focus may have gone elsewhere, such as to another tab.
+                let held = this.input.read(cx).focus_handle(cx).is_focused(window);
+                this.close(held, window, cx);
             } else if this.open {
                 // The recent files don't come from the list.
                 if !parse_query(&this.input.read(cx).value()).pattern.is_empty() {
@@ -212,6 +215,11 @@ impl QuickOpen {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn indexer(&self) -> &Entity<Indexer> {
+        &self.indexer
     }
 
     /// The recent files, without the one shown.

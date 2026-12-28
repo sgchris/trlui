@@ -1,11 +1,13 @@
 //! Quick open, driven by the keys.
 
 use std::fs;
+use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, point, px};
 use trlui_code::watch::Changes;
 
 use super::editor_tests::{Fixture, open};
+use super::test_support::worktree;
 
 const FILES: [(&str, &str); 4] = [
     ("a.rs", "one\ntwo\nthree\nfour\n"),
@@ -176,4 +178,54 @@ fn a_letter_typed_and_taken_back_leaves_the_text_that_is_there(cx: &mut TestAppC
     f.draw();
     f.enter();
     assert_eq!(f.active().as_deref(), Some("b.rs"));
+}
+
+#[gpui::test]
+fn a_box_left_behind_does_not_take_the_focus(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    let other = f.root.with_file_name("two");
+    fs::create_dir_all(&other).unwrap();
+    f.source.change(f.cx, |list| {
+        list.push(worktree("p", "two", other.to_str().unwrap()));
+    });
+    f.draw();
+    // Opened from the tree, then the focus goes elsewhere.
+    let tree =
+        f.cx.update(|_, cx| f.view.read(cx).tree().read(cx).focus_handle());
+    f.cx.update(|window, cx| window.focus(&tree, cx));
+    f.draw();
+    f.command("p");
+    let view = f.cx.update(|_, cx| f.view.read(cx).focus_handle(cx));
+    f.cx.update(|window, cx| window.focus(&view, cx));
+    f.draw();
+    let state = f.cx.update(|_, cx| f.view.read(cx).state().clone());
+    f.cx.update(|_, cx| state.update(cx, |s, cx| s.select(&other, cx)));
+    f.draw();
+    assert!(f.cx.update(|window, _| view.is_focused(window)));
+}
+
+#[gpui::test]
+fn a_storm_of_changes_walks_the_tree_once_more_not_once_each(cx: &mut TestAppContext) {
+    let f = open(cx, &FILES);
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    let indexer = f.cx.update(|_, cx| quick.read(cx).indexer().clone());
+    let before = f.cx.update(|_, cx| indexer.read(cx).builds());
+    for _ in 0..10 {
+        f.cx.update(|_, cx| {
+            let changes = Changes {
+                everything: true,
+                ..Default::default()
+            };
+            indexer.update(cx, |i, cx| i.disk_changed(&changes, cx));
+        });
+        f.cx.executor().advance_clock(Duration::from_millis(150));
+        f.cx.run_until_parked();
+    }
+    let during = f.cx.update(|_, cx| indexer.read(cx).builds()) - before;
+    assert!(during <= 2, "{during} walks");
+    // And what was asked for last is still walked.
+    f.cx.executor().advance_clock(Duration::from_secs(10));
+    f.cx.run_until_parked();
+    let after = f.cx.update(|_, cx| indexer.read(cx).builds()) - before;
+    assert!(after > during || during == 2);
 }

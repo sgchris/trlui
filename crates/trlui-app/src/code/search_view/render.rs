@@ -434,6 +434,11 @@ impl Render for SearchView {
             .on_action(cx.listener(|this, _: &SelectUp, window, cx| this.step(false, window, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, window, cx| this.step(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenResult, window, cx| {
+                // On a button of the panel `Enter` presses it.
+                if !this.focus.is_focused(window) {
+                    cx.propagate();
+                    return;
+                }
                 if let Some(row) = this.selected {
                     this.activate(row, true, window, cx);
                 }

@@ -206,8 +206,8 @@ pub fn save_bytes(path: &Path, bytes: &[u8], expected: Option<&Stamp>) -> Result
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
-    // Windows can't replace such a file, and it shouldn't be changed anyway.
-    if cfg!(windows) && permissions.as_ref().is_some_and(|p| p.readonly()) {
+    // Renaming over it would get round the flag (and Windows can't).
+    if permissions.as_ref().is_some_and(|p| p.readonly()) {
         return Err(
             io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only").into(),
         );
@@ -260,19 +260,41 @@ fn replace(
             }
         }
         Err(e) if is_held(&e) => {
-            let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
-            // The file is now empty, so `tmp` may be the only whole copy.
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|e| keep(tmp, path, e))?;
+            return in_place(path, tmp, |file| {
+                file.write_all(bytes).and_then(|()| file.sync_all())
+            });
         }
         Err(e) => return Err(e.into()),
     }
     Ok(())
 }
 
-/// Set `tmp` aside where no later save will touch it, and say where it is.
-fn keep(tmp: &Path, path: &Path, error: io::Error) -> io::Error {
+/// Write into the file itself. A whole copy, `tmp`, is first set aside where no
+/// later save removes it, as the file is cut to nothing while this runs.
+fn in_place(
+    path: &Path,
+    tmp: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<(), SaveError> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let kept = set_aside(tmp, path);
+    match file.set_len(0).and_then(|()| write(&mut file)) {
+        Ok(()) => {
+            if let Err(e) = fs::remove_file(&kept) {
+                tracing::warn!("couldn't delete {}: {e}", kept.display());
+            }
+            Ok(())
+        }
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("{e}. Your text was kept in {}", kept.display()),
+        )
+        .into()),
+    }
+}
+
+/// Rename `tmp` to a name of its own beside `path`, and say where it is now.
+fn set_aside(tmp: &Path, path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut kept = path.with_file_name(format!(".{name}.trlui-recovered"));
     let mut n = 1;
@@ -280,15 +302,10 @@ fn keep(tmp: &Path, path: &Path, error: io::Error) -> io::Error {
         kept = path.with_file_name(format!(".{name}.trlui-recovered-{n}"));
         n += 1;
     }
-    // Under its own name it would be deleted on the way out.
-    let kept = match fs::rename(tmp, &kept) {
+    match fs::rename(tmp, &kept) {
         Ok(()) => kept,
         Err(_) => tmp.to_path_buf(),
-    };
-    io::Error::new(
-        error.kind(),
-        format!("{error}. Your text was kept in {}", kept.display()),
-    )
+    }
 }
 
 /// Another program has the file open in a way that forbids renaming over it.
@@ -460,9 +477,8 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
-    // On Windows it clears the one read-only flag; the lint is about Unix.
+    // On Unix this lets anyone write, which a temporary file can bear.
     #[allow(clippy::permissions_set_readonly_false)]
     fn a_read_only_file_is_not_overwritten() {
         let (dir, path) = file(b"a\n");
@@ -509,6 +525,24 @@ mod tests {
         assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
         assert_eq!(fs::read(&path).unwrap(), b"b\n");
         assert_eq!(names(&dir), ["a.txt"]);
+    }
+
+    #[test]
+    fn a_write_in_place_keeps_a_whole_copy_that_no_later_save_removes() {
+        let (dir, path) = file(b"a\n");
+        let tmp = dir.path().join(".a.txt.trlui-tmp");
+        fs::write(&tmp, "whole text\n").unwrap();
+        let mut during = Vec::new();
+        // As if the process ended while the file was being written.
+        let written = in_place(&path, &tmp, |_| {
+            during = names(&dir);
+            Err(io::Error::other("ended"))
+        });
+        assert!(written.is_err());
+        assert_eq!(during, [".a.txt.trlui-recovered", "a.txt"]);
+        edit(&path, |_| "b\n".into());
+        let kept = dir.path().join(".a.txt.trlui-recovered");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "whole text\n");
     }
 
     #[test]

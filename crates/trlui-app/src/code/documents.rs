@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -108,6 +108,23 @@ fn read(path: &Path) -> Loaded {
         indent,
         words,
     }
+}
+
+/// The part of `old` to replace, and with what, to make it `new`. Neither end
+/// of the part is inside a character or a CRLF pair.
+fn middle<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(start) || old[..start].ends_with('\r') {
+        start -= 1;
+    }
+    let most = a.len().min(b.len()) - start;
+    let tails = a.iter().rev().zip(b.iter().rev());
+    let mut end = tails.take(most).take_while(|(x, y)| x == y).count();
+    while !old.is_char_boundary(old.len() - end) || old[old.len() - end..].starts_with('\n') {
+        end -= 1;
+    }
+    (start..old.len() - end, &new[start..new.len() - end])
 }
 
 /// Without `.` and with the separators of this system.
@@ -232,6 +249,12 @@ impl Documents {
         Some(editor.read(cx).value().to_string())
     }
 
+    /// Whether the file's text is in an editor.
+    pub fn is_loaded(&self, path: &Path, cx: &App) -> bool {
+        let doc = self.docs.get(path);
+        doc.is_some_and(|doc| doc.read(cx).editor.is_some())
+    }
+
     /// The open files whose text isn't what is on disk, with that text.
     pub fn differing_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
         self.order()
@@ -345,7 +368,14 @@ impl Documents {
         let state = self.state.read(cx);
         let memory = state.memory().cloned().unwrap_or_default();
         let mut tabs = Tabs::default();
-        for open in &memory.open {
+        // `code.json` is read from disk: nothing in it leads outside.
+        let inside = |path: &Path| {
+            !path.as_os_str().is_empty()
+                && path
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+        };
+        for open in memory.open.iter().filter(|open| inside(&open.path)) {
             let path = normalized(&root.join(&open.path));
             if tabs.order.contains(&path) {
                 continue;
@@ -356,11 +386,12 @@ impl Documents {
                 .or_insert_with(|| cx.new(|_| Document::new(path.clone(), position)));
             tabs.order.push(path);
         }
-        let active = memory.active.map(|a| normalized(&root.join(a)));
+        let active = memory.active.filter(|a| inside(a));
+        let active = active.map(|a| normalized(&root.join(a)));
         tabs.active = active
             .filter(|a| tabs.order.contains(a))
             .or_else(|| tabs.order.first().cloned());
-        for recent in &memory.recent {
+        for recent in memory.recent.iter().filter(|p| inside(p)) {
             let path = normalized(&root.join(recent));
             if !tabs.recent.contains(&path) {
                 tabs.recent.push(path);
@@ -568,10 +599,17 @@ impl Documents {
     /// The next or previous tab, wrapping around.
     pub fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.order();
-        let Some(at) = order.iter().position(|p| Some(p.as_path()) == self.active_path()) else {
+        let Some(at) = order
+            .iter()
+            .position(|p| Some(p.as_path()) == self.active_path())
+        else {
             return;
         };
-        let next = if forward { at + 1 } else { at + order.len() - 1 };
+        let next = if forward {
+            at + 1
+        } else {
+            at + order.len() - 1
+        };
         let path = order[next % order.len()].clone();
         self.show(path, true, window, cx);
     }
@@ -651,12 +689,19 @@ impl Documents {
             let path = path.clone();
             cx.background_spawn(async move { read(&path) })
         };
+        let revision = doc.read(cx).revision;
         let window = self.window;
         cx.spawn(async move |this, cx| {
             let loaded = reading.await;
             window
                 .update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| this.loaded(doc, path, loaded, window, cx))
+                    this.update(cx, |this, cx| {
+                        // Unless it was let go meanwhile: then another is on its way.
+                        let renamed = doc.read(cx).path != path;
+                        if renamed || doc.read(cx).revision == revision {
+                            this.loaded(doc, path, loaded, window, cx)
+                        }
+                    })
                 })
                 .ok();
         })
@@ -899,6 +944,13 @@ impl Documents {
             return;
         };
         if doc.read(cx).editor.is_none() {
+            // It may be readable now.
+            if matches!(doc.read(cx).content, Content::Failed(_))
+                && self.active_path() == Some(&path)
+            {
+                doc.update(cx, |doc, _| doc.content = Content::Idle);
+                self.load(path, cx);
+            }
             return;
         }
         // While it is being written, what is on disk says nothing.
@@ -950,6 +1002,14 @@ impl Documents {
         };
         match found {
             Ok(file) if file.stamp == saved => self.set_disk(doc, DiskState::Same, None, cx),
+            Ok(file) if !dirty && (file.stamp.len > FULL_LIMIT) != doc.read(cx).large => {
+                // Colours and words go by size, so it is opened afresh.
+                doc.update(cx, |doc, cx| {
+                    doc.unload(cx);
+                    cx.notify();
+                });
+                self.load(path, cx);
+            }
             Ok(file) if !dirty => self.replace(doc, file, window, cx),
             Ok(file) => self.set_disk(doc, DiskState::Changed, Some(file), cx),
             Err(LoadError::Missing) if dirty => self.set_disk(doc, DiskState::Deleted, None, cx),
@@ -1027,9 +1087,15 @@ impl Documents {
             doc.restore_scroll = Some(line);
             cx.notify();
         });
+        // Only what differs, so that undo doesn't keep both texts whole.
+        let (range, with) = middle(&old, &file.text);
+        let with = with.to_string();
         editor.update(cx, |editor, cx| {
-            editor.replace_all(file.text, window, cx);
+            editor.begin_undo_group();
+            editor.set_selected_range(range, cx);
+            editor.replace(with, window, cx);
             editor.set_selected_range(caret..caret, cx);
+            editor.end_undo_group();
         });
         cx.emit(DocumentsEvent::DirtyChanged);
         cx.notify();
@@ -1041,15 +1107,35 @@ impl Documents {
             return;
         };
         let path = doc.read(cx).path.clone();
-        let reading = cx.background_spawn(async move { file::load(&path) });
+        if let Some(saving) = doc.read(cx).saving.clone() {
+            cx.spawn(async move |this, cx| {
+                saving.recv().await.ok();
+                this.update(cx, |this, cx| this.reload(&path, cx)).ok();
+            })
+            .detach();
+            return;
+        }
+        let revision = doc.read(cx).revision;
+        let reading = {
+            let path = path.clone();
+            cx.background_spawn(async move { file::load(&path) })
+        };
         let window = self.window;
         cx.spawn(async move |this, cx| {
             let found = reading.await;
             window
                 .update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| match found {
-                        Ok(file) => this.replace(&doc, file, window, cx),
-                        Err(e) => this.found(&doc, Err(e), window, cx),
+                    this.update(cx, |this, cx| {
+                        if this.docs.get(&path) != Some(&doc) {
+                            return;
+                        }
+                        if doc.read(cx).revision != revision || doc.read(cx).saving.is_some() {
+                            return this.reload(&path, cx);
+                        }
+                        match found {
+                            Ok(file) => this.replace(&doc, file, window, cx),
+                            Err(e) => this.found(&doc, Err(e), window, cx),
+                        }
                     })
                 })
                 .ok();
@@ -1116,9 +1202,16 @@ impl Documents {
         };
         // A copy of the rope is cheap; its text is made in the background.
         let text = editor.read(cx).text().clone();
-        let (eol, was_crlf, bom, expected) = {
+        // Forced, it writes over what the user has been told about, no more.
+        let (eol, was_crlf, bom, expected, absent) = {
             let doc = doc.read(cx);
-            (doc.eol, doc.was_crlf, doc.bom, (!force).then_some(doc.saved))
+            let expected = match (force, doc.disk, &doc.theirs) {
+                (true, DiskState::Changed, Some(theirs)) => Some(theirs.stamp),
+                (true, DiskState::Changed, None) | (true, DiskState::Deleted, _) => None,
+                _ => Some(doc.saved),
+            };
+            let absent = force && doc.disk == DiskState::Deleted;
+            (doc.eol, doc.was_crlf, doc.bom, expected, absent)
         };
         let (done, saving) = smol::channel::bounded::<()>(1);
         doc.update(cx, |doc, _| doc.saving = Some(saving));
@@ -1128,6 +1221,10 @@ impl Documents {
                 // A deleted worktree's folder is never made again.
                 if !root.is_dir() {
                     return None;
+                }
+                // Made again since the user was told it was deleted.
+                if absent && std::fs::symlink_metadata(&path).is_ok() {
+                    return Some(Err(SaveError::ChangedOnDisk));
                 }
                 let text = text.to_string();
                 // Undone to before the change that mixed them, the text is
@@ -1309,7 +1406,10 @@ impl Documents {
     /// Close tabs of the shown set, asking once when any of them is unsaved.
     pub fn close(&mut self, which: Close, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.order().to_vec();
-        let at = |path: &Path| self.spelt(path).and_then(|p| order.iter().position(|o| *o == p));
+        let at = |path: &Path| {
+            self.spelt(path)
+                .and_then(|p| order.iter().position(|o| *o == p))
+        };
         let targets: Vec<PathBuf> = match &which {
             Close::One(path) => at(path).map(|i| order[i].clone()).into_iter().collect(),
             Close::Others(path) => match at(path) {
@@ -1320,9 +1420,7 @@ impl Documents {
                     .collect(),
                 None => Vec::new(),
             },
-            Close::ToTheRight(path) => {
-                at(path).map_or_else(Vec::new, |i| order[i + 1..].to_vec())
-            }
+            Close::ToTheRight(path) => at(path).map_or_else(Vec::new, |i| order[i + 1..].to_vec()),
             Close::Saved => order
                 .iter()
                 .filter(|p| self.docs.get(*p).is_some_and(|d| !d.read(cx).dirty))
@@ -1350,7 +1448,7 @@ impl Documents {
             bars::ask_discard(&names.join(", "), discard_all, window, cx);
             return;
         }
-        let all = targets.clone();
+        let (all, named) = (targets.clone(), dirty.clone());
         close_dialog::open(
             &names,
             move |window, cx| {
@@ -1362,7 +1460,13 @@ impl Documents {
             move |window, cx| {
                 discard
                     .update(cx, |this, cx| {
-                        this.remove(&targets, true, window, cx);
+                        // One that was edited after the question stays.
+                        let unasked = |p: &PathBuf| {
+                            !named.contains(p) && this.docs.get(p).is_some_and(|d| d.read(cx).dirty)
+                        };
+                        let closing: Vec<PathBuf> =
+                            targets.iter().filter(|p| !unasked(p)).cloned().collect();
+                        this.remove(&closing, true, window, cx);
                     })
                     .ok();
             },
@@ -1401,9 +1505,8 @@ impl Documents {
                             cx.emit(not_saved(&kept));
                         }
                         // Typing goes on while the files are written.
-                        let edited = |p: &PathBuf| {
-                            this.docs.get(p).is_some_and(|d| d.read(cx).dirty)
-                        };
+                        let edited =
+                            |p: &PathBuf| this.docs.get(p).is_some_and(|d| d.read(cx).dirty);
                         let closing: Vec<PathBuf> = targets
                             .into_iter()
                             .filter(|p| !kept.contains(p) && !edited(p))
@@ -1521,7 +1624,11 @@ impl Documents {
             .collect();
         // Recent files that are no longer open move too.
         for tabs in self.sets.values_mut() {
-            for path in tabs.recent.iter_mut().filter(|p| !self.docs.contains_key(*p)) {
+            for path in tabs
+                .recent
+                .iter_mut()
+                .filter(|p| !self.docs.contains_key(*p))
+            {
                 if let Some(rest) = below(path, from) {
                     *path = if rest.as_os_str().is_empty() {
                         normalized(to)
@@ -1616,11 +1723,15 @@ impl Documents {
 
     /// Something changed on disk: look at the open files it may concern.
     pub fn disk_changed(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        // Folded once: a burst can name thousands of paths.
+        let fold =
+            |path: &Path| -> PathBuf { path.components().map(|c| folded(c.as_os_str())).collect() };
+        let changed: HashSet<PathBuf> = changes.files.iter().map(|f| fold(f)).collect();
         let concerned: Vec<PathBuf> = self
             .docs
             .keys()
             .filter(|path| {
-                changes.everything || changes.files.iter().any(|f| below(path, f).is_some())
+                changes.everything || fold(path).ancestors().any(|at| changed.contains(at))
             })
             .cloned()
             .collect();

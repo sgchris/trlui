@@ -180,8 +180,7 @@ impl CodeState {
     /// The tab is on screen, so its worktree is now the last one used.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         // Never used before: take what AI Sessions has selected now, not at the start.
-        if self.tentative
-            && self.config.worktree.is_none()
+        if self.config.worktree.is_none()
             && let Some(worktree) = self.pick(cx)
         {
             let before = self.key();
@@ -602,6 +601,17 @@ mod tests {
         assert_eq!(selected(&state, cx).as_deref(), Some("/c"));
         pass(cx);
         assert_eq!(f.saved().worktree, Some("/c".into()));
+    }
+
+    #[gpui::test]
+    fn a_first_opening_after_a_while_takes_what_is_current_then(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/a"));
+        let state = f.open(cx);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        f.source.set_current(cx, "/c");
+        state.update(cx, |s, cx| s.shown(cx));
+        assert_eq!(selected(&state, cx).as_deref(), Some("/c"));
     }
 
     #[gpui::test]

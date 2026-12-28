@@ -2,6 +2,7 @@
 //! worktree.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -116,6 +117,13 @@ fn search_files(
             break;
         }
         let again = search::search_file(root, &path, matcher, text.as_deref());
+        // Held by another program for a moment: what was listed still stands.
+        if again.is_none()
+            && text.is_none()
+            && std::fs::File::open(&path).is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+        {
+            continue;
+        }
         found.insert(path, again);
     }
     found
@@ -138,6 +146,8 @@ enum Row {
 struct At {
     path: PathBuf,
     line: u32,
+    /// Where the file was listed, for when it no longer is.
+    file: usize,
     /// Which match of the line.
     nth: usize,
 }
@@ -186,7 +196,6 @@ pub struct SearchView {
     /// There are more matches than are listed.
     cut: bool,
     error: Option<SharedString>,
-    left_files: HashSet<PathBuf>,
     /// By the line's text, which stays when lines above it change.
     left_lines: HashSet<(PathBuf, String)>,
     /// Goes up with every search; what an earlier one finds is dropped.
@@ -272,7 +281,6 @@ impl SearchView {
             searching: false,
             cut: false,
             error: None,
-            left_files: HashSet::new(),
             left_lines: HashSet::new(),
             generation: 0,
             cancel: Arc::default(),
@@ -294,6 +302,10 @@ impl SearchView {
     /// Stop whatever runs, such as before quitting.
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_replacing(&self) -> bool {
+        self.replacing.is_some()
     }
 
     /// Done when the replacement under way is.
@@ -325,7 +337,6 @@ impl SearchView {
         self.searching = false;
         self.cut = false;
         self.error = None;
-        self.left_files.clear();
         self.left_lines.clear();
         self.debounce = None;
         self.stale.clear();
@@ -593,8 +604,7 @@ impl SearchView {
     pub fn leave_out(&mut self, row: usize, cx: &mut Context<Self>) {
         match self.rows.get(row) {
             Some(&Row::File(i)) => {
-                let file = self.results.remove(i);
-                self.left_files.insert(file.matches.path);
+                self.results.remove(i);
             }
             Some(&Row::Line(i, j)) => {
                 let file = &mut self.results[i].matches;
@@ -614,6 +624,9 @@ impl SearchView {
     }
 
     pub fn status_text(&self, _cx: &App) -> String {
+        if self.replacing.is_some() {
+            return "Replacing…".into();
+        }
         if let Some(error) = &self.error {
             return error.to_string();
         }
@@ -633,6 +646,11 @@ impl SearchView {
             return "Showing the first 10,000 matches".into();
         }
         in_files(self.matches(), self.results.len())
+    }
+
+    #[cfg(test)]
+    pub fn shows_filters(&self) -> bool {
+        self.show_filters
     }
 
     #[cfg(test)]
@@ -716,6 +734,7 @@ impl SearchView {
         self.current = Some(At {
             path: path.clone(),
             line: found.line,
+            file,
             nth,
         });
         self.documents.update(cx, |documents, cx| {
@@ -743,7 +762,27 @@ impl SearchView {
                 file.path == at.path && file.lines[j].line == at.line && k == at.nth
             })
         });
+        // The one it was at is gone: go on from its place.
+        let after = self.current.as_ref().map(|at| {
+            let listed = self
+                .results
+                .iter()
+                .position(|file| file.matches.path == at.path);
+            let past = all.iter().position(|&(i, j, _)| match listed {
+                Some(file) => {
+                    i > file || (i == file && self.results[i].matches.lines[j].line >= at.line)
+                }
+                None => i >= at.file,
+            });
+            let past = past.unwrap_or(all.len());
+            if forward {
+                past % all.len()
+            } else {
+                (past + all.len() - 1) % all.len()
+            }
+        });
         let next = match now {
+            None if after.is_some() => after.unwrap_or_default(),
             None if forward => 0,
             None => all.len() - 1,
             Some(now) if forward => (now + 1) % all.len(),

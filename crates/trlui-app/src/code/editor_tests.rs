@@ -70,11 +70,7 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fi
     });
     // The watcher wakes the test from a thread of its own.
     cx.executor().allow_parking();
-    let source = FakeSource::new(
-        vec![worktree("p", "one", root.to_str().unwrap())],
-        None,
-        cx,
-    );
+    let source = FakeSource::new(vec![worktree("p", "one", root.to_str().unwrap())], None, cx);
     let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
     let mut built = None;
     let handed = Rc::new(source.clone());
@@ -175,8 +171,7 @@ impl Fixture<'_> {
 
     pub fn search_open(&mut self) -> bool {
         let state = self.state();
-        self.cx
-            .update(|_, cx| state.read(cx).search_session().open)
+        self.cx.update(|_, cx| state.read(cx).search_session().open)
     }
 
     pub fn current_match(&mut self) -> usize {
@@ -231,7 +226,8 @@ impl Fixture<'_> {
             .cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("no {selector}"));
-        self.cx.simulate_click(bounds.center(), Modifiers::default());
+        self.cx
+            .simulate_click(bounds.center(), Modifiers::default());
         self.draw();
     }
 
@@ -321,12 +317,18 @@ fn save_keys(cx: &mut TestAppContext) {
     f.open("b.rs");
     f.type_text("3");
     f.open("c.rs");
-    let untouched = fs::metadata(f.root.join("c.rs")).unwrap().modified().unwrap();
+    let untouched = fs::metadata(f.root.join("c.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
     f.command("shift-s");
     assert_eq!(f.on_disk("a.rs"), "12a\n");
     assert_eq!(f.on_disk("b.rs"), "3b\n");
     assert_eq!(
-        fs::metadata(f.root.join("c.rs")).unwrap().modified().unwrap(),
+        fs::metadata(f.root.join("c.rs"))
+            .unwrap()
+            .modified()
+            .unwrap(),
         untouched
     );
 }
@@ -586,7 +588,12 @@ fn the_bars_follow_the_file(cx: &mut TestAppContext) {
     let mut f = open(cx, &[("a.rs", "a\n"), ("bin", "a\0")]);
     assert!(!f.shows("code-status"));
     f.open("a.rs");
-    for selector in ["code-status", "code-breadcrumb", "code-file-tabs", "code-editor"] {
+    for selector in [
+        "code-status",
+        "code-breadcrumb",
+        "code-file-tabs",
+        "code-editor",
+    ] {
         assert!(f.shows(selector), "{selector}");
     }
     assert!(!f.shows("code-change-bar"));
@@ -705,7 +712,10 @@ fn scrolling_away_by_hand_sticks(cx: &mut TestAppContext) {
     });
     f.draw();
     let moved = scroll_of(&mut f);
-    assert!(moved > at_end, "the wheel scrolls sideways: {moved} {at_end}");
+    assert!(
+        moved > at_end,
+        "the wheel scrolls sideways: {moved} {at_end}"
+    );
     // Typing redraws, and the row stays where it was put.
     f.type_text("x");
     assert_eq!(scroll_of(&mut f), moved);
@@ -724,7 +734,8 @@ fn the_overflow_menu_lists_every_file(cx: &mut TestAppContext) {
     let mut f = open_many(cx);
     assert!(f.shows("code-tabs-more"));
     let view = f.view.clone();
-    let rows = f.cx.update(|_, cx| view.read(cx).file_tabs_view().read(cx).menu_rows(cx));
+    let rows =
+        f.cx.update(|_, cx| view.read(cx).file_tabs_view().read(cx).menu_rows(cx));
     assert_eq!(rows.len(), 50);
     assert!(rows[49].active);
     assert_eq!(rows[0].name, "file_number_00.rs");
@@ -821,4 +832,21 @@ fn save_anyway_makes_a_deleted_folder_again(cx: &mut TestAppContext) {
     f.command("s");
     f.click("code-bar-save-anyway");
     assert_eq!(f.on_disk("src/a.rs"), "xa\n");
+}
+
+#[gpui::test]
+fn line_keys_leave_the_document_alone_in_the_find_box(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.txt", "one\ntwo\n")]);
+    f.open("a.txt");
+    f.command("f");
+    assert!(f.search_open());
+    f.type_text("tw");
+    f.command("a");
+    f.command("x");
+    assert_eq!(f.clipboard(), "tw");
+    assert_eq!(f.text(), "one\ntwo\n");
+    f.command("shift-k");
+    f.press("alt-down");
+    f.command("/");
+    assert_eq!(f.text(), "one\ntwo\n");
 }

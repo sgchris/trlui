@@ -3,14 +3,15 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 
 use gpui::{App, AppContext as _, Context, Window};
 use trlui_code::file;
 use trlui_code::search::{self, Chosen, FileMatches, LineMatch, ReplaceReport, Replaced};
 
+use super::super::documents::DocumentsEvent;
 use super::super::replace_dialog;
 use super::{Row, SearchView, count, counted, in_files, name_of, search_files};
+use crate::shell::toast::{Toast, ToastKind};
 
 /// What was replaced in an open file.
 pub(super) struct Edited {
@@ -88,7 +89,7 @@ impl SearchView {
         let documents = self.documents.read(cx);
         let on_disk: Vec<Chosen> = files
             .iter()
-            .filter(|file| documents.text_of(&file.path, cx).is_none())
+            .filter(|file| !documents.is_loaded(&file.path, cx))
             .map(chosen)
             .collect();
         if !search::can_undo(&on_disk) {
@@ -161,8 +162,11 @@ impl SearchView {
         let undoable = search::can_undo(&on_disk);
         let written = {
             let (root, touched) = (root.clone(), files.clone());
+            let cancel = self.cancel.clone();
             cx.background_spawn(async move {
                 let report = search::replace_on_disk(&on_disk, &matcher, &with);
+                // Quitting needn't wait for the looking again.
+                drop(done);
                 // At once, so that the rows never stand for what was there
                 // before.
                 let touched = touched
@@ -172,8 +176,7 @@ impl SearchView {
                         (file.path, text)
                     })
                     .collect();
-                let again = search_files(&root, &matcher, touched, &AtomicBool::new(false));
-                drop(done);
+                let again = search_files(&root, &matcher, touched, &cancel);
                 (report, again)
             })
         };
@@ -182,10 +185,11 @@ impl SearchView {
             let (mut report, again) = written.await;
             this.update(cx, |this, cx| {
                 this.replacing = None;
+                report.skipped.append(&mut skipped);
                 if this.root.as_ref() != Some(&root) {
+                    this.tell_of_other(&report, edited.len(), cx);
                     return;
                 }
-                report.skipped.append(&mut skipped);
                 this.replaced(&files, report, edited, undoable, cx);
                 // A newer search has its own results.
                 if this.generation == generation {
@@ -197,6 +201,30 @@ impl SearchView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The worktree was switched while it was written: what happened there
+    /// would otherwise go unsaid.
+    fn tell_of_other(&self, report: &ReplaceReport, edited: usize, cx: &mut Context<Self>) {
+        let done = report.done.len() + edited;
+        let left = report.skipped.len();
+        let mut text = format!(
+            "Replaced in {} of the other worktree. It can't be undone.",
+            counted(done, "file", "files")
+        );
+        if left > 0 {
+            let were = if left == 1 { "was" } else { "were" };
+            text = format!(
+                "{text} {} {were} left alone.",
+                counted(left, "file", "files")
+            );
+        }
+        self.documents.update(cx, |_, cx| {
+            cx.emit(DocumentsEvent::Toast(Toast {
+                kind: ToastKind::Info,
+                message: text.into(),
+            }))
+        });
     }
 
     fn replaced(

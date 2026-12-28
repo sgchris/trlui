@@ -132,7 +132,7 @@ fn events(f: &Fixture) -> Vec<String> {
     f.events
         .borrow()
         .iter()
-        .filter(|e| !matches!(e, TreeEvent::Changed(_)))
+        .filter(|e| !matches!(e, TreeEvent::Changed(_) | TreeEvent::Watching))
         .map(|e| {
             let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
             match e {
@@ -141,7 +141,9 @@ fn events(f: &Fixture) -> Vec<String> {
                 }
                 TreeEvent::Renamed { from, to } => format!("renamed {} {}", name(from), name(to)),
                 TreeEvent::Deleted(path) => format!("deleted {}", name(path)),
-                TreeEvent::Changed(_) | TreeEvent::ShowSearch => unreachable!(),
+                TreeEvent::Changed(_) | TreeEvent::ShowSearch | TreeEvent::Watching => {
+                    unreachable!()
+                }
             }
         })
         .collect()
@@ -563,4 +565,75 @@ fn the_menu_renames_and_deletes(cx: &mut TestAppContext) {
     from_menu(cx, "README.md", 4);
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     assert!(f.root.join("README.md").exists());
+}
+
+#[gpui::test]
+fn switching_windows_keeps_the_name_being_typed(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    click(cx, "code-new-file");
+    typed(cx, "n");
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(!f.root.join("n").exists());
+    assert!(cx.debug_bounds("code-name").is_some());
+}
+
+#[gpui::test]
+fn scrolling_the_name_out_of_view_creates_nothing(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    for n in 0..200 {
+        fs::write(f.root.join(format!("f{n:03}")), "").unwrap();
+    }
+    until(cx, |cx| row(cx, "f000").is_some());
+    click(cx, "code-new-file");
+    typed(cx, "n");
+    let at = cx.debug_bounds("code-row-f010").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-4000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(row(cx, "f010").is_none(), "didn't scroll");
+    assert!(!f.root.join("n").exists());
+}
+
+#[gpui::test]
+fn enter_presses_a_button_of_the_header(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    keys(cx, "down");
+    for _ in 0..12 {
+        keys(cx, "tab");
+        if cx.update(|window, cx| f.view.read(cx).focus_handle().is_focused(window)) {
+            continue;
+        }
+        press_and_release(cx, "enter");
+        if cx.debug_bounds("code-name").is_some() {
+            return;
+        }
+    }
+    panic!("no button made a name input appear");
+}
+
+#[gpui::test]
+fn tab_reaches_the_tree(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.update(|window, cx| window.blur(cx));
+    let mut reached = false;
+    for _ in 0..12 {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        reached |= cx.update(|window, cx| f.view.read(cx).focus_handle().is_focused(window));
+    }
+    assert!(reached);
+}
+
+#[gpui::test]
+fn it_says_when_the_watch_has_begun(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    // Open files may have changed before then.
+    until(cx, |_| {
+        let events = f.events.borrow();
+        events.iter().any(|e| matches!(e, TreeEvent::Watching))
+    });
 }

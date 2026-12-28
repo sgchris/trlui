@@ -1,6 +1,8 @@
 //! Find and replace in files, driven by the keys and the mouse.
 
+use std::cell::RefCell;
 use std::fs;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Entity, TestAppContext};
@@ -339,4 +341,92 @@ fn many_changes_under_many_results_are_quick(cx: &mut TestAppContext) {
     f.cx.update(|_, cx| search.update(cx, |s, cx| s.disk_changed(&changes, cx)));
     let took = started.elapsed();
     assert!(took < Duration::from_millis(500), "{took:?}");
+}
+
+#[gpui::test]
+fn f4_goes_on_after_the_match_was_edited_away(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    f.click("code-search-row-1");
+    f.press("f4");
+    // The second line of a.rs with a match, both of which go.
+    let docs = f.docs.clone();
+    f.cx.update(|window, cx| docs.update(cx, |d, cx| d.focus_active(window, cx)));
+    f.select(18..25);
+    f.type_text("x");
+    wait(&mut f);
+    f.press("f4");
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+}
+
+#[gpui::test]
+fn enter_presses_a_button_of_the_panel(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    let search = view(&mut f);
+    // From the pattern, `Tab` goes over its options to the file filters.
+    for tabs in 1..8 {
+        f.cx.update(|window, cx| {
+            let query = search.read(cx).query().clone();
+            query.update(cx, |query, cx| query.focus(window, cx));
+        });
+        f.draw();
+        for _ in 0..tabs {
+            f.press("tab");
+        }
+        f.enter();
+        if f.cx.update(|_, cx| search.read(cx).shows_filters()) {
+            return;
+        }
+    }
+    panic!("no button showed the file filters");
+}
+
+#[cfg(windows)]
+#[gpui::test]
+fn a_listed_file_that_cannot_be_read_for_a_moment_stays(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    let search = view(&mut f);
+    let b = f.root.join("b.rs");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&b)
+        .unwrap();
+    f.cx.update(|_, cx| {
+        let changes = Changes {
+            files: [b.clone()].into(),
+            ..Default::default()
+        };
+        search.update(cx, |s, cx| s.disk_changed(&changes, cx));
+    });
+    wait(&mut f);
+    drop(held);
+    assert_eq!(listed(&mut f), ["a.rs:0:1", "a.rs:2:2", "b.rs:0:1"]);
+}
+
+#[gpui::test]
+fn a_replacement_under_way_is_said_and_asked_about_on_quitting(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    replace_with(&mut f, "new");
+    f.click("code-search-replace-all");
+    let code = f.view.clone();
+    let search = view(&mut f);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let said = seen.clone();
+    let _watching = f.cx.update(|_, cx| {
+        cx.observe(&search, move |search, cx| {
+            let running = code.read(cx).is_replacing(cx);
+            said.borrow_mut()
+                .push((search.read(cx).status_text(cx), running));
+        })
+    });
+    f.enter();
+    assert!(seen.borrow().contains(&("Replacing…".to_string(), true)));
+    let code = f.view.clone();
+    f.cx.update(|_, cx| assert!(!code.read(cx).is_replacing(cx)));
 }

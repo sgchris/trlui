@@ -117,14 +117,19 @@ impl Tree {
     }
 
     /// Take over a listing. One for a folder that isn't unfolded any more is dropped.
-    pub fn set_dir(&mut self, dir: &Path, entries: io::Result<Vec<Entry>>) {
+    /// False when nothing changed.
+    pub fn set_dir(&mut self, dir: &Path, entries: io::Result<Vec<Entry>>) -> bool {
         if dir != self.root && !(self.expanded.contains(dir) && self.lists_dir(dir)) {
-            return;
+            return false;
         }
         let entries = entries.map_err(|e| e.to_string());
+        if self.loaded.get(dir) == Some(&entries) {
+            return false;
+        }
         self.loaded.insert(dir.to_path_buf(), entries);
         self.forget_unlisted();
         self.rebuild();
+        true
     }
 
     /// The folder to load, if it isn't yet.
@@ -361,6 +366,15 @@ mod tests {
             &r("src"),
             Ok(vec![entry("deep", true), entry("a.rs", false)]),
         );
+    }
+
+    #[test]
+    fn an_unchanged_listing_changes_nothing() {
+        let mut t = Tree::new("/r".into(), Vec::new());
+        let listed = || Ok(vec![entry("a", false)]);
+        assert!(t.set_dir(Path::new("/r"), listed()));
+        assert!(!t.set_dir(Path::new("/r"), listed()));
+        assert!(t.set_dir(Path::new("/r"), Ok(vec![entry("b", false)])));
     }
 
     #[test]

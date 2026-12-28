@@ -75,10 +75,18 @@ pub fn bind_keys(cx: &mut App) {
 
 #[derive(Debug, Clone)]
 pub enum TreeEvent {
-    Open { path: PathBuf, keep_focus: bool },
-    Renamed { from: PathBuf, to: PathBuf },
+    Open {
+        path: PathBuf,
+        keep_focus: bool,
+    },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
     Deleted(PathBuf),
     Changed(Changes),
+    /// The watch has begun; anything may have happened before it did.
+    Watching,
     /// The search was chosen at the top of the sidebar.
     ShowSearch,
 }
@@ -155,7 +163,7 @@ impl TreeView {
             forget_typed: None,
             watcher: None,
             watch: None,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             _observe: observe,
         };
@@ -233,6 +241,7 @@ impl TreeView {
                 this.watch_open_folders();
                 // Anything may have happened before the watch began.
                 this.reload_all(cx);
+                cx.emit(TreeEvent::Watching);
             });
             if installed.is_err() {
                 return;
@@ -293,12 +302,14 @@ impl TreeView {
             cx.notify();
             return;
         }
-        tree.set_dir(&dir, entries);
+        let changed = tree.set_dir(&dir, entries);
         if again {
             self.load(dir, cx);
         }
         self.load_missing(cx);
-        self.watch_open_folders();
+        if changed {
+            self.watch_open_folders();
+        }
         cx.notify();
     }
 
@@ -579,7 +590,7 @@ impl TreeView {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.check_name(cx),
                 InputEvent::PressEnter { .. } => this.commit(false, window, cx),
-                InputEvent::Blur => this.commit(true, window, cx),
+                InputEvent::Blur => this.blurred(window, cx),
                 InputEvent::Focus => {}
             },
         );
@@ -595,6 +606,31 @@ impl TreeView {
         });
         self.scroll_pending = true;
         cx.notify();
+    }
+
+    fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(naming) = &self.naming else {
+            return;
+        };
+        // The window lost the focus, not the input.
+        if naming.input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        // Scrolling a half-typed name out of sight isn't finishing it.
+        if !self.name_in_view() {
+            return self.cancel_naming(false, window, cx);
+        }
+        self.commit(true, window, cx);
+    }
+
+    /// Whether any of the line holding the name input is on screen.
+    fn name_in_view(&self) -> bool {
+        let Some(naming) = self.naming_place() else {
+            return false;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let top = px(ROW_HEIGHT * naming.at as f32) + handle.offset().y;
+        top + px(ROW_HEIGHT) > px(0.) && top < handle.bounds().size.height
     }
 
     /// Where the typed name leads, or what is wrong with it.
@@ -1225,6 +1261,8 @@ impl Render for TreeView {
             )
             .with_priority(1)
         });
+        // With no row selected the list itself shows where the focus is.
+        let ring = self.selected.is_none() && self.focus.is_focused(window);
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -1233,7 +1271,14 @@ impl Render for TreeView {
             .on_action::<SelectNext>(on_keys!(|this, _, cx| this.step(true, cx)))
             .on_action::<Unfold>(on_keys!(|this, _, cx| this.unfold(cx)))
             .on_action::<Fold>(on_keys!(|this, _, cx| this.fold(cx)))
-            .on_action::<OpenRow>(on_keys!(|this, _, cx| this.activate(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenRow, window, cx| {
+                // On a button in the header `Enter` presses it.
+                if this.naming.is_some() || !this.focus.is_focused(window) {
+                    cx.propagate();
+                    return;
+                }
+                this.activate(false, cx);
+            }))
             .on_action::<RenameRow>(on_keys!(|this, window, cx| this.start_rename(window, cx)))
             .on_action::<DeleteRow>(on_keys!(|this, window, cx| this.request_delete(window, cx)))
             .on_action::<ShowContextMenu>(on_keys!(|this, window, cx| {
@@ -1252,7 +1297,13 @@ impl Render for TreeView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px(px(4.0))
+                    .px(px(3.0))
+                    .border_1()
+                    .border_color(if ring {
+                        color(tokens::ACCENT)
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event, window, cx| {

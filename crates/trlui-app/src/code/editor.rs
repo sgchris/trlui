@@ -48,6 +48,8 @@ actions!(
 const CONTEXT: &str = "CodeEditor";
 /// The component's own input, inside it.
 const INPUT_CONTEXT: &str = "CodeEditor > Input";
+/// The text itself, not the fields of the find panel drawn over it.
+const TEXT_CONTEXT: &str = "CodeEditor > (Input && mode == editor)";
 /// The whole tab, and the places in it that take the focus: the keys for files.
 pub(super) const SCREEN_CONTEXTS: [&str; 5] = [
     "Code",
@@ -81,7 +83,7 @@ pub fn install(cx: &mut App) {
             KeyBinding::new("ctrl-shift-tab", PreviousTab, screen),
         ]);
     }
-    let input = Some(INPUT_CONTEXT);
+    let input = Some(TEXT_CONTEXT);
     cx.bind_keys([
         KeyBinding::new(pick("cmd-/", "ctrl-/"), ToggleComment, input),
         KeyBinding::new("alt-up", MoveLineUp, input),
@@ -102,7 +104,7 @@ pub fn install(cx: &mut App) {
         cx.bind_keys([KeyBinding::new(
             "cmd-alt-f",
             gpui_component::input::Replace,
-            input,
+            Some(INPUT_CONTEXT),
         )]);
     }
     // A `'` starts lifetimes in Rust and symbols in Scala.
@@ -179,10 +181,7 @@ pub fn set_language(state: &Entity<EditorState>, language: &Language, large: boo
 }
 
 /// The editor, with the commands of its keys.
-pub fn view(
-    state: &Entity<EditorState>,
-    language: &'static Language,
-) -> impl IntoElement + use<> {
+pub fn view(state: &Entity<EditorState>, language: &'static Language) -> impl IntoElement + use<> {
     let on = |state: &Entity<EditorState>| state.clone();
     let (comment, up, down, duplicate, delete) =
         (on(state), on(state), on(state), on(state), on(state));

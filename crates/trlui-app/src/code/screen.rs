@@ -75,7 +75,14 @@ impl Screen for CodeScreen {
     }
 
     fn unfinished_work(&self, cx: &App) -> Vec<UnfinishedWork> {
-        self.documents(cx).read(cx).unfinished_work(cx)
+        let mut work = self.documents(cx).read(cx).unfinished_work(cx);
+        if self.view.read(cx).is_replacing(cx) {
+            work.push(UnfinishedWork {
+                text: "A replacement in files is running".into(),
+                warning: Some("Files may be left unchanged, without Undo.".into()),
+            });
+        }
+        work
     }
 
     /// Waits for running saves and replacements; nothing is saved by itself.

@@ -107,7 +107,9 @@ pub(crate) fn start<'a>(
         })
         .detach();
         built = Some((state, docs));
-        let docs = built.as_ref().map(|(_, docs): &(_, Entity<Documents>)| docs.clone());
+        let docs = built
+            .as_ref()
+            .map(|(_, docs): &(_, Entity<Documents>)| docs.clone());
         let shown = cx.new(|cx| Shown::new(docs.unwrap(), cx));
         gpui_component::Root::new(shown, window, cx)
     });
@@ -462,8 +464,7 @@ fn renaming_a_parent_folder_moves_the_document(cx: &mut TestAppContext) {
     f.type_into("src/c.rs", 0, "x");
     fs::rename(f.file("src"), f.file("lib")).unwrap();
     let (docs, a, b) = (f.docs.clone(), f.file("src"), f.file("lib"));
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.renamed(&a, &b, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.renamed(&a, &b, cx)));
     f.park();
     f.changed_on_disk(&["src"]);
     assert_eq!(f.tabs(), ["lib/c.rs"]);
@@ -500,9 +501,7 @@ fn what_cannot_be_shown_says_why(cx: &mut TestAppContext) {
     assert_eq!(message, "This file can't be shown as text");
     f.open("nope.rs");
     let doc = f.doc("nope.rs");
-    assert!(
-        f.cx.update(|_, cx| matches!(&doc.read(cx).content, Content::Failed(_)))
-    );
+    assert!(f.cx.update(|_, cx| matches!(&doc.read(cx).content, Content::Failed(_))));
 }
 
 #[gpui::test]
@@ -569,11 +568,9 @@ fn a_new_tab_goes_after_the_active_one(cx: &mut TestAppContext) {
     f.open("src/c.rs");
     assert_eq!(f.tabs(), ["a.rs", "src/c.rs", "b.rs"]);
     let docs = f.docs.clone();
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.move_tab(0, 2, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.move_tab(0, 2, cx)));
     assert_eq!(f.tabs(), ["src/c.rs", "b.rs", "a.rs"]);
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.move_tab(2, 0, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.move_tab(2, 0, cx)));
     assert_eq!(f.tabs(), ["a.rs", "src/c.rs", "b.rs"]);
 }
 
@@ -668,8 +665,7 @@ fn tabs_order_and_carets_come_back_after_a_restart(cx: &mut TestAppContext) {
     f.open("a.rs");
     f.open("b.rs");
     let docs = f.docs.clone();
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.move_tab(0, 1, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.move_tab(0, 1, cx)));
     let doc = f.doc("b.rs");
     f.cx.update(|_, cx| {
         let editor = doc.read(cx).editor().unwrap().clone();
@@ -707,8 +703,20 @@ fn two_worktrees_stay_apart(cx: &mut TestAppContext) {
         let docs = docs.read(cx);
         assert_eq!(docs.dirty_paths(cx), [root.join("a.rs")]);
         assert_eq!(docs.dirty_roots(cx), [root.clone()].into());
-        assert!(docs.get(&root.join("a.rs")).unwrap().read(cx).editor().is_some());
-        assert!(docs.get(&root.join("b.rs")).unwrap().read(cx).editor().is_none());
+        assert!(
+            docs.get(&root.join("a.rs"))
+                .unwrap()
+                .read(cx)
+                .editor()
+                .is_some()
+        );
+        assert!(
+            docs.get(&root.join("b.rs"))
+                .unwrap()
+                .read(cx)
+                .editor()
+                .is_none()
+        );
     });
     f.select_worktree(&root);
     assert_eq!(f.tabs(), ["a.rs", "b.rs"]);
@@ -739,7 +747,8 @@ fn a_deleted_worktree_offers_no_save_and_creates_no_folder(cx: &mut TestAppConte
     });
     assert!(!f.save("../one/a.rs", true) || !root.exists());
     let docs = f.docs.clone();
-    let saved = f.cx.update(|_, cx| docs.update(cx, |d, cx| d.save(&a, true, cx)));
+    let saved =
+        f.cx.update(|_, cx| docs.update(cx, |d, cx| d.save(&a, true, cx)));
     f.park();
     assert!(!f.cx.foreground_executor().block_test(saved));
     assert!(!root.exists());
@@ -771,8 +780,14 @@ fn save_all_saves_every_worktree_and_names_what_failed(cx: &mut TestAppContext) 
     let all = f.cx.update(|_, cx| docs.update(cx, |d, cx| d.save_all(cx)));
     f.park();
     assert!(!f.cx.foreground_executor().block_test(all));
-    assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "1fn a() {}\n");
-    assert_eq!(fs::read_to_string(other.join("a.rs")).unwrap(), "3fn a() {}\n");
+    assert_eq!(
+        fs::read_to_string(root.join("a.rs")).unwrap(),
+        "1fn a() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(other.join("a.rs")).unwrap(),
+        "3fn a() {}\n"
+    );
     assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "theirs\n");
     assert_eq!(f.toasts(), ["Couldn't save b.rs. It is still unsaved."]);
 }
@@ -823,8 +838,7 @@ fn renaming_onto_an_unsaved_deleted_file_keeps_its_text(cx: &mut TestAppContext)
     f.changed_on_disk(&["a.rs"]);
     fs::rename(&b, &a).unwrap();
     let docs = f.docs.clone();
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.renamed(&b, &a, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.renamed(&b, &a, cx)));
     f.park();
     assert_eq!(f.text("a.rs"), "precious fn a() {}\n");
     assert!(f.dirty("a.rs"));
@@ -840,8 +854,7 @@ fn a_rename_seen_first_by_the_watcher_still_ends_as_a_rename(cx: &mut TestAppCon
     f.changed_on_disk(&["a.rs", "z.rs"]);
     assert_eq!(f.disk("a.rs"), DiskState::Deleted);
     let docs = f.docs.clone();
-    f.cx
-        .update(|_, cx| docs.update(cx, |d, cx| d.renamed(&a, &moved, cx)));
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.renamed(&a, &moved, cx)));
     f.park();
     assert_eq!(f.disk("z.rs"), DiskState::Same);
     assert!(f.save("z.rs", false));
@@ -872,8 +885,7 @@ fn the_scroll_comes_back_with_the_file(cx: &mut TestAppContext) {
     let doc = f.doc("long.rs");
     let editor = f.cx.update(|_, cx| doc.read(cx).editor().unwrap().clone());
     let offset = text.find("line 400").unwrap();
-    f.cx
-        .update(|_, cx| editor.update(cx, |e, cx| e.set_selected_range(offset..offset, cx)));
+    f.cx.update(|_, cx| editor.update(cx, |e, cx| e.set_selected_range(offset..offset, cx)));
     f.park();
     let first = |f: &mut Fixture, name: &str| {
         let doc = f.doc(name);
@@ -883,8 +895,7 @@ fn the_scroll_comes_back_with_the_file(cx: &mut TestAppContext) {
         })
     };
     // Put the caret in the middle of the view, clear of its edges.
-    f.cx
-        .update(|_, cx| editor.update(cx, |e, cx| e.set_scroll_y_f64(-380.0 * 20.0, cx)));
+    f.cx.update(|_, cx| editor.update(cx, |e, cx| e.set_scroll_y_f64(-380.0 * 20.0, cx)));
     f.park();
     let before = first(&mut f, "long.rs");
     assert!(before < -1000.0, "{before}");
@@ -979,13 +990,14 @@ fn opening_a_match_selects_it(cx: &mut TestAppContext) {
     for range in [3..4, 0..2] {
         let (docs, path) = (f.docs.clone(), path.clone());
         f.cx.update(|window, cx| {
-            docs.update(cx, |d, cx| d.open_selecting(path, range.clone(), true, window, cx));
+            docs.update(cx, |d, cx| {
+                d.open_selecting(path, range.clone(), true, window, cx)
+            });
         });
         f.laid_out();
         let doc = f.doc("a.rs");
-        let selected = f.cx.update(|_, cx| {
-            doc.read(cx).editor().unwrap().read(cx).selected_range()
-        });
+        let selected =
+            f.cx.update(|_, cx| doc.read(cx).editor().unwrap().read(cx).selected_range());
         assert_eq!(selected, range);
     }
 }
@@ -1006,4 +1018,115 @@ fn every_edit_is_told(cx: &mut TestAppContext) {
         .filter(|e| matches!(e, DocumentsEvent::Edited(p) if *p == path))
         .count();
     assert_eq!(edited, 2);
+}
+
+#[gpui::test]
+fn save_anyway_never_replaces_a_file_made_again(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    f.type_into("a.rs", 0, "mine ");
+    fs::remove_file(&path).unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    assert_eq!(f.disk("a.rs"), DiskState::Deleted);
+    // Made again, and not yet heard of.
+    fs::write(&path, "theirs\n").unwrap();
+    assert!(!f.save("a.rs", true));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
+    assert_eq!(f.disk("a.rs"), DiskState::Changed);
+    // Now it has been told, so it may be written over.
+    assert!(f.save("a.rs", true));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "mine fn a() {}\n");
+}
+
+#[gpui::test]
+fn overwrite_never_replaces_a_second_change(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    f.type_into("a.rs", 0, "mine ");
+    fs::write(&path, "first\n").unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    fs::write(&path, "second\n").unwrap();
+    assert!(!f.save("a.rs", true));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "second\n");
+}
+
+#[gpui::test]
+fn a_file_grown_large_loses_its_colours(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    let line = "x".repeat(1024) + "\n";
+    let large = "fn a() {}\n".to_string() + &line.repeat(3 * 1024);
+    fs::write(&path, &large).unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    f.park();
+    assert_eq!(f.text("a.rs").len(), large.len());
+    let doc = f.doc("a.rs");
+    assert!(f.cx.update(|_, cx| doc.read(cx).large));
+}
+
+#[gpui::test]
+fn a_file_unreadable_for_a_moment_comes_back(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    fs::write(&path, "fn back() {}\n").unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    assert_eq!(f.text("a.rs"), "fn back() {}\n");
+}
+
+#[gpui::test]
+fn a_reload_asked_for_during_a_save_shows_what_was_saved(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    f.type_into("a.rs", 0, "mine ");
+    fs::write(&path, "theirs\n").unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    let docs = f.docs.clone();
+    f.cx.update(|_, cx| {
+        docs.update(cx, |d, cx| {
+            d.save(&path, true, cx).detach();
+            d.reload(&path, cx);
+        });
+    });
+    f.park();
+    assert_eq!(f.text("a.rs"), fs::read_to_string(&path).unwrap());
+}
+
+#[gpui::test]
+fn remembered_paths_outside_the_worktree_are_not_opened(cx: &mut TestAppContext) {
+    let mut again = cx.clone();
+    let mut f = open(cx);
+    f.open("a.rs");
+    let outside = f.dir.path().join("outside.txt");
+    fs::write(&outside, "secret").unwrap();
+    let root = f.root.clone();
+    f.cx.update(|_, cx| {
+        f.state.update(cx, |state, cx| {
+            state.remember_at(
+                &root,
+                |memory| {
+                    for path in [PathBuf::from("../outside.txt"), outside.clone(), "".into()] {
+                        memory.open.push(trlui_code::store::OpenFile {
+                            path,
+                            ..Default::default()
+                        });
+                    }
+                },
+                cx,
+            );
+        });
+    });
+    f.park();
+    let (source, paths, root, other) = (
+        f.source.clone(),
+        f.paths.clone(),
+        f.root.clone(),
+        f.other.clone(),
+    );
+    let state = f.state.clone();
+    f.cx.update(|_, cx| state.update(cx, |s, _| s.flush_sync()));
+    let dir = f.dir;
+    let mut f = start(&mut again, source, paths, root, other, dir);
+    assert_eq!(f.tabs(), ["a.rs"]);
 }

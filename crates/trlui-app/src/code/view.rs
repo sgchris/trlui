@@ -4,24 +4,20 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::{WindowExt as _, h_flex, v_flex};
+use trlui_code::watch::Changes;
 
 use super::bars;
 use super::document::Content;
 use super::documents::{Close, Documents, DocumentsEvent};
-use super::editor::{
-    self, CloseFile, NextTab, PreviousTab, ReopenClosed, Save, SaveAll,
-};
+use super::editor::{self, CloseFile, NextTab, PreviousTab, ReopenClosed, Save, SaveAll};
 use super::file_tabs::{FileTabs, FileTabsEvent};
 use super::quick_open::{GoToLine, OpenQuick, QuickOpen};
-use super::search_view::{
-    FindInFiles, NextResult, PreviousResult, SearchView, SearchViewEvent,
-};
+use super::search_view::{FindInFiles, NextResult, PreviousResult, SearchView, SearchViewEvent};
 use super::state::{CodeEvent, CodeState};
 use super::top_bar::TopBar;
 use super::tree_view::{TreeEvent, TreeView};
@@ -120,9 +116,7 @@ impl CodeView {
         let documents = cx.new(|cx| Documents::new(state.clone(), window, cx));
         let unsaved = {
             let documents = documents.clone();
-            Rc::new(move |path: &std::path::Path, cx: &App| {
-                documents.read(cx).unsaved_in(path, cx)
-            })
+            Rc::new(move |path: &std::path::Path, cx: &App| documents.read(cx).unsaved_in(path, cx))
         };
         let tree = cx.new(|cx| TreeView::new(state.clone(), unsaved, window, cx));
         let search = cx.new(|cx| SearchView::new(state.clone(), documents.clone(), window, cx));
@@ -131,8 +125,7 @@ impl CodeView {
             this.searching = false;
             cx.notify();
         });
-        let quick_open =
-            cx.new(|cx| QuickOpen::new(state.clone(), documents.clone(), window, cx));
+        let quick_open = cx.new(|cx| QuickOpen::new(state.clone(), documents.clone(), window, cx));
         let tree_events = cx.subscribe_in(&tree, window, |this, _, event, window, cx| {
             match event {
                 TreeEvent::ShowSearch => return this.find(false, window, cx),
@@ -151,6 +144,13 @@ impl CodeView {
                 TreeEvent::Renamed { from, to } => documents.renamed(from, to, cx),
                 TreeEvent::Deleted(path) => documents.removed(path, cx),
                 TreeEvent::Changed(changes) => documents.disk_changed(changes, cx),
+                TreeEvent::Watching => documents.disk_changed(
+                    &Changes {
+                        everything: true,
+                        ..Default::default()
+                    },
+                    cx,
+                ),
                 TreeEvent::ShowSearch => {}
             });
         });
@@ -172,7 +172,8 @@ impl CodeView {
                 _ => {
                     let roots = this.documents.read(cx).dirty_roots(cx);
                     this.state.update(cx, |state, cx| state.hold(&roots, cx));
-                    this.top_bar.update(cx, |bar, cx| bar.mark_unsaved(roots, cx));
+                    this.top_bar
+                        .update(cx, |bar, cx| bar.mark_unsaved(roots, cx));
                     cx.notify();
                 }
             }
@@ -194,6 +195,16 @@ impl CodeView {
 
     pub fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
+    }
+
+    #[cfg(test)]
+    pub fn tree(&self) -> &Entity<TreeView> {
+        &self.tree
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> &Entity<CodeState> {
+        &self.state
     }
 
     pub fn documents(&self) -> &Entity<Documents> {
@@ -235,6 +246,11 @@ impl CodeView {
     }
 
     /// Stop walks and searches; done when a replacement under way is.
+    /// A replacement in files is being written.
+    pub fn is_replacing(&self, cx: &App) -> bool {
+        self.search.read(cx).is_replacing()
+    }
+
     pub fn stop(&self, cx: &App) -> gpui::Task<()> {
         self.quick_open.read(cx).stop(cx);
         let search = self.search.read(cx);
@@ -382,26 +398,27 @@ impl Render for CodeView {
                 });
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                this.documents
-                    .update(cx, |d, cx| d.save_all(cx).detach());
+                this.documents.update(cx, |d, cx| d.save_all(cx).detach());
             }))
             .on_action(cx.listener(|this, _: &CloseFile, window, cx| {
-                let path = this.documents.read(cx).active_path().map(|p| p.to_path_buf());
+                let path = this
+                    .documents
+                    .read(cx)
+                    .active_path()
+                    .map(|p| p.to_path_buf());
                 match path {
-                    Some(path) => this.documents.update(cx, |d, cx| {
-                        d.close(Close::One(path), window, cx)
-                    }),
+                    Some(path) => this
+                        .documents
+                        .update(cx, |d, cx| d.close(Close::One(path), window, cx)),
                     // Whatever the key does otherwise.
                     None => cx.propagate(),
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                this.documents
-                    .update(cx, |d, cx| d.step(true, window, cx));
+                this.documents.update(cx, |d, cx| d.step(true, window, cx));
             }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.documents
-                    .update(cx, |d, cx| d.step(false, window, cx));
+                this.documents.update(cx, |d, cx| d.step(false, window, cx));
             }))
             .on_action(cx.listener(|this, _: &ReopenClosed, window, cx| {
                 this.documents

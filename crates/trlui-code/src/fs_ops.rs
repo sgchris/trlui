@@ -194,6 +194,10 @@ fn resolve(path: &Path) -> Option<PathBuf> {
             resolved.extend(tail.iter().rev());
             return Some(resolved);
         }
+        // There, but leading nowhere that can be checked.
+        if fs::symlink_metadata(existing).is_ok() {
+            return None;
+        }
         tail.push(existing.file_name()?);
         existing = existing.parent()?;
     }
@@ -271,6 +275,19 @@ mod tests {
                 && fs::read_dir(&self.outside).unwrap().count() == 1
                 && fs::read_to_string(self.root.join(".git/HEAD")).is_ok_and(|t| t == "ref")
         }
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_is_not_a_folder_yet_to_be_made() {
+        let f = fixture();
+        let target = f.outside.join("soon");
+        fs::create_dir(&target).unwrap();
+        if !f.link("dangling", &target) {
+            return;
+        }
+        fs::remove_dir(&target).unwrap();
+        let made = create_file(&f.root, &f.root.join("dangling/new"));
+        assert!(matches!(made, Err(FsError::Outside)), "{made:?}");
     }
 
     /// Every operation on `path`, which must all fail with `expected`.
