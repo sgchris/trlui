@@ -12,7 +12,7 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, SharedString,
     Subscription, Task, Window,
 };
-use gpui_component::input::{InputEvent, Position, Rope};
+use gpui_component::input::{InputEvent, Position, Rope, RopeExt as _};
 use trlui_code::complete::WordIndex;
 use trlui_code::edit::{Indent, carry_offset, detect_indent};
 use trlui_code::file::{self, Eol, FULL_LIMIT, LoadError, SaveError, TextFile};
@@ -23,7 +23,7 @@ use trlui_code::watch::Changes;
 use super::bars;
 use super::close_dialog;
 use super::completion::WordCompletion;
-use super::document::{Content, DiskState, Document};
+use super::document::{Content, DiskState, Document, Goal};
 use super::editor;
 use super::state::CodeState;
 use crate::shell::UnfinishedWork;
@@ -36,6 +36,8 @@ const LAYOUT_LOOKS: u32 = 30;
 const LAYOUT_PAUSE: Duration = Duration::from_millis(16);
 /// How many closed files of a worktree can be opened again.
 const CLOSED: usize = 20;
+/// How many recent files of a worktree are remembered.
+const RECENT: usize = 50;
 
 #[derive(Debug, Clone)]
 pub enum Close {
@@ -50,7 +52,9 @@ pub enum Close {
 pub enum DocumentsEvent {
     ActiveChanged,
     DirtyChanged,
-    // The search will look at it.
+    /// The text of an open file changed.
+    Edited(PathBuf),
+    // Nothing looks at it yet.
     Saved(#[allow(dead_code)] PathBuf),
     Toast(Toast),
 }
@@ -62,6 +66,8 @@ struct Tabs {
     active: Option<PathBuf>,
     /// Most recently closed last.
     closed: Vec<(PathBuf, (usize, usize))>,
+    /// Files shown, latest first.
+    recent: Vec<PathBuf>,
 }
 
 /// What a background load found.
@@ -213,6 +219,31 @@ impl Documents {
         self.tabs().map_or(&[], |t| &t.order)
     }
 
+    /// The files of this worktree that were shown, latest first.
+    pub fn recent(&self) -> &[PathBuf] {
+        self.tabs().map_or(&[], |t| &t.recent)
+    }
+
+    /// The text of an open file, as its editor holds it.
+    pub fn text_of(&self, path: &Path, cx: &App) -> Option<String> {
+        let editor = self.get(path)?.read(cx).editor.as_ref()?;
+        Some(editor.read(cx).value().to_string())
+    }
+
+    /// The open files whose text isn't what is on disk, with that text.
+    pub fn differing_texts(&self, cx: &App) -> HashMap<PathBuf, String> {
+        self.order()
+            .iter()
+            .filter(|path| {
+                self.docs.get(*path).is_some_and(|doc| {
+                    let doc = doc.read(cx);
+                    doc.dirty || doc.disk != DiskState::Same
+                })
+            })
+            .filter_map(|path| Some((path.clone(), self.text_of(path, cx)?)))
+            .collect()
+    }
+
     pub fn active_path(&self) -> Option<&Path> {
         self.tabs()?.active.as_deref()
     }
@@ -327,6 +358,12 @@ impl Documents {
         tabs.active = active
             .filter(|a| tabs.order.contains(a))
             .or_else(|| tabs.order.first().cloned());
+        for recent in &memory.recent {
+            let path = normalized(&root.join(recent));
+            if !tabs.recent.contains(&path) {
+                tabs.recent.push(path);
+            }
+        }
         self.sets.insert(root.to_path_buf(), tabs);
     }
 
@@ -349,6 +386,7 @@ impl Documents {
             })
             .collect();
         let active = tabs.active.as_deref().and_then(relative);
+        let recent: Vec<PathBuf> = tabs.recent.iter().filter_map(|p| relative(p)).collect();
         let root = root.to_path_buf();
         self.state.update(cx, |state, cx| {
             state.remember_at(
@@ -356,6 +394,7 @@ impl Documents {
                 |memory: &mut WorktreeMemory| {
                     memory.open = open;
                     memory.active = active;
+                    memory.recent = recent;
                 },
                 cx,
             )
@@ -426,6 +465,17 @@ impl Documents {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_tab(path, at.map(Goal::Place), focus, window, cx);
+    }
+
+    fn open_tab(
+        &mut self,
+        path: PathBuf,
+        goal: Option<Goal>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -453,12 +503,24 @@ impl Documents {
                 wanted
             }
         };
-        if let Some(at) = at
+        if let Some(goal) = goal
             && let Some(doc) = self.docs.get(&path)
         {
-            doc.update(cx, |doc, _| doc.go_to = Some(at));
+            doc.update(cx, |doc, _| doc.go_to = Some(goal));
         }
         self.show(path, focus, window, cx);
+    }
+
+    /// As [`Self::open_with`], selecting `range`, in bytes of the text.
+    pub fn open_selecting(
+        &mut self,
+        path: PathBuf,
+        range: Range<usize>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab(path, Some(Goal::Select(range)), focus, window, cx);
     }
 
     /// Make `path`, which has a tab, the active one.
@@ -467,6 +529,9 @@ impl Documents {
             return;
         };
         tabs.active = Some(path.clone());
+        tabs.recent.retain(|p| *p != path);
+        tabs.recent.insert(0, path.clone());
+        tabs.recent.truncate(RECENT);
         self.focus_wanted = focus.then(|| path.clone());
         let Some(doc) = self.docs.get(&path).cloned() else {
             return;
@@ -547,8 +612,18 @@ impl Documents {
         // Where to go wins over where it was.
         doc.update(cx, |doc, _| doc.restore_scroll = None);
         let focused = window.focused(cx);
-        editor.update(cx, |editor, cx| {
-            editor.set_cursor_position(at, window, cx);
+        editor.update(cx, |editor, cx| match at {
+            Goal::Place(at) => editor.set_cursor_position(at, window, cx),
+            Goal::Select(range) => {
+                let text = editor.text();
+                let length = text.len();
+                // The text may have changed since the range was found.
+                let range = range.start.min(length)..range.end.min(length);
+                // Setting a position scrolls to it, setting a range alone doesn't.
+                let start = text.offset_to_position(range.start);
+                editor.set_cursor_position(start, window, cx);
+                editor.set_selected_range(range, cx);
+            }
         });
         // Setting the position takes the focus, which may not be wanted.
         if self.focus_wanted.is_none()
@@ -725,6 +800,7 @@ impl Documents {
             cx.emit(DocumentsEvent::DirtyChanged);
             cx.notify();
         }
+        cx.emit(DocumentsEvent::Edited(doc.read(cx).path.clone()));
         self.index(doc, cx);
     }
 
@@ -1441,6 +1517,18 @@ impl Documents {
                 Some((path.clone(), new))
             })
             .collect();
+        // Recent files that are no longer open move too.
+        for tabs in self.sets.values_mut() {
+            for path in tabs.recent.iter_mut().filter(|p| !self.docs.contains_key(*p)) {
+                if let Some(rest) = below(path, from) {
+                    *path = if rest.as_os_str().is_empty() {
+                        normalized(to)
+                    } else {
+                        normalized(&to.join(rest))
+                    };
+                }
+            }
+        }
         for (old, new) in moves {
             // A tab left at the new name, such as one of a deleted file.
             if new != old
@@ -1488,6 +1576,7 @@ impl Documents {
                 tabs.order.iter_mut().for_each(swap);
                 tabs.active.iter_mut().for_each(swap);
                 tabs.closed.iter_mut().for_each(|(path, _)| swap(path));
+                tabs.recent.iter_mut().for_each(swap);
             }
         }
         self.remember_now(cx);
@@ -1497,6 +1586,9 @@ impl Documents {
 
     /// A file or folder was deleted here: clean files close, others say so.
     pub fn removed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        for tabs in self.sets.values_mut() {
+            tabs.recent.retain(|p| below(p, path).is_none());
+        }
         let changes = Changes {
             files: [path.to_path_buf()].into(),
             ..Default::default()
@@ -1537,8 +1629,6 @@ impl Documents {
     }
 
     /// Change the text of an open file, as one step that can be undone.
-    // Replace in files will call it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn apply_edits(
         &mut self,
         path: &Path,
@@ -1549,14 +1639,24 @@ impl Documents {
         let Some(editor) = self.get(path).and_then(|d| d.read(cx).editor.clone()) else {
             return;
         };
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
+            return;
+        };
+        let range = first.0.start..last.0.end;
         editor.update(cx, |editor, cx| {
             let caret = editor.cursor();
             let old = editor.text().to_string();
-            editor.begin_undo_group();
-            for (range, text) in edits.into_iter().rev() {
-                editor.set_selected_range(range, cx);
-                editor.replace(text, window, cx);
+            // As one replacement: the editor's work grows with each one.
+            let mut with = String::new();
+            let mut copied = range.start;
+            for (edit, text) in &edits {
+                with.push_str(&old[copied..edit.start]);
+                with.push_str(text);
+                copied = edit.end;
             }
+            editor.begin_undo_group();
+            editor.set_selected_range(range, cx);
+            editor.replace(with, window, cx);
             let caret = carry_offset(&old, &editor.text().to_string(), caret);
             editor.set_selected_range(caret..caret, cx);
             editor.end_undo_group();

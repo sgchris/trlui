@@ -10,6 +10,13 @@ use trlui_code::edit::Indent;
 use trlui_code::file::{Eol, Stamp, TextFile};
 use trlui_code::language::{Language, PLAIN};
 
+/// Where to take the caret.
+pub enum Goal {
+    Place(Position),
+    /// Bytes of the text.
+    Select(std::ops::Range<usize>),
+}
+
 /// How the file on disk relates to what was loaded or saved last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskState {
@@ -61,7 +68,7 @@ pub struct Document {
     /// A scroll line to restore once the editor knows its line height.
     pub(super) restore_scroll: Option<usize>,
     /// Where to put the caret once loaded.
-    pub(super) go_to: Option<Position>,
+    pub(super) go_to: Option<Goal>,
     /// Every selection, and how many characters they hold, for the status bar.
     pub(super) selections: Vec<(std::ops::Range<usize>, bool)>,
     pub(super) selected: usize,

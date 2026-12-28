@@ -25,6 +25,7 @@ use trlui_code::tree::{Entry, Row, RowKind, Tree, read_dir};
 use trlui_code::watch::{Changes, FolderWatcher};
 
 use super::name_input::{NameInput, Target, destination};
+use super::search_view::sidebar_switch;
 use super::state::CodeState;
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
 use crate::shell::toast::{Toast, ToastKind};
@@ -78,6 +79,8 @@ pub enum TreeEvent {
     Renamed { from: PathBuf, to: PathBuf },
     Deleted(PathBuf),
     Changed(Changes),
+    /// The search was chosen at the top of the sidebar.
+    ShowSearch,
 }
 
 /// The files with unsaved changes inside a path, by name.
@@ -1139,14 +1142,14 @@ impl TreeView {
             .items_center()
             .px(px(8.0))
             .gap_1()
-            .child(
-                div()
-                    .flex_1()
-                    .px(px(8.0))
-                    .text_size(px(META_FONT_SIZE))
-                    .text_color(color(tokens::TEXT_MUTED))
-                    .child("Files"),
-            )
+            .child(div().flex_1().child(sidebar_switch(false, {
+                let this = cx.weak_entity();
+                move |search, _, cx| {
+                    if search {
+                        this.update(cx, |_, cx| cx.emit(TreeEvent::ShowSearch)).ok();
+                    }
+                }
+            })))
             .child(
                 button("code-new-file", IconName::FilePlus, "New file")
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(false, window, cx))),
@@ -1308,7 +1311,7 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn file_icon(path: &Path) -> IconName {
+pub(super) fn file_icon(path: &Path) -> IconName {
     let extension = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())

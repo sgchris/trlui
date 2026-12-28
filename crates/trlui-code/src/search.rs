@@ -475,7 +475,7 @@ pub fn can_undo(files: &[Chosen]) -> bool {
         <= UNDO_LIMIT
 }
 
-const CHANGED: &str = "it changed since the search";
+pub const CHANGED: &str = "it changed since the search";
 
 fn replace_one(
     file: &Chosen,
@@ -965,5 +965,33 @@ mod tests {
             after: UNSAVED,
         }];
         assert_eq!(undo_replace(&report).len(), 1);
+    }
+
+    #[test]
+    #[ignore = "a benchmark; run in release"]
+    fn bench_first_results_in_50_000_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "fn main() {\n    let value = compute(1, 2);\n}\n".repeat(40);
+        for n in 0..50_000 {
+            // About one file in a hundred holds what is looked for, in every folder.
+            let end = if n % 97 == 0 { "// needle\n" } else { "" };
+            let path = format!("p{}/m{}/f{n}.rs", n % 20, n % 250);
+            write(dir.path(), &path, format!("{body}{end}").as_bytes());
+        }
+        let started = std::time::Instant::now();
+        let files = index::build(dir.path(), &AtomicBool::new(false)).files.len();
+        println!("indexed {files} files: {:?}", started.elapsed());
+        let root = dir.path().to_path_buf();
+        let (tx, rx) = smol::channel::unbounded();
+        let m = matcher("needle");
+        let started = std::time::Instant::now();
+        let walk = std::thread::spawn(move || {
+            search(&root, &m, &HashMap::new(), tx, Arc::default());
+        });
+        rx.recv_blocking().unwrap();
+        let first = started.elapsed();
+        walk.join().unwrap();
+        println!("first result: {first:?}, all: {:?}", started.elapsed());
+        assert!(first.as_millis() < 200, "{first:?}");
     }
 }

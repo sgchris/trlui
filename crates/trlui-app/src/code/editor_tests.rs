@@ -17,16 +17,16 @@ use super::documents::{Close, Documents};
 use super::state::CodeState;
 use super::test_support::{FakeSource, worktree};
 use super::view::CodeView;
-use super::{editor, tree_view};
+use super::{editor, quick_open, search_view, tree_view};
 
 actions!(editor_tests, [Elsewhere]);
 
-struct Fixture<'a> {
-    cx: &'a mut VisualTestContext,
-    view: Entity<CodeView>,
-    docs: Entity<Documents>,
-    source: FakeSource,
-    root: PathBuf,
+pub(super) struct Fixture<'a> {
+    pub cx: &'a mut VisualTestContext,
+    pub view: Entity<CodeView>,
+    pub docs: Entity<Documents>,
+    pub source: FakeSource,
+    pub root: PathBuf,
     /// How often a key reached the app-wide action.
     elsewhere: Rc<Cell<usize>>,
     _dir: tempfile::TempDir,
@@ -38,14 +38,16 @@ const MOD: &str = if cfg!(target_os = "macos") {
     "ctrl"
 };
 
-fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fixture<'a> {
+pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fixture<'a> {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let base = base.to_string_lossy();
     let root = PathBuf::from(base.strip_prefix(r"\\?\").unwrap_or(&base)).join("one");
     fs::create_dir_all(&root).unwrap();
     for (name, text) in files {
-        fs::write(root.join(name), text).unwrap();
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
     let elsewhere = Rc::new(Cell::new(0));
     let count = elsewhere.clone();
@@ -62,6 +64,8 @@ fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fixture<'a> {
         cx.on_action(move |_: &Elsewhere, _| count.set(count.get() + 1));
         tree_view::bind_keys(cx);
         editor::install(cx);
+        quick_open::bind_keys(cx);
+        search_view::bind_keys(cx);
         cx.set_reduce_motion(true);
     });
     // The watcher wakes the test from a thread of its own.
@@ -108,7 +112,7 @@ fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fixture<'a> {
 }
 
 impl Fixture<'_> {
-    fn draw(&mut self) {
+    pub fn draw(&mut self) {
         for _ in 0..3 {
             self.cx.run_until_parked();
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -116,13 +120,13 @@ impl Fixture<'_> {
         self.cx.run_until_parked();
     }
 
-    fn press(&mut self, keys: &str) {
+    pub fn press(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.draw();
     }
 
     /// `Enter` down and up: a focused button clicks on the way up.
-    fn enter(&mut self) {
+    pub fn enter(&mut self) {
         self.press("enter");
         self.cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -130,18 +134,18 @@ impl Fixture<'_> {
         self.draw();
     }
 
-    fn command(&mut self, key: &str) {
+    pub fn command(&mut self, key: &str) {
         self.press(&format!("{MOD}-{key}"));
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             self.cx.simulate_input(&c.to_string());
             self.draw();
         }
     }
 
-    fn open(&mut self, name: &str) {
+    pub fn open(&mut self, name: &str) {
         let (docs, path) = (self.docs.clone(), self.root.join(name));
         self.cx.update(|window, cx| {
             docs.update(cx, |d, cx| d.open(path, None, window, cx));
@@ -149,7 +153,7 @@ impl Fixture<'_> {
         self.draw();
     }
 
-    fn state(&mut self) -> Entity<gpui_component::input::EditorState> {
+    pub fn state(&mut self) -> Entity<gpui_component::input::EditorState> {
         let docs = self.docs.clone();
         self.cx.update(|_, cx| {
             let doc = docs.read(cx).active().expect("nothing open");
@@ -157,25 +161,25 @@ impl Fixture<'_> {
         })
     }
 
-    fn text(&mut self) -> String {
+    pub fn text(&mut self) -> String {
         let state = self.state();
         self.cx.update(|_, cx| state.read(cx).value().to_string())
     }
 
-    fn select(&mut self, range: std::ops::Range<usize>) {
+    pub fn select(&mut self, range: std::ops::Range<usize>) {
         let state = self.state();
         self.cx
             .update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(range, cx)));
         self.draw();
     }
 
-    fn search_open(&mut self) -> bool {
+    pub fn search_open(&mut self) -> bool {
         let state = self.state();
         self.cx
             .update(|_, cx| state.read(cx).search_session().open)
     }
 
-    fn current_match(&mut self) -> usize {
+    pub fn current_match(&mut self) -> usize {
         let state = self.state();
         self.cx.update(|_, cx| {
             state
@@ -186,7 +190,7 @@ impl Fixture<'_> {
         })
     }
 
-    fn selections(&mut self) -> Vec<std::ops::Range<usize>> {
+    pub fn selections(&mut self) -> Vec<std::ops::Range<usize>> {
         let state = self.state();
         self.cx.update(|_, cx| {
             state
@@ -198,14 +202,14 @@ impl Fixture<'_> {
         })
     }
 
-    fn clipboard(&mut self) -> String {
+    pub fn clipboard(&mut self) -> String {
         self.cx
             .read_from_clipboard()
             .and_then(|c| c.text())
             .unwrap_or_default()
     }
 
-    fn active(&mut self) -> Option<String> {
+    pub fn active(&mut self) -> Option<String> {
         let docs = self.docs.clone();
         self.cx.update(|_, cx| {
             docs.read(cx)
@@ -214,15 +218,15 @@ impl Fixture<'_> {
         })
     }
 
-    fn tabs(&mut self) -> usize {
+    pub fn tabs(&mut self) -> usize {
         self.docs.read_with(self.cx, |d, _| d.order().len())
     }
 
-    fn on_disk(&self, name: &str) -> String {
+    pub fn on_disk(&self, name: &str) -> String {
         fs::read_to_string(self.root.join(name)).unwrap()
     }
 
-    fn click(&mut self, selector: &'static str) {
+    pub fn click(&mut self, selector: &'static str) {
         let bounds = self
             .cx
             .debug_bounds(selector)
@@ -231,15 +235,15 @@ impl Fixture<'_> {
         self.draw();
     }
 
-    fn shows(&mut self, selector: &'static str) -> bool {
+    pub fn shows(&mut self, selector: &'static str) -> bool {
         self.cx.debug_bounds(selector).is_some()
     }
 
-    fn dialog_open(&mut self) -> bool {
+    pub fn dialog_open(&mut self) -> bool {
         self.cx.update(|window, cx| window.has_active_dialog(cx))
     }
 
-    fn list(&mut self) -> Vec<String> {
+    pub fn list(&mut self) -> Vec<String> {
         let state = self.state();
         self.cx.update(|_, cx| {
             let menu = state.read(cx).completion_menu_state();
@@ -251,7 +255,7 @@ impl Fixture<'_> {
     }
 
     /// The words of the file are collected a moment after the last edit.
-    fn wait_for_words(&mut self) {
+    pub fn wait_for_words(&mut self) {
         self.cx.executor().advance_clock(Duration::from_millis(400));
         self.draw();
     }

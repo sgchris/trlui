@@ -31,6 +31,8 @@ impl CodeScreen {
         super::top_bar::bind_keys(cx);
         super::tree_view::bind_keys(cx);
         super::editor::install(cx);
+        super::quick_open::bind_keys(cx);
+        super::search_view::bind_keys(cx);
         let state = cx.new(|cx| CodeState::new(paths, source, cx));
         let view = {
             let state = state.clone();
@@ -76,10 +78,15 @@ impl Screen for CodeScreen {
         self.documents(cx).read(cx).unfinished_work(cx)
     }
 
-    /// Waits for running saves; nothing is saved by itself.
+    /// Waits for running saves and replacements; nothing is saved by itself.
     fn shutdown(&self, cx: &mut App) -> Task<()> {
+        let replacing = self.view.read(cx).stop(cx);
         let documents = self.documents(cx).clone();
-        documents.update(cx, |documents, cx| documents.finish_saving(cx))
+        let saving = documents.update(cx, |documents, cx| documents.finish_saving(cx));
+        cx.background_spawn(async move {
+            saving.await;
+            replacing.await;
+        })
     }
 
     fn kill(&self, _cx: &mut App) {}

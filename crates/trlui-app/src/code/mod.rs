@@ -8,8 +8,12 @@ mod documents;
 mod editor;
 mod file_tabs;
 mod grammars;
+mod indexer;
 mod name_input;
+mod quick_open;
+mod replace_dialog;
 pub mod screen;
+mod search_view;
 pub mod state;
 pub mod top_bar;
 pub mod tree_view;
@@ -20,6 +24,10 @@ pub mod worktrees;
 mod documents_tests;
 #[cfg(test)]
 mod editor_tests;
+#[cfg(test)]
+mod quick_open_tests;
+#[cfg(test)]
+mod search_view_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 

@@ -36,10 +36,10 @@ Release build; a repository of at least 50,000 files. Write the numbers here. A 
 | :--- | :--- | :--- |
 | First rows after choosing a worktree | 100 ms | |
 | Quick open box | next frame | |
-| Quick open keystroke, 100,000 paths | 50 ms | |
+| Quick open keystroke, 100,000 paths | 50 ms | 12 ms at most (ranking alone, release, C4 benchmark) |
 | Open a 200 KB file | 100 ms | |
 | Longest frame typing in a 1 MB file | 16 ms | |
-| First search results | 200 ms | |
+| First search results | 200 ms | 9 ms after the 150 ms typing pause (search alone, release, 50,000 files, C4 benchmark) |
 | Switching tabs with 50 open | next frame | |
 | Starting with 50 tabs remembered | same as with 1 | |
 | Memory with 10 files open and the index built | under 150 MB more | |

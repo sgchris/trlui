@@ -42,6 +42,8 @@ pub struct WorktreeMemory {
     pub expanded: Vec<PathBuf>,
     pub open: Vec<OpenFile>,
     pub active: Option<PathBuf>,
+    /// Files shown here, latest first.
+    pub recent: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -202,6 +204,7 @@ mod tests {
                     scroll_line: 2,
                 }],
                 active: Some("src/a.rs".into()),
+                recent: vec!["src/a.rs".into()],
             }],
             ..Default::default()
         };

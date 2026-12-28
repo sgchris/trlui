@@ -1,0 +1,157 @@
+//! Quick open, driven by the keys.
+
+use std::fs;
+
+use gpui::{Modifiers, TestAppContext, point, px};
+use trlui_code::watch::Changes;
+
+use super::editor_tests::{Fixture, open};
+
+const FILES: [(&str, &str); 4] = [
+    ("a.rs", "one\ntwo\nthree\nfour\n"),
+    ("b.rs", "b\n"),
+    ("src/lib.rs", "lib\n"),
+    ("src/sessions_screen.rs", "s\n"),
+];
+
+fn line(f: &mut Fixture) -> u32 {
+    let state = f.state();
+    f.cx.update(|_, cx| state.read(cx).cursor_position().line)
+}
+
+#[gpui::test]
+fn open_type_and_enter(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("p");
+    assert!(f.shows("code-quick"));
+    f.type_text("sesscr");
+    f.enter();
+    assert!(!f.shows("code-quick"));
+    assert_eq!(f.active().as_deref(), Some("sessions_screen.rs"));
+    // The editor has the focus.
+    f.type_text("x");
+    assert_eq!(f.text(), "xs\n");
+}
+
+#[gpui::test]
+fn enter_at_once_goes_back_to_the_previous_file(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("a.rs");
+    f.open("b.rs");
+    f.command("p");
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("a.rs"));
+    f.command("p");
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+}
+
+#[gpui::test]
+fn enter_waits_for_the_current_text(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("p");
+    f.type_text("lib");
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    let input = f.cx.update(|_, cx| quick.read(cx).input().clone());
+    f.cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.set_selected_range(0..3, cx);
+            input.replace("b.rs", window, cx);
+        });
+    });
+    // The ranking of the new text hasn't run yet.
+    f.cx.update(|window, cx| quick.update(cx, |q, cx| q.confirm(window, cx)));
+    f.draw();
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+}
+
+#[gpui::test]
+fn escape_gives_the_focus_back(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("b.rs");
+    f.command("p");
+    f.press("escape");
+    assert!(!f.shows("code-quick"));
+    f.type_text("x");
+    assert_eq!(f.text(), "xb\n");
+    // The same key again closes it too, and so does a click outside.
+    f.command("p");
+    f.command("p");
+    assert!(!f.shows("code-quick"));
+    f.command("p");
+    f.cx.simulate_click(point(px(5.0), px(300.0)), Modifiers::default());
+    f.draw();
+    assert!(!f.shows("code-quick"));
+}
+
+#[gpui::test]
+fn a_line_may_be_named(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("a.rs");
+    f.command("p");
+    f.type_text(":3");
+    f.enter();
+    assert_eq!((f.active().as_deref(), line(&mut f)), (Some("a.rs"), 2));
+    // `Ctrl+G` starts with the colon.
+    f.press("ctrl-g");
+    f.type_text("2");
+    f.enter();
+    assert_eq!(line(&mut f), 1);
+    f.open("b.rs");
+    f.command("p");
+    f.type_text("a.rs:4");
+    f.enter();
+    assert_eq!((f.active().as_deref(), line(&mut f)), (Some("a.rs"), 3));
+}
+
+#[gpui::test]
+fn arrows_choose_among_the_rows(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("p");
+    f.type_text("rs");
+    f.press("down");
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    let second = f.cx.update(|_, cx| quick.read(cx).paths()[1].clone());
+    f.enter();
+    assert!(second.ends_with(f.active().unwrap().as_str()), "{second}");
+}
+
+#[gpui::test]
+fn the_list_follows_the_disk(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    let new = f.root.join("zebra.rs");
+    fs::write(&new, "z\n").unwrap();
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    f.cx.update(|_, cx| {
+        let changes = Changes {
+            files: [new.clone()].into(),
+            ..Default::default()
+        };
+        quick.update(cx, |q, cx| q.disk_changed(&changes, cx));
+    });
+    f.command("p");
+    f.type_text("zebra");
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("zebra.rs"));
+}
+
+#[gpui::test]
+fn enter_works_after_the_list_changed_under_an_empty_box(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("a.rs");
+    f.open("b.rs");
+    f.command("p");
+    let new = f.root.join("zebra.rs");
+    fs::write(&new, "z\n").unwrap();
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    f.cx.update(|_, cx| {
+        let changes = Changes {
+            files: [new.clone()].into(),
+            ..Default::default()
+        };
+        quick.update(cx, |q, cx| q.disk_changed(&changes, cx));
+    });
+    f.draw();
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("a.rs"));
+}

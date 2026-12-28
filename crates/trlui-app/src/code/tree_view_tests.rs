@@ -141,7 +141,7 @@ fn events(f: &Fixture) -> Vec<String> {
                 }
                 TreeEvent::Renamed { from, to } => format!("renamed {} {}", name(from), name(to)),
                 TreeEvent::Deleted(path) => format!("deleted {}", name(path)),
-                TreeEvent::Changed(_) => unreachable!(),
+                TreeEvent::Changed(_) | TreeEvent::ShowSearch => unreachable!(),
             }
         })
         .collect()

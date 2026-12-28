@@ -49,7 +49,13 @@ const CONTEXT: &str = "CodeEditor";
 /// The component's own input, inside it.
 const INPUT_CONTEXT: &str = "CodeEditor > Input";
 /// The whole tab, and the places in it that take the focus: the keys for files.
-const SCREEN_CONTEXTS: [&str; 3] = ["Code", "Code > Input", "Code > CodeTree"];
+pub(super) const SCREEN_CONTEXTS: [&str; 5] = [
+    "Code",
+    "Code > Input",
+    "Code > CodeTree",
+    "Code > CodeSearch",
+    "Code > CodeQuickOpen",
+];
 /// The component's own key, for accepting a suggestion and for a new line.
 const ENTER: Enter = Enter {
     secondary: false,
@@ -92,11 +98,12 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("shift-f3", PreviousMatch, Some(CONTEXT)),
     ]);
     if mac {
-        cx.bind_keys([
-            // The component's replace; this key is for finding in files.
-            KeyBinding::new("cmd-shift-f", gpui::NoAction, input),
-            KeyBinding::new("cmd-alt-f", gpui_component::input::Replace, input),
-        ]);
+        // The component's replace; its own key finds in files.
+        cx.bind_keys([KeyBinding::new(
+            "cmd-alt-f",
+            gpui_component::input::Replace,
+            input,
+        )]);
     }
     // A `'` starts lifetimes in Rust and symbols in Scala.
     for language in ["rust", "scala"] {

@@ -947,3 +947,63 @@ fn undo_after_a_reload_keeps_the_files_line_endings(cx: &mut TestAppContext) {
     assert!(f.save("a.rs", false));
     assert_eq!(fs::read(&a).unwrap(), b"one\r\ntwo\r\n");
 }
+
+#[gpui::test]
+fn recent_files_are_latest_first_and_remembered(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    for name in ["a.rs", "b.rs", "a.rs"] {
+        f.open(name);
+    }
+    let recent = |f: &mut Fixture| f.docs.read_with(f.cx, |d, _| d.recent().to_vec());
+    assert_eq!(recent(&mut f), [f.file("a.rs"), f.file("b.rs")]);
+    // A renamed file keeps its place, a deleted one leaves the list.
+    let (from, to) = (f.file("b.rs"), f.file("d.rs"));
+    fs::rename(&from, &to).unwrap();
+    f.cx.update(|_, cx| f.docs.update(cx, |d, cx| d.renamed(&from, &to, cx)));
+    f.park();
+    assert_eq!(recent(&mut f), [f.file("a.rs"), to.clone()]);
+    let a = f.file("a.rs");
+    fs::remove_file(&a).unwrap();
+    f.cx.update(|_, cx| f.docs.update(cx, |d, cx| d.removed(&a, cx)));
+    f.park();
+    assert_eq!(recent(&mut f), [to]);
+    f.cx.update(|_, cx| f.docs.update(cx, |d, cx| d.remember_now(cx)));
+    let memory = f.state.read_with(f.cx, |s, _| s.memory().cloned().unwrap());
+    assert_eq!(memory.recent, [PathBuf::from("d.rs")]);
+}
+
+#[gpui::test]
+fn opening_a_match_selects_it(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.file("a.rs");
+    for range in [3..4, 0..2] {
+        let (docs, path) = (f.docs.clone(), path.clone());
+        f.cx.update(|window, cx| {
+            docs.update(cx, |d, cx| d.open_selecting(path, range.clone(), true, window, cx));
+        });
+        f.laid_out();
+        let doc = f.doc("a.rs");
+        let selected = f.cx.update(|_, cx| {
+            doc.read(cx).editor().unwrap().read(cx).selected_range()
+        });
+        assert_eq!(selected, range);
+    }
+}
+
+#[gpui::test]
+fn every_edit_is_told(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let path = f.open("a.rs");
+    f.events.borrow_mut().clear();
+    f.type_into("a.rs", 0, "x");
+    f.park();
+    f.type_into("a.rs", 0, "y");
+    f.park();
+    let edited = f
+        .events
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, DocumentsEvent::Edited(p) if *p == path))
+        .count();
+    assert_eq!(edited, 2);
+}

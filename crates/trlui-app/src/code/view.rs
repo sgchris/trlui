@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_component::{WindowExt as _, v_flex};
+use gpui_component::{WindowExt as _, h_flex, v_flex};
 
 use super::bars;
 use super::document::Content;
@@ -18,6 +18,10 @@ use super::editor::{
     self, CloseFile, NextTab, PreviousTab, ReopenClosed, Save, SaveAll,
 };
 use super::file_tabs::{FileTabs, FileTabsEvent};
+use super::quick_open::{GoToLine, OpenQuick, QuickOpen};
+use super::search_view::{
+    FindInFiles, NextResult, PreviousResult, SearchView, SearchViewEvent,
+};
 use super::state::{CodeEvent, CodeState};
 use super::top_bar::TopBar;
 use super::tree_view::{TreeEvent, TreeView};
@@ -32,10 +36,14 @@ pub struct CodeView {
     tree: Entity<TreeView>,
     documents: Entity<Documents>,
     file_tabs: Entity<FileTabs>,
+    quick_open: Entity<QuickOpen>,
+    search: Entity<SearchView>,
+    /// The sidebar shows the search instead of the tree.
+    searching: bool,
     split: Entity<ResizableState>,
     /// Keeps actions dispatching through this view when nothing else is focused.
     focus: FocusHandle,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// What is shown instead of a file that can't be edited.
@@ -71,6 +79,35 @@ fn message(selector: &'static str, text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+/// What the main area offers while no file is open.
+fn no_file() -> AnyElement {
+    let main = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let hint = |name: &'static str, keys: String| {
+        h_flex()
+            .w(px(260.0))
+            .gap(px(12.0))
+            .child(div().flex_1().child(name))
+            .child(div().child(keys))
+    };
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .px(px(24.0))
+        .text_color(color(tokens::TEXT_MUTED))
+        .debug_selector(|| "code-no-file".into())
+        .child("No file open")
+        .child(hint("Quick open", format!("{main}+P")))
+        .child(hint("Find in files", format!("{main}+Shift+F")))
+        .child(hint("New file", "Button above the tree".to_string()))
+        .into_any_element()
+}
+
 impl CodeView {
     pub fn new(state: Entity<CodeState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
@@ -88,7 +125,25 @@ impl CodeView {
             })
         };
         let tree = cx.new(|cx| TreeView::new(state.clone(), unsaved, window, cx));
+        let search = cx.new(|cx| SearchView::new(state.clone(), documents.clone(), window, cx));
+        let back = cx.subscribe(&search, |this, _, event: &SearchViewEvent, cx| {
+            let SearchViewEvent::ShowFiles = event;
+            this.searching = false;
+            cx.notify();
+        });
+        let quick_open =
+            cx.new(|cx| QuickOpen::new(state.clone(), documents.clone(), window, cx));
         let tree_events = cx.subscribe_in(&tree, window, |this, _, event, window, cx| {
+            match event {
+                TreeEvent::ShowSearch => return this.find(window, cx),
+                TreeEvent::Changed(changes) => {
+                    this.search
+                        .update(cx, |search, cx| search.disk_changed(changes, cx));
+                    this.quick_open
+                        .update(cx, |quick, cx| quick.disk_changed(changes, cx));
+                }
+                _ => {}
+            }
             this.documents.update(cx, |documents, cx| match event {
                 TreeEvent::Open { path, keep_focus } => {
                     documents.open_with(path.clone(), None, !keep_focus, window, cx)
@@ -96,16 +151,21 @@ impl CodeView {
                 TreeEvent::Renamed { from, to } => documents.renamed(from, to, cx),
                 TreeEvent::Deleted(path) => documents.removed(path, cx),
                 TreeEvent::Changed(changes) => documents.disk_changed(changes, cx),
+                TreeEvent::ShowSearch => {}
             });
         });
         let file_tabs = cx.new(|cx| FileTabs::new(documents.clone(), window, cx));
         let reveals = cx.subscribe(&file_tabs, |this, _, event: &FileTabsEvent, cx| {
             let FileTabsEvent::Reveal(path) = event;
+            this.searching = false;
             this.tree.update(cx, |tree, cx| tree.reveal(path, cx));
+            cx.notify();
         });
         let shown = cx.observe(&documents, |_, _, cx| cx.notify());
         let changes = cx.subscribe_in(&documents, window, |this, _, event, window, cx| {
             match event {
+                // Typing redraws what shows it.
+                DocumentsEvent::Edited(_) => {}
                 DocumentsEvent::Toast(toast) => {
                     window.push_notification(toast.clone().notification(), cx);
                 }
@@ -123,9 +183,12 @@ impl CodeView {
             tree,
             documents,
             file_tabs,
+            quick_open,
+            search,
+            searching: false,
             split: cx.new(|_| ResizableState::default()),
             focus: cx.focus_handle(),
-            _subscriptions: [observe, events, tree_events, reveals, shown, changes],
+            _subscriptions: [observe, events, tree_events, reveals, shown, changes, back],
         }
     }
 
@@ -142,9 +205,49 @@ impl CodeView {
         &self.file_tabs
     }
 
+    #[cfg(test)]
+    pub fn quick_open(&self) -> &Entity<QuickOpen> {
+        &self.quick_open
+    }
+
+    #[cfg(test)]
+    pub fn search_view(&self) -> &Entity<SearchView> {
+        &self.search
+    }
+
+    /// Show the search, looking for the selection when it is within one line.
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).root().is_none() {
+            return;
+        }
+        let selection = self
+            .documents
+            .read(cx)
+            .active()
+            .and_then(|doc| doc.read(cx).editor())
+            .map(|editor| editor.read(cx).selected_value().to_string())
+            .filter(|text| !text.is_empty() && !text.contains(['\n', '\r']));
+        self.searching = true;
+        self.search
+            .update(cx, |search, cx| search.focus_query(selection, window, cx));
+        cx.notify();
+    }
+
+    /// Stop walks and searches; done when a replacement under way is.
+    pub fn stop(&self, cx: &App) -> gpui::Task<()> {
+        self.quick_open.read(cx).stop(cx);
+        let search = self.search.read(cx);
+        search.stop();
+        search.finish_replacing(cx)
+    }
+
     /// The file tree and the search.
     fn sidebar_body(&mut self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        Some(self.tree.clone().into_any_element())
+        Some(if self.searching {
+            self.search.clone().into_any_element()
+        } else {
+            self.tree.clone().into_any_element()
+        })
     }
 
     /// The row of open files and the breadcrumb.
@@ -164,7 +267,7 @@ impl CodeView {
 
     fn editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(doc) = self.documents.read(cx).active() else {
-            return message("code-no-file", "No file open");
+            return no_file();
         };
         let doc = doc.read(cx);
         match (&doc.content, doc.editor()) {
@@ -179,9 +282,9 @@ impl CodeView {
         bars::status_bar(self.documents.read(cx), cx)
     }
 
-    /// What floats above everything, such as quick open.
+    /// What floats above the editor.
     fn overlay(&mut self, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+        Some(self.quick_open.clone().into_any_element())
     }
 
     /// Why the chosen worktree can't be worked on.
@@ -232,11 +335,13 @@ impl CodeView {
             });
         let main = v_flex()
             .size_full()
+            .relative()
             .min_w_0()
             .bg(color(tokens::SURFACE))
             .children(self.file_tabs(cx))
             .child(div().flex_1().min_h_0().child(self.editor(cx)))
-            .children(self.status_bar(cx));
+            .children(self.status_bar(cx))
+            .children(self.overlay(cx));
         let this = cx.entity().downgrade();
         h_resizable("code-split")
             .with_state(&self.split)
@@ -302,8 +407,24 @@ impl Render for CodeView {
                     .update(cx, |d, cx| d.reopen_closed(window, cx));
             }))
             .child(self.top_bar.clone())
+            .on_action(cx.listener(|this, _: &OpenQuick, window, cx| {
+                this.quick_open
+                    .update(cx, |quick, cx| quick.toggle(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| {
+                this.quick_open
+                    .update(cx, |quick, cx| quick.show(":", window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &NextResult, window, cx| {
+                this.search
+                    .update(cx, |search, cx| search.next_match(true, window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PreviousResult, window, cx| {
+                this.search
+                    .update(cx, |search, cx| search.next_match(false, window, cx));
+            }))
             .child(div().flex_1().min_h_0().child(self.body(cx)))
-            .children(self.overlay(cx))
     }
 }
 

@@ -1,0 +1,255 @@
+//! Find and replace in files, driven by the keys and the mouse.
+
+use std::fs;
+use std::time::Duration;
+
+use gpui::{Entity, TestAppContext};
+use trlui_code::watch::Changes;
+
+use super::editor_tests::{Fixture, open};
+use super::search_view::SearchView;
+
+const FILES: [(&str, &str); 3] = [
+    ("a.rs", "let old = 1;\nkeep\nold old\n"),
+    ("b.rs", "old\n"),
+    ("src/c.rs", "nothing\n"),
+];
+
+fn view(f: &mut Fixture) -> Entity<SearchView> {
+    f.cx.update(|_, cx| f.view.read(cx).search_view().clone())
+}
+
+/// `name:line:matches` of every listed line.
+fn listed(f: &mut Fixture) -> Vec<String> {
+    let search = view(f);
+    f.cx.update(|_, cx| search.read(cx).listed())
+}
+
+fn status(f: &mut Fixture) -> String {
+    let search = view(f);
+    f.cx.update(|_, cx| search.read(cx).status_text(cx))
+}
+
+fn wait(f: &mut Fixture) {
+    f.cx.executor().advance_clock(Duration::from_millis(200));
+    f.draw();
+}
+
+/// Open the search and look for `old`.
+fn find(f: &mut Fixture) {
+    f.command("shift-f");
+    f.type_text("old");
+    wait(f);
+}
+
+/// Show the replace row and type the replacement.
+fn replace_with(f: &mut Fixture, with: &str) {
+    f.click("code-search-show-replace");
+    f.click("code-search-replace");
+    f.type_text(with);
+}
+
+#[gpui::test]
+fn it_searches_a_moment_after_two_characters(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("shift-f");
+    assert!(f.shows("code-search"));
+    f.type_text("o");
+    wait(&mut f);
+    assert!(listed(&mut f).is_empty());
+    f.enter();
+    assert!(!listed(&mut f).is_empty());
+    f.type_text("ld");
+    wait(&mut f);
+    assert_eq!(listed(&mut f), ["a.rs:0:1", "a.rs:2:2", "b.rs:0:1"]);
+    assert_eq!(status(&mut f), "4 matches in 2 files");
+    f.type_text("zz");
+    wait(&mut f);
+    assert_eq!(status(&mut f), "No results");
+    // Back to the tree; the results are still there on return.
+    f.click("code-show-files");
+    assert!(f.shows("code-new-file"));
+    f.click("code-show-search");
+    assert_eq!(status(&mut f), "No results");
+}
+
+#[gpui::test]
+fn the_selection_is_searched_for(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("a.rs");
+    f.select(4..7);
+    f.command("shift-f");
+    wait(&mut f);
+    assert_eq!(listed(&mut f).len(), 3);
+}
+
+#[gpui::test]
+fn a_click_selects_the_match_and_f4_goes_on(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    // The file, then its first line.
+    f.click("code-search-row-1");
+    assert_eq!(f.active().as_deref(), Some("a.rs"));
+    assert_eq!(f.selections(), std::slice::from_ref(&(4..7)));
+    f.press("f4");
+    assert_eq!(f.selections(), std::slice::from_ref(&(18..21)));
+    f.press("f4");
+    assert_eq!(f.selections(), std::slice::from_ref(&(22..25)));
+    f.press("f4");
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+    f.press("shift-f4");
+    assert_eq!(f.active().as_deref(), Some("a.rs"));
+    assert_eq!(f.selections(), std::slice::from_ref(&(22..25)));
+}
+
+#[gpui::test]
+fn arrows_and_enter_open_a_result(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    f.press("down down");
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("a.rs"));
+    assert_eq!(f.selections(), std::slice::from_ref(&(4..7)));
+}
+
+#[gpui::test]
+fn an_open_file_is_replaced_in_the_editor_in_one_step(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("a.rs");
+    find(&mut f);
+    replace_with(&mut f, "new");
+    f.click("code-search-replace-all");
+    assert!(f.dialog_open());
+    f.enter();
+    assert!(!f.dialog_open());
+    // Left unsaved, to be looked at; the closed one is written.
+    assert_eq!(f.on_disk("a.rs"), FILES[0].1);
+    assert_eq!(f.on_disk("b.rs"), "new\n");
+    assert_eq!(f.text(), "let new = 1;\nkeep\nnew new\n");
+    assert!(status(&mut f).is_empty() || status(&mut f) == "No results");
+    assert!(f.shows("code-search-undo"));
+    let docs = f.docs.clone();
+    let dirty = f.cx.update(|_, cx| docs.read(cx).dirty_paths(cx).len());
+    assert_eq!(dirty, 1);
+
+    f.click("code-search-undo");
+    assert_eq!(f.text(), FILES[0].1);
+    assert_eq!(f.on_disk("b.rs"), FILES[1].1);
+    let dirty = f.cx.update(|_, cx| docs.read(cx).dirty_paths(cx).len());
+    assert_eq!(dirty, 0);
+}
+
+#[gpui::test]
+fn escape_replaces_nothing(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    replace_with(&mut f, "new");
+    f.click("code-search-replace-all");
+    f.press("escape");
+    assert!(!f.dialog_open());
+    assert_eq!(f.on_disk("a.rs"), FILES[0].1);
+}
+
+#[gpui::test]
+fn lines_left_out_stay_and_a_changed_file_is_searched_again(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    // Leave out the first line of a.rs.
+    let search = view(&mut f);
+    f.cx.update(|_, cx| search.update(cx, |s, cx| s.leave_out(1, cx)));
+    f.draw();
+    assert_eq!(listed(&mut f), ["a.rs:2:2", "b.rs:0:1"]);
+
+    let a = f.root.join("a.rs");
+    fs::write(&a, "// more\nlet old = 1;\nkeep\nold old\n").unwrap();
+    f.cx.update(|_, cx| {
+        let changes = Changes {
+            files: [a.clone()].into(),
+            ..Default::default()
+        };
+        search.update(cx, |s, cx| s.disk_changed(&changes, cx));
+    });
+    wait(&mut f);
+    assert_eq!(listed(&mut f), ["a.rs:3:2", "b.rs:0:1"]);
+
+    replace_with(&mut f, "new");
+    f.click("code-search-replace-all");
+    f.enter();
+    assert_eq!(f.on_disk("a.rs"), "// more\nlet old = 1;\nkeep\nnew new\n");
+}
+
+#[gpui::test]
+fn a_file_changed_since_the_search_is_left_and_said(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    replace_with(&mut f, "new");
+    // Behind the back of the search.
+    fs::write(f.root.join("b.rs"), "old!\n").unwrap();
+    f.click("code-search-replace-all");
+    f.enter();
+    assert_eq!(f.on_disk("b.rs"), "old!\n");
+    assert!(f.shows("code-search-skipped"));
+}
+
+#[gpui::test]
+fn typing_in_an_open_file_searches_it_again(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("b.rs");
+    find(&mut f);
+    let editor = f.state();
+    f.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(0..0, cx);
+            editor.replace("old\n", window, cx);
+        });
+    });
+    f.draw();
+    wait(&mut f);
+    assert_eq!(listed(&mut f).len(), 4);
+}
+
+#[gpui::test]
+fn the_buttons_of_a_row_leave_out_and_replace(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    f.click("code-search-show-replace");
+    // Choose the first line of a.rs, which shows its buttons; leave it out.
+    f.press("down down");
+    f.click("code-search-leave-1");
+    assert_eq!(listed(&mut f), ["a.rs:2:2", "b.rs:0:1"]);
+    // Nothing was opened by it.
+    assert_eq!(f.tabs(), 0);
+    f.click("code-search-replace");
+    f.type_text("new");
+    f.press("down");
+    f.click("code-search-replace-row-1");
+    assert_eq!(f.on_disk("a.rs"), "let old = 1;\nkeep\nnew new\n");
+    assert_eq!(f.on_disk("b.rs"), "old\n");
+    assert_eq!(f.tabs(), 0);
+}
+
+#[gpui::test]
+fn many_matches_in_an_open_file_are_replaced_at_once(cx: &mut TestAppContext) {
+    let text = "old\n".repeat(5_000);
+    let mut f = open(cx, &[("a.rs", text.as_str())]);
+    f.open("a.rs");
+    find(&mut f);
+    replace_with(&mut f, "newer");
+    f.click("code-search-replace-all");
+    let started = std::time::Instant::now();
+    f.enter();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(f.text(), "newer\n".repeat(5_000));
+    // One step to take it back.
+    let editor = f.state();
+    let handle =
+        f.cx.update(|_, cx| gpui::Focusable::focus_handle(editor.read(cx), cx));
+    f.cx.update(|window, cx| window.focus(&handle, cx));
+    f.draw();
+    f.command("z");
+    assert_eq!(f.text(), text);
+}
