@@ -52,12 +52,31 @@ pub(crate) fn walker(root: &Path) -> WalkBuilder {
         // Also in a folder that isn't a repository.
         .require_git(false)
         .follow_links(false)
-        .filter_entry(|entry| !is_git(entry));
+        .filter_entry(|entry| !is_skipped(entry));
     walk
 }
 
-fn is_git(entry: &DirEntry) -> bool {
-    entry.file_name().eq_ignore_ascii_case(".git")
+/// `.git`, and another worktree of a repository that lies inside this one.
+fn is_skipped(entry: &DirEntry) -> bool {
+    if entry.file_name().eq_ignore_ascii_case(".git") {
+        return true;
+    }
+    entry.depth() > 0
+        && entry.file_type().is_some_and(|kind| kind.is_dir())
+        && is_worktree(entry.path())
+}
+
+/// Its `.git` file points into a repository's `worktrees`; a submodule's
+/// points into `modules`.
+fn is_worktree(dir: &Path) -> bool {
+    fs::read_to_string(dir.join(".git")).is_ok_and(|text| {
+        text.strip_prefix("gitdir:").is_some_and(|git| {
+            Path::new(git.trim())
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "worktrees")
+        })
+    })
 }
 
 /// The path below `root`, `/` separated; `None` outside it or when it isn't UTF-8.
@@ -246,7 +265,7 @@ pub fn update(
         let mut walk = walker(root);
         walk.filter_entry(move |entry| {
             let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
-            !is_git(entry)
+            !is_skipped(entry)
                 && relative(&base, entry.path()).is_some_and(|p| wanted.wants(&p, is_dir))
         });
         for entry in walk.build() {
@@ -740,5 +759,21 @@ mod tests {
             println!("{pattern}: {took:?}");
             assert!(took.as_millis() < 50, "{pattern}: {took:?}");
         }
+    }
+
+    #[test]
+    fn another_worktree_inside_is_left_out_and_a_submodule_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "a", "");
+        write(root, "wt/.git", "gitdir: C:/r/.git/worktrees/wt\n");
+        write(root, "wt/b", "");
+        write(root, "sub/.git", "gitdir: ../.git/modules/sub\n");
+        write(root, "sub/c", "");
+        assert_eq!(built(root), ["a", "sub/c"]);
+        let mut index = build(root, &AtomicBool::new(false));
+        let changed = [root.join("wt"), root.join("wt/b")].into();
+        update(&mut index, root, &changed, &AtomicBool::new(false));
+        assert_eq!(index.files.len(), 2);
     }
 }

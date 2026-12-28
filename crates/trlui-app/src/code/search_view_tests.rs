@@ -253,3 +253,90 @@ fn many_matches_in_an_open_file_are_replaced_at_once(cx: &mut TestAppContext) {
     f.command("z");
     assert_eq!(f.text(), text);
 }
+
+#[gpui::test]
+fn going_to_the_files_and_back_keeps_the_search(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("shift-f");
+    f.type_text("OLD");
+    wait(&mut f);
+    // Its selection reads differently from what was typed.
+    f.click("code-search-row-1");
+    f.click("code-show-files");
+    f.click("code-show-search");
+    wait(&mut f);
+    let search = view(&mut f);
+    let query = f.cx.update(|_, cx| search.read(cx).query_text(cx));
+    assert_eq!(query, "OLD");
+}
+
+#[gpui::test]
+fn a_match_that_came_after_the_question_is_not_replaced(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.open("b.rs");
+    find(&mut f);
+    replace_with(&mut f, "new");
+    f.click("code-search-replace-all");
+    let editor = f.state();
+    f.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(3..3, cx);
+            editor.replace(" old.x()", window, cx);
+        });
+    });
+    f.draw();
+    f.enter();
+    assert_eq!(f.text(), "old old.x()\n");
+    assert!(f.shows("code-search-skipped"));
+}
+
+#[gpui::test]
+fn old_results_do_not_arrive_under_new_text(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("shift-f");
+    f.type_text("ol");
+    wait(&mut f);
+    f.type_text("d");
+    let search = view(&mut f);
+    let input = f.cx.update(|_, cx| search.read(cx).query().clone());
+    // Start the search and type on before it has run.
+    f.cx.update(|_, cx| search.update(cx, |s, cx| s.search_now(cx)));
+    f.cx.update(|window, cx| {
+        input.update(cx, |input, cx| input.replace("zz", window, cx));
+    });
+    f.draw();
+    assert!(listed(&mut f).is_empty());
+}
+
+#[gpui::test]
+fn a_second_replacement_in_a_file_need_not_wait(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    find(&mut f);
+    f.click("code-search-show-replace");
+    f.click("code-search-replace");
+    f.type_text("newer");
+    f.press("down down");
+    f.click("code-search-replace-row-1");
+    // At once, before any change is reported.
+    f.press("down");
+    f.click("code-search-replace-row-1");
+    assert_eq!(f.on_disk("a.rs"), "let newer = 1;\nkeep\nnewer newer\n");
+    assert!(!f.shows("code-search-skipped"));
+}
+
+#[gpui::test]
+fn many_changes_under_many_results_are_quick(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..2_000).map(|n| format!("d/{n}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "old\n")).collect();
+    let mut f = open(cx, &files);
+    find(&mut f);
+    let search = view(&mut f);
+    let changes = Changes {
+        files: (0..5_000).map(|n| f.root.join(format!("e/{n}"))).collect(),
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    f.cx.update(|_, cx| search.update(cx, |s, cx| s.disk_changed(&changes, cx)));
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+}

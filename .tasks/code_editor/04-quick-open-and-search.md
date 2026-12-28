@@ -84,14 +84,14 @@ pub fn undo_replace(done: &[Replaced]) -> Vec<(PathBuf, String)>;   // returns t
 
 ## Steps
 
-- [ ] **1. Index and ranking.** Tests: `parse_query` table (`a:12`, `a:12:4`, `:12`, `C:\x`, `a:`); ignore rules, nested `.gitignore`, hidden files in, `.git` out, a folder that isn't a repository; the two ranking examples plus ten more over this repository's real file list, stored as a fixture; cancelling returns `None` quickly. Benchmark, `#[ignore]`d and run in release: 100,000 generated paths under 50 ms.
-- [ ] **2. Quick open.** GPUI tests: open, type, `Enter`; previous file by `Mod+P`, `Enter`; `enter_waits_for_the_current_text`; `Escape` restores the focus; `:12`.
-- [ ] **3. Search.** Tests: case, word (also `é` at the edges), regex, a bad regex, include `*.rs,src/**`, exclude; CRLF lines have no `\r` in `text`; matches on a very long line; unsaved text; cancel; the limit; positions agree with the file.
-- [ ] **4. Replace.** Tests: `$1` with regex and literally without; a CRLF file with a BOM changes only at the matches; a file changed since the search is untouched and reported; a read-only file is reported and the others are done; undo restores all, except a file edited since; zero-length regex matches such as `x*` don't loop.
-- [ ] **5. Search view.** GPUI tests: click selects the match in the editor; replacing in an open file is one undo step and leaves it dirty; `Enter` in the confirmation replaces, `Escape` doesn't.
-- [ ] **6. Fill in** the empty state's key hints from C1.
-- [ ] **7. Try both** on a large repository. Screenshot of the box and the results.
-- [ ] **8. Commit**, set C4 to Done in [INDEX.md](./INDEX.md).
+- [x] **1. Index and ranking.** Tests: `parse_query` table (`a:12`, `a:12:4`, `:12`, `C:\x`, `a:`); ignore rules, nested `.gitignore`, hidden files in, `.git` out, a folder that isn't a repository; the two ranking examples plus ten more over this repository's real file list, stored as a fixture; cancelling returns `None` quickly. Benchmark, `#[ignore]`d and run in release: 100,000 generated paths under 50 ms.
+- [x] **2. Quick open.** GPUI tests: open, type, `Enter`; previous file by `Mod+P`, `Enter`; `enter_waits_for_the_current_text`; `Escape` restores the focus; `:12`.
+- [x] **3. Search.** Tests: case, word (also `é` at the edges), regex, a bad regex, include `*.rs,src/**`, exclude; CRLF lines have no `\r` in `text`; matches on a very long line; unsaved text; cancel; the limit; positions agree with the file.
+- [x] **4. Replace.** Tests: `$1` with regex and literally without; a CRLF file with a BOM changes only at the matches; a file changed since the search is untouched and reported; a read-only file is reported and the others are done; undo restores all, except a file edited since; zero-length regex matches such as `x*` don't loop.
+- [x] **5. Search view.** GPUI tests: click selects the match in the editor; replacing in an open file is one undo step and leaves it dirty; `Enter` in the confirmation replaces, `Escape` doesn't.
+- [x] **6. Fill in** the empty state's key hints from C1.
+- [ ] **7. Try both** on a large repository. Screenshot of the box and the results. *Not done: the app wasn't driven by hand. Timed headless instead; C5 step 5 takes the screenshots.*
+- [x] **8. Commit**, set C4 to Done in [INDEX.md](./INDEX.md).
 
 ## Verification
 At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`, and in a separate target folder the release benchmarks. Then `cargo clippy --workspace --all-targets`.
@@ -102,6 +102,22 @@ At the same time: `cargo test -p trlui-code`, `cargo test -p trlui-app code::`, 
 3. Switching worktree or quitting stops a running walk at once.
 
 ## Definition of Done
-- [ ] Tests above exist and pass; clippy is clean.
-- [ ] Speed targets for quick open and search are met; numbers are written in C5's table.
-- [ ] No shared file changed.
+- [x] Tests above exist and pass; clippy is clean.
+- [x] Speed targets for quick open and search are met; numbers are written in C5's table.
+- [x] No shared file changed.
+
+## As built
+- `replace_on_disk` takes `Chosen { path, stamp, lines }`, so that lines can be left out.
+- Recent files are kept in `code.json` as `recent`, per worktree.
+- Another worktree inside the chosen one, such as under `.claude/worktrees/`, is left out of quick open and search; submodules are in.
+- Replace on a line cut at the 10,000 limit replaces the whole line.
+- Code: `code/indexer.rs`, `code/search_view/{render,replace}.rs` and `code/replace_dialog.rs` beside the files listed above.
+
+Left for C5 to judge (from the C4 review):
+- F4 starts over from the first match once the current one is edited away or its line moves.
+- A listed file that has no match for a moment, or can't be read once, leaves the list until the next search.
+- Switching worktree during a replacement hides what it skipped, and its Undo.
+- A long replacement shows no progress; its buttons only disappear.
+- `SearchView::left_files` is written and never read.
+- An index update that started before a rebuild can, finishing after it, put the older list back.
+- On Linux only watched folders report changes; quick open rebuilds its list when opened.

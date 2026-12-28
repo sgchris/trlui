@@ -3,13 +3,14 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 use gpui::{App, AppContext as _, Context, Window};
 use trlui_code::file;
 use trlui_code::search::{self, Chosen, FileMatches, LineMatch, ReplaceReport, Replaced};
 
 use super::super::replace_dialog;
-use super::{Row, SearchView, count, counted, in_files, name_of};
+use super::{Row, SearchView, count, counted, in_files, name_of, search_files};
 
 /// What was replaced in an open file.
 pub(super) struct Edited {
@@ -31,20 +32,17 @@ pub(super) struct Banner {
     pub undo: Option<Undo>,
 }
 
-/// Whether `text` still holds `lines`, which are in order, where the search
-/// found them.
-fn still_there(text: &str, lines: &[LineMatch]) -> bool {
-    let (mut number, mut counted) = (0, 0);
-    lines.iter().all(|line| {
-        let Some(between) = text.as_bytes().get(counted..line.start) else {
-            return false;
-        };
-        number += between.iter().filter(|&&b| b == b'\n').count();
-        counted = line.start;
-        number == line.line as usize
-            && text
-                .get(line.start..)
-                .is_some_and(|rest| rest.starts_with(&line.text))
+/// Whether every line of `listed` is in `now` as it was, with no match more
+/// or less. With `cut`, a line may have matches that weren't listed.
+fn as_listed(listed: &[LineMatch], now: &[LineMatch], cut: bool) -> bool {
+    let now: HashMap<u32, &LineMatch> = now.iter().map(|line| (line.line, line)).collect();
+    listed.iter().all(|line| {
+        now.get(&line.line).is_some_and(|now| {
+            now.start == line.start
+                && now.text == line.text
+                && now.ranges.starts_with(&line.ranges)
+                && (cut || now.ranges.len() == line.ranges.len())
+        })
     })
 }
 
@@ -130,13 +128,17 @@ impl SearchView {
         let mut on_disk = Vec::new();
         let mut edited = Vec::new();
         let mut skipped: Vec<(PathBuf, String)> = Vec::new();
+        // What each open file holds once its turn is over.
+        let mut texts: HashMap<PathBuf, String> = HashMap::new();
         for file in files.iter().filter(|file| file.path.starts_with(&root)) {
             let Some(text) = self.documents.read(cx).text_of(&file.path, cx) else {
                 on_disk.push(chosen(file));
                 continue;
             };
-            if !still_there(&text, &file.lines) {
+            let now = search::search_file(&root, &file.path, &matcher, Some(&text));
+            if !now.is_some_and(|(now, _)| as_listed(&file.lines, &now.lines, self.cut)) {
                 skipped.push((file.path.clone(), search::CHANGED.into()));
+                texts.insert(file.path.clone(), text);
                 continue;
             }
             let lines = file.lines.iter().map(|line| line.line).collect();
@@ -146,6 +148,7 @@ impl SearchView {
             self.documents.update(cx, |documents, cx| {
                 documents.apply_edits(&file.path, edits, window, cx)
             });
+            texts.insert(file.path.clone(), after.clone());
             edited.push(Edited {
                 path: file.path.clone(),
                 before: text,
@@ -156,21 +159,39 @@ impl SearchView {
         let (done, replacing) = smol::channel::bounded::<()>(1);
         self.replacing = Some(replacing);
         let undoable = search::can_undo(&on_disk);
-        let written = cx.background_spawn(async move {
-            let report = search::replace_on_disk(&on_disk, &matcher, &with);
-            drop(done);
-            report
-        });
+        let written = {
+            let (root, touched) = (root.clone(), files.clone());
+            cx.background_spawn(async move {
+                let report = search::replace_on_disk(&on_disk, &matcher, &with);
+                // At once, so that the rows never stand for what was there
+                // before.
+                let touched = touched
+                    .into_iter()
+                    .map(|file| {
+                        let text = texts.remove(&file.path);
+                        (file.path, text)
+                    })
+                    .collect();
+                let again = search_files(&root, &matcher, touched, &AtomicBool::new(false));
+                drop(done);
+                (report, again)
+            })
+        };
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
-            let mut report = written.await;
+            let (mut report, again) = written.await;
             this.update(cx, |this, cx| {
                 this.replacing = None;
                 if this.root.as_ref() != Some(&root) {
                     return;
                 }
                 report.skipped.append(&mut skipped);
-                this.replaced(generation, files, report, edited, undoable, cx);
+                this.replaced(&files, report, edited, undoable, cx);
+                // A newer search has its own results.
+                if this.generation == generation {
+                    this.replacements += 1;
+                    this.searched_again(again, cx);
+                }
             })
             .ok();
         })
@@ -180,8 +201,7 @@ impl SearchView {
 
     fn replaced(
         &mut self,
-        generation: u64,
-        files: Vec<FileMatches>,
+        files: &[FileMatches],
         report: ReplaceReport,
         open: Vec<Edited>,
         undoable: bool,
@@ -193,26 +213,10 @@ impl SearchView {
             .map(|file| &file.path)
             .chain(open.iter().map(|file| &file.path))
             .collect();
-        let lines: HashMap<&PathBuf, &[LineMatch]> = files
-            .iter()
-            .filter(|file| done.contains(&file.path))
-            .map(|file| (&file.path, &file.lines[..]))
-            .collect();
-        let matches: usize = lines.values().map(|lines| count(lines)).sum();
-        // A newer search has its own results.
-        if generation == self.generation {
-            for (path, lines) in &lines {
-                let Some(at) = self.results.iter().position(|f| f.matches.path == **path) else {
-                    continue;
-                };
-                let gone: HashSet<u32> = lines.iter().map(|line| line.line).collect();
-                let left = &mut self.results[at].matches.lines;
-                left.retain(|line| !gone.contains(&line.line));
-                if left.is_empty() {
-                    self.results.remove(at);
-                }
-            }
-        }
+        let replaced = files.iter().filter(|file| done.contains(&file.path));
+        let (in_how_many, matches) = replaced.fold((0, 0), |(files, matches), file| {
+            (files + 1, matches + count(&file.lines))
+        });
         let changed = report
             .skipped
             .iter()
@@ -234,11 +238,10 @@ impl SearchView {
                 .map(|(path, why)| format!("{} was left alone: {why}.", name_of(path))),
         );
         let text = if matches > 0 {
-            format!("Replaced {}", in_files(matches, lines.len()))
+            format!("Replaced {}", in_files(matches, in_how_many))
         } else {
             "Nothing was replaced".to_string()
         };
-        let touched: HashSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
         self.banner = Some(Banner {
             text,
             notes,
@@ -247,9 +250,7 @@ impl SearchView {
                 open,
             }),
         });
-        // Where the rest of those files is now.
-        self.changed(|file| touched.contains(&file.path), cx);
-        self.listed_changed(cx);
+        cx.notify();
     }
 
     /// Put back what the last replacement changed.

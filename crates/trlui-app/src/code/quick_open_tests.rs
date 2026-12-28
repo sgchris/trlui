@@ -155,3 +155,25 @@ fn enter_works_after_the_list_changed_under_an_empty_box(cx: &mut TestAppContext
     f.enter();
     assert_eq!(f.active().as_deref(), Some("a.rs"));
 }
+
+#[gpui::test]
+fn a_letter_typed_and_taken_back_leaves_the_text_that_is_there(cx: &mut TestAppContext) {
+    let mut f = open(cx, &FILES);
+    f.command("p");
+    f.type_text("b.r");
+    let quick = f.cx.update(|_, cx| f.view.read(cx).quick_open().clone());
+    let input = f.cx.update(|_, cx| quick.read(cx).input().clone());
+    // Before the ranking of the longer text has run.
+    for text in ["a.rs", "b.r"] {
+        f.cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                let end = input.value().len();
+                input.set_selected_range(0..end, cx);
+                input.replace(text, window, cx);
+            });
+        });
+    }
+    f.draw();
+    f.enter();
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+}

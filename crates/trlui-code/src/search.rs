@@ -238,7 +238,9 @@ fn matching_lines(text: &str, m: &Matcher, cancel: &AtomicBool) -> Option<Vec<Li
         if number % CHECKED == 0 && cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let mut ranges: Vec<Range<usize>> = m.ranges(line).take(MAX_MATCHES - matches).collect();
+        // One more than the limit, so that the caller knows of it.
+        let room = MAX_MATCHES + 1 - matches;
+        let mut ranges: Vec<Range<usize>> = m.ranges(line).take(room).collect();
         let Some(first) = ranges.first().map(|r| r.start) else {
             continue;
         };
@@ -253,8 +255,7 @@ fn matching_lines(text: &str, m: &Matcher, cancel: &AtomicBool) -> Option<Vec<Li
             ranges,
             start: at + start,
         });
-        // One more than the limit, so that the caller knows of it.
-        if matches >= MAX_MATCHES {
+        if matches > MAX_MATCHES {
             break;
         }
     }
@@ -366,19 +367,21 @@ pub fn search(
     }
 }
 
-/// One file again; `None` when nothing in it matches or it isn't searched.
+/// One file again, and whether it holds more than is listed; `None` when
+/// nothing in it matches or it isn't searched.
 pub fn search_file(
     root: &Path,
     path: &Path,
     m: &Matcher,
     open: Option<&str>,
-) -> Option<FileMatches> {
+) -> Option<(FileMatches, bool)> {
     if !m.wants(path.strip_prefix(root).ok()?) {
         return None;
     }
     let mut file = matches_in(path, m, open, &AtomicBool::new(false))?;
+    let cut = count(&file.lines) > MAX_MATCHES;
     trim(&mut file.lines, MAX_MATCHES);
-    Some(file)
+    Some((file, cut))
 }
 
 /// `$1x` as `${1}x`: a number is the whole name of its group.
@@ -993,5 +996,17 @@ mod tests {
         walk.join().unwrap();
         println!("first result: {first:?}, all: {:?}", started.elapsed());
         assert!(first.as_millis() < 200, "{first:?}");
+    }
+
+    #[test]
+    fn one_file_with_more_than_the_limit_says_it_is_cut() {
+        let dir = one(&"old\n".repeat(MAX_MATCHES + 2_000));
+        let m = matcher("old");
+        let (files, done) = run(dir.path(), &m, &HashMap::new());
+        assert_eq!(count(&files[0].lines), MAX_MATCHES);
+        assert!(matches!(done, Some(SearchEvent::Done { cut: true, .. })));
+        let path = dir.path().join("a.txt");
+        let (file, cut) = search_file(dir.path(), &path, &m, None).unwrap();
+        assert_eq!((count(&file.lines), cut), (MAX_MATCHES, true));
     }
 }

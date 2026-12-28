@@ -11,7 +11,7 @@ This file holds the decisions every task shares. Each task file is a complete pl
 | [x] | **C1** | [Foundation: crate, empty Code tab, worktree selector, all shared-file edits](./01-foundation.md) | — | Done |
 | [x] | **C2** | [File tree sidebar](./02-file-tree.md) | C1 | Done |
 | [x] | **C3** | [Editor](./03-editor.md) | C1 | Done |
-| [ ] | **C4** | [Quick open, find and replace in files](./04-quick-open-and-search.md) | C2, C3 | Not Started |
+| [x] | **C4** | [Quick open, find and replace in files](./04-quick-open-and-search.md) | C2, C3 | Done |
 | [ ] | **C5** | [Review, performance, polish and release](./05-review-and-finish.md) | C4 | Not Started |
 
 **Why five.** Each task ends with something usable and testable, and each has one kind of difficulty: plumbing, file operations, editing, searching, judging the whole. Fewer would mix file deletion with editor work in one review. More would cut the editor into pieces that can't be tried by hand. C2 and C3 own different files and can run in parallel after C1, but one after the other is simpler and is the default.
@@ -118,7 +118,7 @@ crates/trlui-app/src/code/
   mod.rs  screen.rs  state.rs  view.rs  worktrees.rs  top_bar.rs   C1
   tree_view.rs  name_input.rs                        C2
   documents.rs  document.rs  editor.rs  completion.rs  file_tabs.rs   C3
-  quick_open.rs  search_view.rs                      C4
+  quick_open.rs  indexer.rs  search_view.rs          C4
 ```
 
 - `CodeState` (one entity) owns the chosen worktree, what is remembered per worktree, and is the only writer of `~/.trlui/code.json`.

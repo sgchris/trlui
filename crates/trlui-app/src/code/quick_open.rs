@@ -236,6 +236,10 @@ impl QuickOpen {
         if !pattern.is_empty() {
             if self.ranked.as_deref() != Some(pattern) {
                 self.rank(false, window, cx);
+            } else {
+                // The rows are of this text; a ranking of another may still run.
+                self.cancel.store(true, Ordering::Relaxed);
+                self.generation += 1;
             }
             cx.notify();
             return;

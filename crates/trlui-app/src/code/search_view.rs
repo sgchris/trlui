@@ -1,7 +1,7 @@
 //! The Search side of the sidebar: find and replace in the files of the
 //! worktree.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -100,6 +100,27 @@ pub fn sidebar_switch(
         .child(side("code-show-search", "Search", true))
 }
 
+/// What searching files again found: `None` for a file without matches.
+type Found = HashMap<PathBuf, Option<(FileMatches, bool)>>;
+
+/// Search each of these again; `text` stands for a file open in an editor.
+fn search_files(
+    root: &Path,
+    matcher: &Matcher,
+    files: Vec<(PathBuf, Option<String>)>,
+    cancel: &AtomicBool,
+) -> Found {
+    let mut found = Found::new();
+    for (path, text) in files {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let again = search::search_file(root, &path, matcher, text.as_deref());
+        found.insert(path, again);
+    }
+    found
+}
+
 struct Listed {
     matches: FileMatches,
     folded: bool,
@@ -175,6 +196,9 @@ pub struct SearchView {
     /// Listed files that changed since they were searched.
     stale: BTreeSet<PathBuf>,
     refresh: Option<Task<()>>,
+    refreshing: bool,
+    /// Goes up with every replacement; what was read before it is out of date.
+    replacements: u64,
     selected: Option<usize>,
     current: Option<At>,
     banner: Option<Banner>,
@@ -255,6 +279,8 @@ impl SearchView {
             debounce: None,
             stale: BTreeSet::new(),
             refresh: None,
+            refreshing: false,
+            replacements: 0,
             selected: None,
             current: None,
             banner: None,
@@ -304,6 +330,7 @@ impl SearchView {
         self.debounce = None;
         self.stale.clear();
         self.refresh = None;
+        self.refreshing = false;
         self.selected = None;
         self.current = None;
         self.banner = None;
@@ -364,6 +391,14 @@ impl SearchView {
             self.debounce = None;
             return;
         }
+        // Nothing more of the old text arrives under the new one. Half a
+        // search isn't the results of that text either.
+        if self.searching {
+            self.stop();
+            self.generation += 1;
+            self.searching = false;
+            self.searched = None;
+        }
         let pause = cx.background_executor().timer(DEBOUNCE);
         self.debounce = Some(cx.spawn(async move |this, cx| {
             pause.await;
@@ -372,7 +407,7 @@ impl SearchView {
         cx.notify();
     }
 
-    fn search_now(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn search_now(&mut self, cx: &mut Context<Self>) {
         let options = self.options(cx);
         self.clear(cx);
         let Some(root) = self.root.clone() else {
@@ -457,8 +492,9 @@ impl SearchView {
 
     /// Follow what the watcher saw.
     pub fn disk_changed(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        // By the folders above each file: both lists may be long.
         self.changed(
-            |file| changes.everything || changes.files.iter().any(|f| file.path.starts_with(f)),
+            |file| changes.everything || file.path.ancestors().any(|at| changes.files.contains(at)),
             cx,
         );
     }
@@ -474,6 +510,10 @@ impl SearchView {
             return;
         }
         self.stale.extend(paths);
+        self.search_again_later(cx);
+    }
+
+    fn search_again_later(&mut self, cx: &mut Context<Self>) {
         let pause = cx.background_executor().timer(DEBOUNCE);
         self.refresh = Some(cx.spawn(async move |this, cx| {
             pause.await;
@@ -482,6 +522,10 @@ impl SearchView {
     }
 
     fn search_again(&mut self, cx: &mut Context<Self>) {
+        // One at a time, so that an earlier one never overtakes a later one.
+        if self.refreshing || self.stale.is_empty() {
+            return;
+        }
         let (Some(root), Some((_, matcher))) = (self.root.clone(), &self.searched) else {
             return;
         };
@@ -495,49 +539,54 @@ impl SearchView {
                 (path, text)
             })
             .collect();
-        let generation = self.generation;
-        let searched = cx.background_spawn(async move {
-            paths
-                .into_iter()
-                .map(|(path, text)| {
-                    let found = search::search_file(&root, &path, &matcher, text.as_deref());
-                    (path, found)
-                })
-                .collect::<Vec<_>>()
-        });
+        self.refreshing = true;
+        let (generation, replaced) = (self.generation, self.replacements);
+        let cancel = self.cancel.clone();
+        let searched =
+            cx.background_spawn(async move { search_files(&root, &matcher, paths, &cancel) });
         cx.spawn(async move |this, cx| {
             let searched = searched.await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                for (path, found) in searched {
-                    this.searched_again(path, found);
+                this.refreshing = false;
+                if this.replacements != replaced {
+                    // Read before the replacement wrote: read them again.
+                    this.stale.extend(searched.into_keys());
+                } else {
+                    this.searched_again(searched, cx);
                 }
-                this.listed_changed(cx);
+                if !this.stale.is_empty() {
+                    this.search_again_later(cx);
+                }
             })
             .ok();
         })
         .detach();
     }
 
-    fn searched_again(&mut self, path: PathBuf, found: Option<FileMatches>) {
-        let Some(at) = self.results.iter().position(|f| f.matches.path == path) else {
-            return;
-        };
-        let found = found.map(|mut found| {
-            let left = &self.left_lines;
-            found
+    /// Take in files that were searched again.
+    fn searched_again(&mut self, mut found: Found, cx: &mut Context<Self>) {
+        let (left, mut cut) = (&self.left_lines, false);
+        self.results.retain_mut(|file| {
+            let Some(again) = found.remove(&file.matches.path) else {
+                return true;
+            };
+            let Some((mut matches, more)) = again else {
+                return false;
+            };
+            cut |= more;
+            let path = matches.path.clone();
+            matches
                 .lines
                 .retain(|line| !left.contains(&(path.clone(), line.text.clone())));
-            found
+            let keep = !matches.lines.is_empty();
+            file.matches = matches;
+            keep
         });
-        match found {
-            Some(found) if !found.lines.is_empty() => self.results[at].matches = found,
-            _ => {
-                self.results.remove(at);
-            }
-        }
+        self.cut |= cut;
+        self.listed_changed(cx);
     }
 
     /// Take a file or a line off the list; replacing leaves it alone.
@@ -584,6 +633,16 @@ impl SearchView {
             return "Showing the first 10,000 matches".into();
         }
         in_files(self.matches(), self.results.len())
+    }
+
+    #[cfg(test)]
+    pub fn query(&self) -> &Entity<InputState> {
+        &self.query
+    }
+
+    #[cfg(test)]
+    pub fn query_text(&self, cx: &App) -> String {
+        self.query.read(cx).value().to_string()
     }
 
     /// `name:line:matches` of every listed line.

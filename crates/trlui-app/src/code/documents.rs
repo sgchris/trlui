@@ -225,8 +225,10 @@ impl Documents {
     }
 
     /// The text of an open file, as its editor holds it.
+    /// `path` is spelt as a listing of the worktree spells it, which is
+    /// looked up at once however many files are asked about.
     pub fn text_of(&self, path: &Path, cx: &App) -> Option<String> {
-        let editor = self.get(path)?.read(cx).editor.as_ref()?;
+        let editor = self.docs.get(path)?.read(cx).editor.as_ref()?;
         Some(editor.read(cx).value().to_string())
     }
 

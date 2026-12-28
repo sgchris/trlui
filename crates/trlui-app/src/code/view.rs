@@ -135,7 +135,7 @@ impl CodeView {
             cx.new(|cx| QuickOpen::new(state.clone(), documents.clone(), window, cx));
         let tree_events = cx.subscribe_in(&tree, window, |this, _, event, window, cx| {
             match event {
-                TreeEvent::ShowSearch => return this.find(window, cx),
+                TreeEvent::ShowSearch => return this.find(false, window, cx),
                 TreeEvent::Changed(changes) => {
                     this.search
                         .update(cx, |search, cx| search.disk_changed(changes, cx));
@@ -215,8 +215,9 @@ impl CodeView {
         &self.search
     }
 
-    /// Show the search, looking for the selection when it is within one line.
-    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show the search; with `fill`, looking for the selection when it is
+    /// within one line.
+    fn find(&mut self, fill: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.read(cx).root().is_none() {
             return;
         }
@@ -226,7 +227,7 @@ impl CodeView {
             .active()
             .and_then(|doc| doc.read(cx).editor())
             .map(|editor| editor.read(cx).selected_value().to_string())
-            .filter(|text| !text.is_empty() && !text.contains(['\n', '\r']));
+            .filter(|text| fill && !text.is_empty() && !text.contains(['\n', '\r']));
         self.searching = true;
         self.search
             .update(cx, |search, cx| search.focus_query(selection, window, cx));
@@ -415,7 +416,7 @@ impl Render for CodeView {
                 this.quick_open
                     .update(cx, |quick, cx| quick.show(":", window, cx));
             }))
-            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find(true, window, cx)))
             .on_action(cx.listener(|this, _: &NextResult, window, cx| {
                 this.search
                     .update(cx, |search, cx| search.next_match(true, window, cx));
