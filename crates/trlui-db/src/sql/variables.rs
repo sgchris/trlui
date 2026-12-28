@@ -60,6 +60,8 @@ pub enum VariableError {
     Nested(String),
     #[error("The values of the variables split this query in two. Nothing was run.")]
     Splits,
+    #[error("The value of `{0}` would end the text it is put in. Nothing was run.")]
+    Closes(String),
 }
 
 fn undefined(names: &[String]) -> String {
@@ -124,6 +126,8 @@ pub fn fill(text: &str, query: &Statement, d: Dialect) -> Result<Filled, Variabl
     let mut escapes = false;
     let mut last_str_end = None;
     let mut next = 0;
+    // Where each string or quoted name holding a value has to be in the result.
+    let mut quoted: Vec<(Range<usize>, &str)> = Vec::new();
     for token in &tokens {
         let t = token.text(text);
         if token.kind == TokenKind::Str {
@@ -135,6 +139,8 @@ pub fn fill(text: &str, query: &Statement, d: Dialect) -> Result<Filled, Variabl
         } else if token.kind != TokenKind::LineComment {
             last_str_end = None;
         }
+        // Its start in the result, and the first variable in it.
+        let mut held = None;
         while let Some((owner, p)) = used.get(next)
             && owner.range == token.range
         {
@@ -147,23 +153,21 @@ pub fn fill(text: &str, query: &Statement, d: Dialect) -> Result<Filled, Variabl
             sql.push_str(&text[at..p.range.start]);
             at = p.range.end;
             let from = sql.len();
+            if token.kind != TokenKind::Var {
+                held.get_or_insert((from - (p.range.start - token.range.start), name));
+            }
             if token.kind == TokenKind::Var {
-                match value {
-                    Value::Text(v) => {
-                        sql.push('\'');
-                        sql.push_str(&v.replace('\'', "''"));
-                        sql.push('\'');
-                    }
-                    // `--` would start a comment.
-                    Value::Raw(v) => {
-                        if sql.ends_with('-') && v.starts_with('-') {
-                            sql.push(' ');
-                        }
-                        sql.push_str(&v);
-                        if v.ends_with('-') && text[at..].starts_with('-') {
-                            sql.push(' ');
-                        }
-                    }
+                let v = match value {
+                    Value::Text(v) => format!("'{}'", v.replace('\'', "''")),
+                    Value::Raw(v) => v,
+                };
+                // Kept apart from what is beside it, so `-` and `-1` make no comment.
+                if merges(&sql, &v, d) {
+                    sql.push(' ');
+                }
+                sql.push_str(&v);
+                if merges(&sql, &text[at..query.sql.end], d) {
+                    sql.push(' ');
                 }
             } else {
                 let (Value::Text(v) | Value::Raw(v)) = value;
@@ -182,13 +186,37 @@ pub fn fill(text: &str, query: &Statement, d: Dialect) -> Result<Filled, Variabl
                 text: p.range.clone(),
             });
         }
+        if let Some((start, name)) = held {
+            quoted.push((start..sql.len() + (token.range.end - at), name));
+        }
     }
     sql.push_str(&text[at..query.sql.end]);
 
-    match split(&sql, d).as_slice() {
-        [only] if !only.definition && only.sql == (0..sql.len()) => Ok(Filled { sql, source }),
-        _ => Err(VariableError::Splits),
+    if !matches!(
+        split(&sql, d).as_slice(),
+        [only] if !only.definition && only.sql == (0..sql.len())
+    ) {
+        return Err(VariableError::Splits);
     }
+    let result = lex_block(&sql, 0..sql.len(), d);
+    if let Some((_, name)) = quoted
+        .iter()
+        .find(|(range, _)| !result.iter().any(|t| t.range == *range))
+    {
+        return Err(VariableError::Closes(name.to_string()));
+    }
+    Ok(Filled { sql, source })
+}
+
+/// Whether `a` and `b` side by side make a token neither has, other than a longer
+/// name or number.
+fn merges(a: &str, b: &str, d: Dialect) -> bool {
+    let joined = format!("{a}{b}");
+    lex_block(&joined, 0..joined.len(), d).iter().any(|t| {
+        t.range.start < a.len()
+            && t.range.end > a.len()
+            && !matches!(t.kind, TokenKind::Word | TokenKind::Number)
+    })
 }
 
 /// The value `definition` gives `name`.
@@ -331,6 +359,44 @@ mod tests {
                 ("x := 5 -\nselect {{x}}-1, 2", "select 5 - -1, 2"),
             ],
             BOTH,
+        );
+    }
+
+    #[test]
+    fn a_value_never_joins_the_text_beside_it() {
+        check(
+            &[
+                (
+                    "x := *\nselect 6/{{x}} 2 */ from t",
+                    "select 6/ * 2 */ from t",
+                ),
+                ("c := \"b\"\nselect 'a'{{c}}", "select 'a' 'b'"),
+                ("c := \"b\"\nselect x{{c}}", "select x 'b'"),
+                ("x := a/\nselect {{x}}*2", "select a/ *2"),
+                // Names and numbers are meant to be joined.
+                ("n := 5\nselect * from tbl_{{n}}", "select * from tbl_5"),
+                ("a := 1\nb := 2\nselect {{a}}{{b}}", "select 12"),
+            ],
+            BOTH,
+        );
+    }
+
+    #[test]
+    fn a_value_never_ends_the_text_it_is_in() {
+        let ends = "The value of `c` would end the text it is put in. Nothing was run.";
+        check_error(
+            &[
+                (
+                    "c := \"x$$ or true or $$\"\ndelete from t where a = $${{c}}$$",
+                    ends,
+                ),
+                ("c := \"x$\"\nselect $$a{{c}}$$", ends),
+            ],
+            &[Dialect::Postgres],
+        );
+        check_error(
+            &[("c := \"a]b\"\nselect [{{c}}] from t", ends)],
+            &[Dialect::Sqlite],
         );
     }
 

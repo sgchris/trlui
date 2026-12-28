@@ -394,6 +394,8 @@ Status: **Confirmed** by the owner, or **Proposed** (added while planning, open 
 - `` The value of `c_id` is missing or not finished. ``
 - `` The value of `c_id` uses another variable. Write the value itself. ``
 - `The values of the variables split this query in two. Nothing was run.`
+- `` The value of `c_id` would end the text it is put in. Nothing was run. `` (such as `]` in `[{{c_id}}]`, or `$$` in `$${{c_id}}$$`)
+- A value put outside quotes gets a space where it would otherwise join what is beside it into something else, such as a comment. Names and numbers still join: `tbl_{{n}}`.
 - `This line defines a variable. Move the caret into a query.`
 
 ## 7. Suggestions

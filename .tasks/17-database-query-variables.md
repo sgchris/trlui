@@ -405,7 +405,7 @@ fn nothing_in_definitions_and_placeholders() {
 
 ## Definition of Done
 
-- [ ] The example in Behavior runs and sends the SQL shown there.
-- [ ] No query with a missing or bad variable reaches the database.
-- [ ] Every message matches the text above.
+- [x] The example in Behavior runs and sends the SQL shown there.
+- [x] No query with a missing or bad variable reaches the database.
+- [x] Every message matches the text above.
 - [ ] The spec, index and version are updated; the app is installed.
