@@ -6,3 +6,4 @@ pub mod highlight;
 pub mod keywords;
 pub mod lexer;
 pub mod statements;
+pub mod variables;

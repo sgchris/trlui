@@ -183,7 +183,7 @@ pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token
 }
 
 /// Kind and byte length of the token at the start of `s`, whose first char is `c`.
-fn next_token(s: &str, c: char, d: Dialect) -> (TokenKind, usize) {
+pub(super) fn next_token(s: &str, c: char, d: Dialect) -> (TokenKind, usize) {
     use TokenKind::*;
     let pg = d == Dialect::Postgres;
     let second = s[c.len_utf8()..].chars().next();
