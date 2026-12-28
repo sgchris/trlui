@@ -138,6 +138,14 @@ impl Fixture<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Time for a new editor to be drawn and scrolled.
+    pub fn laid_out(&mut self) {
+        for _ in 0..4 {
+            self.cx.executor().advance_clock(Duration::from_millis(20));
+            self.park();
+        }
+    }
+
     pub fn open(&mut self, name: &str) -> PathBuf {
         let path = self.file(name);
         self.open_path(&path);
@@ -737,7 +745,7 @@ fn a_deleted_worktree_offers_no_save_and_creates_no_folder(cx: &mut TestAppConte
     assert!(!root.exists());
     f.cx.update(|_, cx| {
         assert!(docs.read(cx).is_root_gone(&root));
-        assert_eq!(docs.read(cx).dirty_paths(cx), [a.clone()]);
+        assert_eq!(docs.read(cx).dirty_paths(cx), std::slice::from_ref(&a));
     });
 }
 
@@ -803,4 +811,96 @@ fn suggestions_index_is_rebuilt_after_a_pause(cx: &mut TestAppContext) {
     f.cx.executor().advance_clock(Duration::from_millis(400));
     f.park();
     assert_eq!(f.cx.update(|_, cx| doc.read(cx).words.count("zebra")), 1);
+}
+
+#[gpui::test]
+fn renaming_onto_an_unsaved_deleted_file_keeps_its_text(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let a = f.open("a.rs");
+    let b = f.open("b.rs");
+    f.type_into("a.rs", 0, "precious ");
+    fs::remove_file(&a).unwrap();
+    f.changed_on_disk(&["a.rs"]);
+    fs::rename(&b, &a).unwrap();
+    let docs = f.docs.clone();
+    f.cx
+        .update(|_, cx| docs.update(cx, |d, cx| d.renamed(&b, &a, cx)));
+    f.park();
+    assert_eq!(f.text("a.rs"), "precious fn a() {}\n");
+    assert!(f.dirty("a.rs"));
+}
+
+#[gpui::test]
+fn a_rename_seen_first_by_the_watcher_still_ends_as_a_rename(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let a = f.open("a.rs");
+    f.type_into("a.rs", 0, "x");
+    let moved = f.file("z.rs");
+    fs::rename(&a, &moved).unwrap();
+    f.changed_on_disk(&["a.rs", "z.rs"]);
+    assert_eq!(f.disk("a.rs"), DiskState::Deleted);
+    let docs = f.docs.clone();
+    f.cx
+        .update(|_, cx| docs.update(cx, |d, cx| d.renamed(&a, &moved, cx)));
+    f.park();
+    assert_eq!(f.disk("z.rs"), DiskState::Same);
+    assert!(f.save("z.rs", false));
+}
+
+#[gpui::test]
+fn a_large_file_opens_without_colours_or_words(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let line = "let zebra_crossing = 1;\n";
+    fs::write(f.file("big.rs"), line.repeat(3 * 1024 * 1024 / line.len())).unwrap();
+    f.open("big.rs");
+    let doc = f.doc("big.rs");
+    f.cx.update(|_, cx| {
+        let doc = doc.read(cx);
+        assert!(doc.large);
+        assert_eq!(doc.words.count("zebra_crossing"), 0);
+        let editor = doc.editor().unwrap().read(cx);
+        assert_eq!(editor.language_name(), "text");
+    });
+}
+
+#[gpui::test]
+fn the_scroll_comes_back_with_the_file(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let text: String = (0..500).map(|n| format!("line {n}\n")).collect();
+    fs::write(f.file("long.rs"), &text).unwrap();
+    f.open("long.rs");
+    let doc = f.doc("long.rs");
+    let editor = f.cx.update(|_, cx| doc.read(cx).editor().unwrap().clone());
+    let offset = text.find("line 400").unwrap();
+    f.cx
+        .update(|_, cx| editor.update(cx, |e, cx| e.set_selected_range(offset..offset, cx)));
+    f.park();
+    let first = |f: &mut Fixture, name: &str| {
+        let doc = f.doc(name);
+        f.cx.update(|_, cx| {
+            let editor = doc.read(cx).editor().unwrap().read(cx);
+            f32::from(editor.scroll_offset().y)
+        })
+    };
+    // Put the caret in the middle of the view, clear of its edges.
+    f.cx
+        .update(|_, cx| editor.update(cx, |e, cx| e.set_scroll_y_f64(-380.0 * 20.0, cx)));
+    f.park();
+    let before = first(&mut f, "long.rs");
+    assert!(before < -1000.0, "{before}");
+    f.close(Close::All);
+    let docs = f.docs.clone();
+    f.cx.update(|window, cx| {
+        docs.update(cx, |d, cx| d.reopen_closed(window, cx));
+    });
+    f.laid_out();
+    // Back to the same line, at its top.
+    let after = first(&mut f, "long.rs");
+    assert!((after - before).abs() < 24.0, "{after} {before}");
+    f.close(Close::All);
+    f.cx.update(|window, cx| {
+        docs.update(cx, |d, cx| d.reopen_closed(window, cx));
+    });
+    f.laid_out();
+    assert_eq!(first(&mut f, "long.rs"), after, "no drift");
 }

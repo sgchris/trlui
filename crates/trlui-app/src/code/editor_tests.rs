@@ -169,6 +169,23 @@ impl Fixture<'_> {
         self.draw();
     }
 
+    fn search_open(&mut self) -> bool {
+        let state = self.state();
+        self.cx
+            .update(|_, cx| state.read(cx).search_session().open)
+    }
+
+    fn current_match(&mut self) -> usize {
+        let state = self.state();
+        self.cx.update(|_, cx| {
+            state
+                .read(cx)
+                .search_session()
+                .matcher
+                .current_match_index()
+        })
+    }
+
     fn selections(&mut self) -> Vec<std::ops::Range<usize>> {
         let state = self.state();
         self.cx.update(|_, cx| {
@@ -282,7 +299,7 @@ fn mod_d_twice_then_typing(cx: &mut TestAppContext) {
     let mut f = open(cx, &[("a.rs", "foo bar foo\n")]);
     f.open("a.rs");
     f.command("d");
-    assert_eq!(f.selections(), [0..3]);
+    assert_eq!(f.selections(), std::slice::from_ref(&(0..3)));
     f.command("d");
     assert_eq!(f.selections().len(), 2);
     f.type_text("x");
@@ -734,4 +751,25 @@ fn the_mouse_chooses_and_closes_tabs(cx: &mut TestAppContext) {
     assert!(!f.shows("code-tab-dot-0"));
     f.type_text("x");
     assert!(f.shows("code-tab-dot-0"));
+}
+
+#[gpui::test]
+fn find_and_replace_keys_and_f3(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "ab x ab x ab\n")]);
+    f.open("a.rs");
+    f.command("f");
+    assert!(f.search_open());
+    f.type_text("ab");
+    f.press("f3");
+    let first = f.current_match();
+    f.press("f3");
+    let second = f.current_match();
+    assert_ne!(first, second);
+    f.press("shift-f3");
+    assert_eq!(f.current_match(), first);
+    f.press("escape");
+    assert!(!f.search_open());
+    f.command("h");
+    assert!(f.search_open());
+    assert_eq!(f.text(), "ab x ab x ab\n");
 }

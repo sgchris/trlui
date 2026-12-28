@@ -192,15 +192,11 @@ fn position(doc: &Document, cx: &App) -> Option<(String, Option<String>)> {
     let line = at.line as usize;
     let column = text.slice(text.line_start_offset(line)..cursor).chars().count() + 1;
     let place = format!("Ln {}, Col {column}", at.line + 1);
-    let selections = editor.selections();
-    let selected: usize = selections
-        .iter()
-        .map(|(range, _)| text.slice(range.clone()).chars().count())
-        .sum();
-    let more = if selections.len() > 1 {
-        Some(format!("{} cursors", selections.len()))
+    let cursors = doc.selections.len();
+    let more = if cursors > 1 {
+        Some(format!("{cursors} cursors"))
     } else {
-        (selected > 0).then(|| format!("{selected} selected"))
+        (doc.selected > 0).then(|| format!("{} selected", doc.selected))
     };
     Some((place, more))
 }
@@ -235,4 +231,40 @@ pub fn status_bar(documents: &Documents, cx: &App) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code::documents_tests::open;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_status_bar_says_where_and_what(cx: &mut TestAppContext) {
+        let mut f = open(cx);
+        std::fs::write(f.file("a.rs"), "é🙂x\r\nabc\r\n").unwrap();
+        f.open("a.rs");
+        let doc = f.doc("a.rs");
+        let shown = |f: &mut crate::code::documents_tests::Fixture| {
+            f.cx.update(|_, cx| position(doc.read(cx), cx)).unwrap()
+        };
+        let select = |f: &mut crate::code::documents_tests::Fixture,
+                      sels: Vec<(std::ops::Range<usize>, bool)>| {
+            let editor = f.cx.update(|_, cx| doc.read(cx).editor.clone().unwrap());
+            f.cx
+                .update(|_, cx| editor.update(cx, |e, cx| e.set_selections(sels, cx)));
+            f.park();
+        };
+        assert_eq!(shown(&mut f), ("Ln 1, Col 1".into(), None));
+        // Columns are characters, not bytes.
+        select(&mut f, vec![(6..6, false)]);
+        assert_eq!(shown(&mut f), ("Ln 1, Col 3".into(), None));
+        select(&mut f, vec![(0..6, false)]);
+        assert_eq!(
+            shown(&mut f),
+            ("Ln 1, Col 3".into(), Some("2 selected".into()))
+        );
+        select(&mut f, vec![(0..0, false), (8..8, false), (9..9, false)]);
+        assert_eq!(shown(&mut f).1.as_deref(), Some("3 cursors"));
+    }
 }

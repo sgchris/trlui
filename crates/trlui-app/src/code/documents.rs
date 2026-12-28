@@ -31,6 +31,9 @@ use crate::shell::toast::{Toast, ToastKind};
 
 /// How long after the last edit the words are collected again.
 const INDEX_DELAY: Duration = Duration::from_millis(300);
+/// How often, and how far apart, a new editor is looked at for its first layout.
+const LAYOUT_LOOKS: u32 = 30;
+const LAYOUT_PAUSE: Duration = Duration::from_millis(16);
 /// How many closed files of a worktree can be opened again.
 const CLOSED: usize = 20;
 
@@ -48,7 +51,7 @@ pub enum DocumentsEvent {
     ActiveChanged,
     DirtyChanged,
     // The search will look at it.
-    Saved(#[cfg_attr(not(test), expect(dead_code))] PathBuf),
+    Saved(#[allow(dead_code)] PathBuf),
     Toast(Toast),
 }
 
@@ -474,6 +477,7 @@ impl Documents {
         }
         if doc.read(cx).editor.is_some() {
             self.go_to(&doc, window, cx);
+            self.restore_after_layout(&doc, cx);
             if focus {
                 self.focus_active(window, cx);
             }
@@ -537,12 +541,11 @@ impl Documents {
         let Some(editor) = doc.read(cx).editor.clone() else {
             return;
         };
-        let Some(at) = doc.update(cx, |doc, _| {
-            doc.restore_scroll = None;
-            doc.go_to.take()
-        }) else {
+        let Some(at) = doc.update(cx, |doc, _| doc.go_to.take()) else {
             return;
         };
+        // Where to go wins over where it was.
+        doc.update(cx, |doc, _| doc.restore_scroll = None);
         let focused = window.focused(cx);
         editor.update(cx, |editor, cx| {
             editor.set_cursor_position(at, window, cx);
@@ -664,6 +667,7 @@ impl Documents {
             cx.notify();
         });
         self.go_to(&doc, window, cx);
+        self.restore_after_layout(&doc, cx);
         // One that finishes late stays behind.
         if self.focus_wanted.as_deref() == Some(&path) && self.active_path() == Some(&path) {
             self.focus_active(window, cx);
@@ -746,28 +750,69 @@ impl Documents {
         doc.update(cx, |doc, _| doc.indexing = Some(indexing));
     }
 
+    /// Scroll to the remembered line, once the editor knows how high one is.
+    /// Says whether there is no more waiting to do.
+    fn restore_scroll(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) -> bool {
+        let (Some(editor), Some(line)) = (doc.read(cx).editor.clone(), doc.read(cx).restore_scroll)
+        else {
+            return true;
+        };
+        let Some(height) = editor.read(cx).line_height() else {
+            return false;
+        };
+        doc.update(cx, |doc, _| doc.restore_scroll = None);
+        let y = -f64::from(f32::from(height)) * line as f64;
+        editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y, cx));
+        true
+    }
+
+    /// The first layout tells nobody, so look until it has happened. A file
+    /// that isn't drawn is seen to when it is shown.
+    fn restore_after_layout(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        if doc.read(cx).restore_scroll.is_none() {
+            return;
+        }
+        let doc = doc.downgrade();
+        cx.spawn(async move |this, cx| {
+            for _ in 0..LAYOUT_LOOKS {
+                cx.background_executor().timer(LAYOUT_PAUSE).await;
+                let done = this.update(cx, |this, cx| {
+                    doc.upgrade()
+                        .is_none_or(|doc| this.restore_scroll(&doc, cx))
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn moved(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
         let Some(editor) = doc.read(cx).editor.clone() else {
             return;
         };
-        if let Some(line) = doc.read(cx).restore_scroll {
-            if let Some(height) = editor.read(cx).line_height() {
-                doc.update(cx, |doc, _| doc.restore_scroll = None);
-                let y = -f64::from(f32::from(height)) * line as f64;
-                editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y, cx));
-            }
+        if doc.read(cx).restore_scroll.is_some() {
+            self.restore_scroll(doc, cx);
             return;
         }
         let selections = editor.read(cx).selections();
-        let changed = doc.update(cx, |doc, cx| {
-            doc.position = doc.current_position(cx);
-            let changed = doc.selections != selections;
-            doc.selections = selections;
-            changed
-        });
-        if changed {
-            cx.notify();
+        if doc.read(cx).selections == selections {
+            doc.update(cx, |doc, cx| doc.position = doc.current_position(cx));
+            return;
         }
+        // Counted here, once, not each time the status bar is drawn.
+        let text = editor.read(cx).text();
+        let selected = selections
+            .iter()
+            .map(|(range, _)| text.slice(range.clone()).chars().count())
+            .sum();
+        doc.update(cx, |doc, cx| {
+            doc.position = doc.current_position(cx);
+            doc.selections = selections;
+            doc.selected = selected;
+        });
+        cx.notify();
     }
 
     /// Look at the file on disk and follow what happened to it.
@@ -1378,6 +1423,21 @@ impl Documents {
             })
             .collect();
         for (old, new) in moves {
+            // A tab left at the new name, such as one of a deleted file.
+            if new != old
+                && let Some(there) = self.docs.get(&new)
+            {
+                // Its unsaved text is not given up: the renamed file keeps its
+                // old tab, which then says that it is gone.
+                if there.read(cx).dirty {
+                    self.check(old, cx);
+                    continue;
+                }
+                self.docs.remove(&new);
+                for tabs in self.sets.values_mut() {
+                    tabs.order.retain(|p| *p != new);
+                }
+            }
             let Some(doc) = self.docs.remove(&old) else {
                 continue;
             };
@@ -1386,6 +1446,10 @@ impl Documents {
                 doc.path = new.clone();
                 doc.real = None;
                 doc.revision += 1;
+                // The watcher may have found it missing at the old name.
+                doc.disk = DiskState::Same;
+                doc.theirs = None;
+                doc.refused = false;
                 if language != doc.language {
                     doc.language = language;
                     if let Some(editor) = &doc.editor {
@@ -1395,6 +1459,7 @@ impl Documents {
                 cx.notify();
             });
             self.docs.insert(new.clone(), doc);
+            self.check(new.clone(), cx);
             let swap = |path: &mut PathBuf| {
                 if *path == old {
                     path.clone_from(&new);
@@ -1453,6 +1518,8 @@ impl Documents {
     }
 
     /// Change the text of an open file, as one step that can be undone.
+    // Replace in files will call it.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub fn apply_edits(
         &mut self,
         path: &Path,

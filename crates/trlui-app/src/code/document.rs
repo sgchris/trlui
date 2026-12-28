@@ -60,8 +60,9 @@ pub struct Document {
     pub(super) restore_scroll: Option<usize>,
     /// Where to put the caret once loaded.
     pub(super) go_to: Option<Position>,
-    /// Every selection, for the status bar.
+    /// Every selection, and how many characters they hold, for the status bar.
     pub(super) selections: Vec<(std::ops::Range<usize>, bool)>,
+    pub(super) selected: usize,
     pub(super) subscriptions: Vec<Subscription>,
 }
 
@@ -91,6 +92,7 @@ impl Document {
             restore_scroll: None,
             go_to: None,
             selections: Vec::new(),
+            selected: 0,
             subscriptions: Vec::new(),
         }
     }
@@ -124,10 +126,12 @@ impl Document {
             return self.position;
         };
         let editor = editor.read(cx);
+        // From the offset: the rows the component lays out start above the view.
         let line = self.restore_scroll.unwrap_or_else(|| {
-            editor
-                .visible_row_range()
-                .map_or(self.position.1, |rows| rows.start)
+            editor.line_height().map_or(self.position.1, |height| {
+                let down = -f32::from(editor.scroll_offset().y) / f32::from(height);
+                down.max(0.0).round() as usize
+            })
         });
         (editor.cursor(), line)
     }
