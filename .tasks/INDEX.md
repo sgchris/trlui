@@ -26,10 +26,11 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | In Progress |
 | [x] | **15** | [Fold Worktrees, 8 Recent Sessions, Reorder Projects](./15-sidebar-fold-limit-reorder.md) | 11 | 05, 06, 09 | — | Done |
 | [ ] | **16** | [Query Tabs in the Database Screen](./16-database-query-tabs.md) | 12 | 12, 13, 14 | — | In Progress |
+| [ ] | **17** | [Variables in Database Queries](./17-database-query-variables.md) | 13 | 11–14, 16 | — | Not Started |
 
 The Code tab has its own plan and statuses in [`code_editor/INDEX.md`](./code_editor/INDEX.md).
 
-Tasks 11–14 and 16 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
+Tasks 11–14, 16 and 17 implement the [Database Client Specification](../.foundation/trlui_database_client_specification.md). Each file is a complete plan; no separate `.plan.md` is needed.
 
 ---
 
