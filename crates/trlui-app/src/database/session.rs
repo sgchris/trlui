@@ -593,7 +593,7 @@ impl DbSession {
 
     fn refuse(&mut self, why: impl Into<String>, cx: &mut Context<Self>) -> RunRequest {
         let why = why.into();
-        self.message = Some(why.clone().into());
+        self.message = Some(why.clone());
         cx.notify();
         RunRequest::Refused(why)
     }

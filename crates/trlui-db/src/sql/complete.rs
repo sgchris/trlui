@@ -45,7 +45,7 @@ pub fn suggest(text: &str, caret: usize, schema: &Schema, d: Dialect) -> Suggest
         items: Vec::new(),
     };
     let all = block_tokens(text, caret, d);
-    if inside_literal(text, &all, caret, d) {
+    if inside_literal(text, &all, caret, d) || in_variable(text, &all, caret) {
         return nothing;
     }
 
@@ -127,7 +127,7 @@ pub fn should_open(text: &str, caret: usize, typed: &str, d: Dialect) -> bool {
     };
     let caret = floor_boundary(text, caret);
     let tokens = block_tokens(text, caret, d);
-    if inside_literal(text, &tokens, caret, d) {
+    if inside_literal(text, &tokens, caret, d) || in_variable(text, &tokens, caret) {
         return false;
     }
     let mut before = tokens
@@ -197,6 +197,27 @@ fn inside_literal(text: &str, tokens: &[Token], caret: usize, d: Dialect) -> boo
     })
 }
 
+/// In a definition, or in a `{{name}}` closed or still being typed.
+fn in_variable(text: &str, tokens: &[Token], caret: usize) -> bool {
+    let defining = tokens.iter().enumerate().any(|(i, t)| {
+        t.kind == TokenKind::VarDef
+            && t.range.start < caret
+            && !text[t.range.end..caret.max(t.range.end)].contains(['\n', '\r'])
+            && !tokens[i..]
+                .iter()
+                .any(|t| t.kind == TokenKind::Semicolon && t.range.end <= caret)
+    });
+    let placeholder = tokens
+        .iter()
+        .any(|t| t.kind == TokenKind::Var && t.range.start < caret && caret < t.range.end);
+    let opened = text[..caret].rfind("{{").is_some_and(|at| {
+        text[at + 2..caret]
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '\t'))
+    });
+    defining || placeholder || opened
+}
+
 /// Code tokens of the statement at the caret, without the word being typed.
 fn statement_tokens(
     text: &str,
@@ -223,6 +244,13 @@ fn statement_tokens(
         .map(|t| t.range.end)
         .rfind(|&end| end <= caret)
         .unwrap_or(0);
+    // A definition isn't part of the query under it.
+    let defined = statements
+        .iter()
+        .filter(|s| s.definition)
+        .map(|s| start + s.span.end)
+        .rfind(|&end| end <= caret);
+    let from = defined.map_or(from, |end| from.max(end));
     let to = block
         .iter()
         .filter(ends)
@@ -1257,6 +1285,31 @@ mod tests {
             .unwrap_or_else(|| panic!("no {label}: {s:?}"))
             .insert
             .clone()
+    }
+
+    #[test]
+    fn nothing_in_definitions_and_placeholders() {
+        for t in [
+            "a := se|",
+            "a := \"cu|",
+            "select {{se|",
+            "select {{se|}}",
+            "select {{ se|",
+        ] {
+            assert!(labels(t).is_empty(), "{t:?}");
+            let caret = t.find('|').unwrap();
+            let text = t.replacen('|', "", 1);
+            assert!(
+                !should_open(&text, caret, &text[caret - 1..caret], Dialect::Sqlite),
+                "{t:?}"
+            );
+        }
+        // A definition isn't part of the query under it.
+        assert_eq!(labels("a := 1\nselect * from |"), labels("select * from |"));
+        assert_eq!(
+            labels("select * from customers where id = {{a}} |"),
+            labels("select * from customers where id = 1 |")
+        );
     }
 
     fn opens(marked: &str, typed: &str) -> bool {
