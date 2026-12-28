@@ -75,6 +75,11 @@ impl Stamp {
     }
 }
 
+/// The stamp of a file that holds `bytes`.
+pub fn stamp_of(bytes: &[u8]) -> Stamp {
+    Stamp::of(bytes)
+}
+
 pub fn load(path: &Path) -> Result<TextFile, LoadError> {
     let missing = |e: io::Error| match e.kind() {
         io::ErrorKind::NotFound => LoadError::Missing,
@@ -186,6 +191,13 @@ pub fn save(
     bom: bool,
     expected: Option<&Stamp>,
 ) -> Result<Stamp, SaveError> {
+    let bytes = encode(text, eol, bom);
+    save_bytes(path, &bytes, expected)?;
+    Ok(Stamp::of(&bytes))
+}
+
+/// As [`save`], with the bytes as they are to be.
+pub fn save_bytes(path: &Path, bytes: &[u8], expected: Option<&Stamp>) -> Result<(), SaveError> {
     let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let path = follow(path)?;
     check(&path, expected)?;
@@ -200,7 +212,6 @@ pub fn save(
             io::Error::new(io::ErrorKind::PermissionDenied, "the file is read-only").into(),
         );
     }
-    let bytes = encode(text, eol, bom);
     let mut name = OsString::from(".");
     name.push(
         path.file_name()
@@ -208,14 +219,14 @@ pub fn save(
     );
     name.push(".trlui-tmp");
     let tmp = path.with_file_name(name);
-    let written = replace(&path, &tmp, &bytes, permissions, expected);
+    let written = replace(&path, &tmp, bytes, permissions, expected);
     // Gone already after a successful rename.
     if let Err(e) = fs::remove_file(&tmp)
         && e.kind() != io::ErrorKind::NotFound
     {
         tracing::warn!("couldn't delete {}: {e}", tmp.display());
     }
-    written.map(|()| Stamp::of(&bytes))
+    written
 }
 
 /// Write `bytes` to `tmp` and rename it over `path`.
