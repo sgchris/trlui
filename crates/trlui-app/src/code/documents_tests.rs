@@ -1130,3 +1130,49 @@ fn remembered_paths_outside_the_worktree_are_not_opened(cx: &mut TestAppContext)
     let mut f = start(&mut again, source, paths, root, other, dir);
     assert_eq!(f.tabs(), ["a.rs"]);
 }
+
+#[gpui::test]
+fn the_same_file_of_two_worktrees_saves_each_its_own_text(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let (root, other) = (f.root.clone(), f.other.clone());
+    f.open("a.rs");
+    f.type_into("a.rs", 0, "1");
+    f.select_worktree(&other);
+    f.open_path(&other.join("a.rs"));
+    let docs = f.docs.clone();
+    let doc = f.doc_at(&other.join("a.rs"));
+    f.cx.update(|window, cx| {
+        let editor = doc.read(cx).editor().unwrap().clone();
+        editor.update(cx, |e, cx| e.replace("2", window, cx));
+    });
+    f.park();
+    let saved = f.cx.update(|_, cx| docs.update(cx, |d, cx| d.save_all(cx)));
+    f.park();
+    assert!(f.cx.foreground_executor().block_test(saved));
+    let read = |root: &Path| fs::read_to_string(root.join("a.rs")).unwrap();
+    assert_eq!(read(&root), "1fn a() {}\n");
+    assert_eq!(read(&other), "2fn a() {}\n");
+}
+
+#[gpui::test]
+fn a_hidden_worktree_that_is_deleted_does_not_come_back(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let (root, other) = (f.root.clone(), f.other.clone());
+    f.select_worktree(&other);
+    f.open_path(&other.join("src/c.rs"));
+    let docs = f.docs.clone();
+    let doc = f.doc_at(&other.join("src/c.rs"));
+    f.cx.update(|window, cx| {
+        let editor = doc.read(cx).editor().unwrap().clone();
+        editor.update(cx, |e, cx| e.replace("x", window, cx));
+    });
+    f.park();
+    f.select_worktree(&root);
+    fs::remove_dir_all(&other).unwrap();
+    let saved = f.cx.update(|_, cx| docs.update(cx, |d, cx| d.save_all(cx)));
+    f.park();
+    assert!(!f.cx.foreground_executor().block_test(saved));
+    assert!(!other.exists());
+    let unsaved = f.cx.update(|_, cx| docs.read(cx).dirty_paths(cx).len());
+    assert_eq!(unsaved, 1);
+}

@@ -34,6 +34,8 @@ mod editor_tests;
 #[cfg(test)]
 mod quick_open_tests;
 #[cfg(test)]
+mod scenario_tests;
+#[cfg(test)]
 mod search_view_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
