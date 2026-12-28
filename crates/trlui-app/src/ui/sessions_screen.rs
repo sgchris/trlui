@@ -1,14 +1,11 @@
 //! The AI Sessions tab, as the window frame sees it.
 
-use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Entity, IntoElement as _, SharedString, Task, Window,
-};
+use gpui::{AnyView, App, AppContext as _, Entity, SharedString, Task, Window};
 use gpui_kit_assets::IconName;
 use trlui_core::config::WindowBounds;
 
 use crate::shell::{Screen, ShellPrefs, UnfinishedWork};
 use crate::state::AppState;
-use crate::ui::icon_button;
 use crate::ui::workspace::WorkspaceView;
 
 pub const SESSIONS_ID: &str = "sessions";
@@ -43,15 +40,6 @@ impl Screen for SessionsScreen {
 
     fn view(&self) -> AnyView {
         self.view.clone().into()
-    }
-
-    fn title_bar(&self, _window: &mut Window, _cx: &mut App) -> Option<AnyElement> {
-        use gpui_component::button::Button;
-        let view = self.view.clone();
-        let toggle: Button = icon_button("toggle-sidebar", IconName::PanelLeft)
-            .tooltip("Toggle sidebar")
-            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_sidebar(cx)));
-        Some(toggle.into_any_element())
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
