@@ -1,5 +1,8 @@
 //! The bar above the files: the worktree selector.
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render, ScrollHandle,
@@ -61,6 +64,8 @@ pub struct TopBar {
     /// Holds the focus in a menu without a filter.
     menu_focus: FocusHandle,
     scroll: ScrollHandle,
+    /// Worktrees with unsaved files.
+    unsaved: HashSet<PathBuf>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -81,7 +86,16 @@ impl TopBar {
             filter,
             menu_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            unsaved: HashSet::new(),
             _subscriptions: [typed, observe],
+        }
+    }
+
+    /// The worktrees that get a dot in the menu.
+    pub fn mark_unsaved(&mut self, worktrees: HashSet<PathBuf>, cx: &mut Context<Self>) {
+        if self.unsaved != worktrees {
+            self.unsaved = worktrees;
+            cx.notify();
         }
     }
 
@@ -193,6 +207,17 @@ impl TopBar {
                     )
                     .child(muted().truncate().child(detail)),
             )
+            .when(self.unsaved.contains(&worktree.path), |row| {
+                let path = worktree.path.display().to_string();
+                row.child(
+                    div()
+                        .flex_none()
+                        .size(px(8.0))
+                        .rounded_full()
+                        .bg(color(tokens::ACCENT))
+                        .debug_selector(move || format!("code-worktree-unsaved-{path}")),
+                )
+            })
             .when(selected, |row| {
                 row.child(icon(IconName::Check, tokens::ACCENT))
             })

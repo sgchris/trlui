@@ -165,6 +165,27 @@ impl CodeState {
         self.changed(cx);
     }
 
+    /// Change what is remembered about `path`, which need not be the chosen
+    /// worktree. Does nothing when `change` leaves it as it was.
+    pub fn remember_at(
+        &mut self,
+        path: &Path,
+        change: impl FnOnce(&mut WorktreeMemory),
+        cx: &mut Context<Self>,
+    ) {
+        let known = self.config.worktrees.iter().find(|m| m.path == path);
+        let mut memory = known.cloned().unwrap_or_else(|| WorktreeMemory {
+            path: path.to_path_buf(),
+            ..Default::default()
+        });
+        let before = memory.clone();
+        change(&mut memory);
+        if memory != before {
+            *self.touch(path) = memory;
+            self.changed(cx);
+        }
+    }
+
     pub fn sidebar_width(&self) -> f32 {
         self.config.sidebar_width
     }

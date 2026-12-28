@@ -6,10 +6,11 @@ use gpui::{AnyView, App, AppContext as _, Entity, SharedString, Task, Window};
 use gpui_kit_assets::IconName;
 use trlui_core::TrluiPaths;
 
+use super::documents::Documents;
 use super::state::CodeState;
 use super::view::CodeView;
 use super::worktrees::WorktreeSource;
-use crate::shell::Screen;
+use crate::shell::{Screen, UnfinishedWork};
 
 pub const CODE_ID: &str = "code";
 
@@ -29,12 +30,19 @@ impl CodeScreen {
         super::grammars::install();
         super::top_bar::bind_keys(cx);
         super::tree_view::bind_keys(cx);
+        super::editor::install(cx);
         let state = cx.new(|cx| CodeState::new(paths, source, cx));
         let view = {
             let state = state.clone();
             cx.new(|cx| CodeView::new(state, window, cx))
         };
         Self { state, view }
+    }
+}
+
+impl CodeScreen {
+    fn documents<'a>(&self, cx: &'a App) -> &'a Entity<Documents> {
+        self.view.read(cx).documents()
     }
 }
 
@@ -64,13 +72,21 @@ impl Screen for CodeScreen {
         self.state.update(cx, |state, cx| state.shown(cx));
     }
 
-    fn shutdown(&self, _cx: &mut App) -> Task<()> {
-        Task::ready(())
+    fn unfinished_work(&self, cx: &App) -> Vec<UnfinishedWork> {
+        self.documents(cx).read(cx).unfinished_work(cx)
+    }
+
+    /// Waits for running saves; nothing is saved by itself.
+    fn shutdown(&self, cx: &mut App) -> Task<()> {
+        let documents = self.documents(cx).clone();
+        documents.update(cx, |documents, cx| documents.finish_saving(cx))
     }
 
     fn kill(&self, _cx: &mut App) {}
 
     fn flush(&self, cx: &mut App) {
+        let documents = self.documents(cx).clone();
+        documents.update(cx, |documents, cx| documents.remember_now(cx));
         self.state.update(cx, |state, _| state.flush_sync());
     }
 }

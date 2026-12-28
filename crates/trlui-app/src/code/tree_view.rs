@@ -73,8 +73,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 #[derive(Debug, Clone)]
-// The editor will act on these.
-#[cfg_attr(not(test), expect(dead_code))]
 pub enum TreeEvent {
     Open { path: PathBuf, keep_focus: bool },
     Renamed { from: PathBuf, to: PathBuf },
@@ -168,7 +166,6 @@ impl TreeView {
     }
 
     /// Unfold down to `path`, select it and bring it into view.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(tree) = &mut self.tree else {
             return;

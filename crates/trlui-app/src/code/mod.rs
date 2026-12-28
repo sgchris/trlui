@@ -1,5 +1,12 @@
 //! The Code tab: everything it needs, and nothing from the other screens.
 
+mod bars;
+mod close_dialog;
+mod completion;
+mod document;
+mod documents;
+mod editor;
+mod file_tabs;
 mod grammars;
 mod name_input;
 pub mod screen;
@@ -9,6 +16,10 @@ pub mod tree_view;
 pub mod view;
 pub mod worktrees;
 
+#[cfg(test)]
+mod documents_tests;
+#[cfg(test)]
+mod editor_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 

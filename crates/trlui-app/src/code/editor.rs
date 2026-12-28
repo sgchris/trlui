@@ -1,0 +1,419 @@
+//! The editor of one file: how it is set up, its keys and commands, and the
+//! colours of SQL.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext as _, ClipboardItem, Context, Entity, HighlightStyle, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, SharedString, Styled as _, Window, actions, div,
+    px,
+};
+use gpui_component::input::language_config::LanguageConfig;
+use gpui_component::input::{
+    AutoClosingPair, Editor, EditorState, Enter, FoldRange, HighlightStyleResolver, IndentInline,
+    InputEdit, InputHighlighter, Rope, ShowCompletions, SyntaxContext, TabSize,
+    set_language_config,
+};
+use trlui_code::edit::{self, Edited, Indent, Sel};
+use trlui_code::language::Language;
+use trlui_db::Dialect;
+use trlui_db::sql::highlight::{Highlight, highlight};
+
+actions!(
+    code_editor,
+    [
+        Save,
+        SaveAll,
+        CloseFile,
+        NextTab,
+        PreviousTab,
+        ReopenClosed,
+        ToggleComment,
+        MoveLineUp,
+        MoveLineDown,
+        DuplicateLines,
+        DeleteLines,
+        SelectOccurrence,
+        CopyLines,
+        CutLines,
+        NextMatch,
+        PreviousMatch,
+        AcceptOrNewLine,
+        AcceptOrIndent
+    ]
+);
+
+/// Around the editor.
+const CONTEXT: &str = "CodeEditor";
+/// The component's own input, inside it.
+const INPUT_CONTEXT: &str = "CodeEditor > Input";
+/// The whole tab, and the places in it that take the focus: the keys for files.
+const SCREEN_CONTEXTS: [&str; 3] = ["Code", "Code > Input", "Code > CodeTree"];
+/// The component's own key, for accepting a suggestion and for a new line.
+const ENTER: Enter = Enter {
+    secondary: false,
+    shift: false,
+};
+/// Above this SQL isn't coloured: it is lexed whole after every edit.
+const SQL_COLOURED: usize = 256 * 1024;
+
+/// Install the keys and the language rules. Call after `gpui_component::init`.
+pub fn install(cx: &mut App) {
+    let mac = cfg!(target_os = "macos");
+    let pick = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
+    // An app-wide key counts as bound where the focus is, so these are bound as
+    // deep as the focus goes, and later, to win over it.
+    for context in SCREEN_CONTEXTS {
+        let screen = Some(context);
+        cx.bind_keys([
+            KeyBinding::new(pick("cmd-s", "ctrl-s"), Save, screen),
+            KeyBinding::new(pick("cmd-shift-s", "ctrl-shift-s"), SaveAll, screen),
+            KeyBinding::new(pick("cmd-w", "ctrl-w"), CloseFile, screen),
+            KeyBinding::new(pick("cmd-shift-t", "ctrl-shift-t"), ReopenClosed, screen),
+            KeyBinding::new("ctrl-tab", NextTab, screen),
+            KeyBinding::new("ctrl-shift-tab", PreviousTab, screen),
+        ]);
+    }
+    let input = Some(INPUT_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(pick("cmd-/", "ctrl-/"), ToggleComment, input),
+        KeyBinding::new("alt-up", MoveLineUp, input),
+        KeyBinding::new("alt-down", MoveLineDown, input),
+        KeyBinding::new(pick("cmd-shift-d", "ctrl-shift-d"), DuplicateLines, input),
+        KeyBinding::new(pick("cmd-shift-k", "ctrl-shift-k"), DeleteLines, input),
+        KeyBinding::new(pick("cmd-d", "ctrl-d"), SelectOccurrence, input),
+        KeyBinding::new(pick("cmd-c", "ctrl-c"), CopyLines, input),
+        KeyBinding::new(pick("cmd-x", "ctrl-x"), CutLines, input),
+        KeyBinding::new("enter", AcceptOrNewLine, input),
+        KeyBinding::new("tab", AcceptOrIndent, input),
+        KeyBinding::new("ctrl-space", ShowCompletions, input),
+        KeyBinding::new("f3", NextMatch, Some(CONTEXT)),
+        KeyBinding::new("shift-f3", PreviousMatch, Some(CONTEXT)),
+    ]);
+    if mac {
+        cx.bind_keys([
+            // The component's replace; this key is for finding in files.
+            KeyBinding::new("cmd-shift-f", gpui::NoAction, input),
+            KeyBinding::new("cmd-alt-f", gpui_component::input::Replace, input),
+        ]);
+    }
+    // A `'` starts lifetimes in Rust and symbols in Scala.
+    for language in ["rust", "scala"] {
+        set_language_config(language, without_single_quotes(), cx);
+    }
+}
+
+fn without_single_quotes() -> LanguageConfig {
+    let pairs = [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\"")];
+    LanguageConfig::default().auto_closing_pairs(pairs.map(|(open, close)| {
+        AutoClosingPair::new(open, close).not_in([SyntaxContext::String, SyntaxContext::Comment])
+    }))
+}
+
+/// The component's name for a file's language.
+fn grammar(language: &Language, large: bool) -> &'static str {
+    if large { "text" } else { language.grammar }
+}
+
+pub fn new_state(
+    language: &'static Language,
+    large: bool,
+    indent: Indent,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<EditorState> {
+    let grammar = grammar(language, large);
+    let tab = match indent {
+        Indent::Tabs => TabSize {
+            tab_size: 4,
+            hard_tabs: true,
+        },
+        Indent::Spaces(tab_size) => TabSize {
+            tab_size,
+            hard_tabs: false,
+        },
+    };
+    let text = text.to_string();
+    let state = cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language(grammar)
+            .line_number(true)
+            .soft_wrap(false)
+            .searchable(true)
+            .folding(true)
+            .indent_guides(true)
+            .auto_close(true)
+            .tab_size(tab)
+            .default_value(text)
+    });
+    if grammar == "sql" {
+        state.update(cx, |state, cx| {
+            state.set_highlighter_factory(
+                Rc::new(|_| Some(Box::new(SqlColours::default()) as Box<dyn InputHighlighter>)),
+                cx,
+            );
+        });
+    }
+    state
+}
+
+/// After a rename gave the file another language.
+pub fn set_language(state: &Entity<EditorState>, language: &Language, large: bool, cx: &mut App) {
+    let grammar = grammar(language, large);
+    state.update(cx, |state, cx| {
+        // SQL has its own adapter, which stays with the editor; the others
+        // share one, which an editor that started as SQL doesn't have.
+        if state.language_name() != "sql" && grammar != "sql" {
+            state.set_highlighter(grammar, cx);
+        }
+    });
+}
+
+/// The editor, with the commands of its keys.
+pub fn view(
+    state: &Entity<EditorState>,
+    language: &'static Language,
+) -> impl IntoElement + use<> {
+    let on = |state: &Entity<EditorState>| state.clone();
+    let (comment, up, down, duplicate, delete) =
+        (on(state), on(state), on(state), on(state), on(state));
+    let (occurrence, copy, cut, next, previous, enter, tab) = (
+        on(state),
+        on(state),
+        on(state),
+        on(state),
+        on(state),
+        on(state),
+        on(state),
+    );
+    div()
+        .size_full()
+        .min_h(px(0.0))
+        .debug_selector(|| "code-editor".into())
+        .key_context(CONTEXT)
+        .on_action(move |_: &ToggleComment, window, cx| {
+            command(&comment, window, cx, |text, sels| {
+                edit::toggle_comment(text, sels, language)
+            });
+        })
+        .on_action(move |_: &MoveLineUp, window, cx| {
+            command(&up, window, cx, |text, sels| {
+                edit::move_lines(text, sels, true)
+            });
+        })
+        .on_action(move |_: &MoveLineDown, window, cx| {
+            command(&down, window, cx, |text, sels| {
+                edit::move_lines(text, sels, false)
+            });
+        })
+        .on_action(move |_: &DuplicateLines, window, cx| {
+            command(&duplicate, window, cx, |text, sels| {
+                Some(edit::duplicate_lines(text, sels))
+            });
+        })
+        .on_action(move |_: &DeleteLines, window, cx| {
+            command(&delete, window, cx, |text, sels| {
+                Some(edit::delete_lines(text, sels))
+            });
+        })
+        .on_action(move |_: &SelectOccurrence, _, cx| {
+            occurrence.update(cx, |state, cx| {
+                let text = state.text().to_string();
+                if let Some(sels) = edit::next_occurrence(&text, &selections(state)) {
+                    select(state, sels, cx);
+                }
+            });
+        })
+        .on_action(move |_: &CopyLines, _, cx| {
+            if !take_lines(&copy, cx) {
+                cx.propagate();
+            }
+        })
+        .on_action(move |_: &CutLines, window, cx| {
+            if take_lines(&cut, cx) {
+                command(&cut, window, cx, |text, sels| {
+                    Some(edit::delete_lines(text, sels))
+                });
+            } else {
+                cx.propagate();
+            }
+        })
+        .on_action(move |_: &NextMatch, _, cx| {
+            next.update(cx, |state, cx| {
+                state.next_search_match(cx);
+            });
+        })
+        .on_action(move |_: &PreviousMatch, _, cx| {
+            previous.update(cx, |state, cx| {
+                state.previous_search_match(cx);
+            });
+        })
+        .on_action(move |_: &AcceptOrNewLine, window, cx| {
+            if !accept(&enter, window, cx) {
+                enter.update(cx, |state, cx| state.dismiss_completion_overlay(cx));
+                window.dispatch_action(Box::new(ENTER), cx);
+            }
+        })
+        .on_action(move |_: &AcceptOrIndent, window, cx| {
+            if !accept(&tab, window, cx) {
+                window.dispatch_action(Box::new(IndentInline), cx);
+            }
+        })
+        .child(Editor::new(state).appearance(false).h_full())
+}
+
+/// Take the highlighted suggestion, if the list is open.
+fn accept(state: &Entity<EditorState>, window: &mut Window, cx: &mut App) -> bool {
+    state.update(cx, |state, cx| {
+        state.route_overlay_action(Box::new(ENTER), window, cx)
+    })
+}
+
+fn selections(state: &EditorState) -> Vec<Sel> {
+    state
+        .selections()
+        .into_iter()
+        .map(|(range, reversed)| Sel { range, reversed })
+        .collect()
+}
+
+fn select(state: &mut EditorState, sels: Vec<Sel>, cx: &mut Context<EditorState>) {
+    let sels = sels.into_iter().map(|s| (s.range, s.reversed)).collect();
+    state.set_selections(sels, cx);
+}
+
+/// Run a line command as one step that can be undone.
+fn command(
+    state: &Entity<EditorState>,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl FnOnce(&str, &[Sel]) -> Option<Edited>,
+) {
+    state.update(cx, |state, cx| {
+        let text = state.text().to_string();
+        let Some(edited) = run(&text, &selections(state)) else {
+            return;
+        };
+        state.begin_undo_group();
+        // From the end, so that earlier ranges stay where they are.
+        for (range, new) in edited.edits.into_iter().rev() {
+            state.set_selected_range(range, cx);
+            state.replace(new, window, cx);
+        }
+        select(state, edited.sels, cx);
+        state.end_undo_group();
+    });
+}
+
+/// With nothing selected, copy the whole lines of the carets. Says whether it
+/// did; a selection is left to the component.
+fn take_lines(state: &Entity<EditorState>, cx: &mut App) -> bool {
+    let state = state.read(cx);
+    let sels = selections(state);
+    if sels.iter().any(|s| !s.range.is_empty()) {
+        return false;
+    }
+    let lines = edit::copied_lines(&state.text().to_string(), &sels);
+    cx.write_to_clipboard(ClipboardItem::new_string(lines));
+    true
+}
+
+/// The component's name for each colour.
+fn style_name(kind: Highlight) -> Option<&'static str> {
+    Some(match kind {
+        Highlight::Keyword => "keyword",
+        Highlight::Function => "function",
+        Highlight::Str => "string",
+        Highlight::Number => "number",
+        Highlight::Comment => "comment",
+        Highlight::QuotedIdent => "property",
+        Highlight::Param => "variable",
+        Highlight::Operator => "operator",
+        Highlight::Plain => return None,
+    })
+}
+
+/// Colours from Trlui's own lexer, which needs no valid SQL.
+#[derive(Default)]
+pub struct SqlColours {
+    spans: Vec<(Range<usize>, Highlight)>,
+}
+
+impl SqlColours {
+    fn apply(&mut self, text: &Rope) {
+        self.spans = if text.len() > SQL_COLOURED {
+            Vec::new()
+        } else {
+            let text = text.to_string();
+            highlight(&text, 0..text.len(), Dialect::Postgres)
+        };
+    }
+}
+
+impl InputHighlighter for SqlColours {
+    fn language(&self) -> SharedString {
+        "sql".into()
+    }
+
+    fn update(
+        &mut self,
+        _edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        self.apply(text);
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let first = self.spans.partition_point(|(r, _)| r.end <= range.start);
+        let mut out = Vec::new();
+        let mut at = range.start;
+        for (span, kind) in &self.spans[first..] {
+            let (start, end) = (span.start.max(at), span.end.min(range.end));
+            if start >= end {
+                break;
+            }
+            if at < start {
+                out.push((at..start, HighlightStyle::default()));
+            }
+            let style = style_name(*kind).and_then(|name| resolver.style(name));
+            out.push((start..end, style.unwrap_or_default()));
+            at = end;
+        }
+        if at < range.end {
+            out.push((at..range.end, HighlightStyle::default()));
+        }
+        out
+    }
+
+    fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_is_coloured_up_to_256_kb() {
+        let mut colours = SqlColours::default();
+        colours.apply(&Rope::from("select 1 -- x"));
+        assert!(
+            colours
+                .spans
+                .iter()
+                .any(|(_, kind)| *kind == Highlight::Keyword)
+        );
+        colours.apply(&Rope::from("select 1;\n".repeat(30_000).as_str()));
+        assert!(colours.spans.is_empty());
+    }
+}
