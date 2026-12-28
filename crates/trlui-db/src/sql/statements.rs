@@ -12,12 +12,15 @@ pub struct Statement {
     pub span: Range<usize>,
     /// Sent to the database: no final semicolon, no trailing comment after it.
     pub sql: Range<usize>,
+    /// `name := value`, which is never sent.
+    pub definition: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AtCaret {
     Run(Statement),
     BetweenTwo,
+    Definition,
     Nothing,
 }
 
@@ -40,8 +43,22 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
     let mut body = Body::default();
     // Index in `out` of the statement a comment on the same line still belongs to.
     let mut closed: Option<usize> = None;
+    // Where the name of the open definition starts.
+    let mut definition: Option<usize> = None;
 
     for t in tokens {
+        // A definition ends with its line.
+        if let Some(name) = definition
+            && text[end..t.range.start].contains(['\n', '\r'])
+            && let Some(from) = start.take()
+        {
+            out.push(Statement {
+                span: from..end,
+                sql: name..last_code,
+                definition: true,
+            });
+            definition = None;
+        }
         if let Some(i) = closed {
             if is_comment(t) && !text[out[i].span.end..t.range.start].contains('\n') {
                 out[i].span.end = t.range.end;
@@ -50,11 +67,15 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
             closed = None;
         }
         if t.kind == TokenKind::Semicolon && !body.open && body.depth == 0 {
-            if let (Some(start), true) = (start, body.has_code()) {
+            let name = definition.take();
+            if let Some(start) = start
+                && (name.is_some() || body.has_code())
+            {
                 closed = Some(out.len());
                 out.push(Statement {
                     span: start..t.range.end,
-                    sql: start..last_code,
+                    sql: name.unwrap_or(start)..last_code,
+                    definition: name.is_some(),
                 });
             }
             start = None;
@@ -65,13 +86,20 @@ fn split_block(text: &str, tokens: &[Token], d: Dialect, out: &mut Vec<Statement
         end = t.range.end;
         if !is_comment(t) {
             last_code = t.range.end;
-            body.feed(text, t, d);
+            if t.kind == TokenKind::VarDef && !body.has_code() {
+                definition = Some(t.range.start);
+            } else if definition.is_none() {
+                body.feed(text, t, d);
+            }
         }
     }
-    if let (Some(start), true) = (start, body.has_code()) {
+    if let Some(start) = start
+        && (definition.is_some() || body.has_code())
+    {
         out.push(Statement {
             span: start..end,
-            sql: start..last_code,
+            sql: definition.unwrap_or(start)..last_code,
+            definition: definition.is_some(),
         });
     }
 }
@@ -171,16 +199,41 @@ pub fn at_caret(text: &str, caret: usize, d: Dialect) -> AtCaret {
         .find('\n')
         .map(|i| line_at(text, line.start + i + 1))
         .filter(|l| !is_blank(text, l));
+    // The query a neighbouring line offers, or else its definition.
+    let last = |l: &Range<usize>| {
+        let mut queries = statements.iter().filter(|s| on(l, s));
+        run(queries
+            .clone()
+            .rfind(|s| !s.definition)
+            .or_else(|| queries.next_back()))
+    };
+    let first = |l: &Range<usize>| {
+        let mut queries = statements.iter().filter(|s| on(l, s));
+        run(queries
+            .clone()
+            .find(|s| !s.definition)
+            .or_else(|| queries.next()))
+    };
+    let defines = |l: &Range<usize>| last(l) == AtCaret::Definition;
     match (above, below) {
-        (Some(_), Some(_)) => AtCaret::BetweenTwo,
-        (Some(above), None) => run(statements.iter().rfind(|s| on(&above, s))),
-        (None, Some(below)) => run(statements.iter().find(|s| on(&below, s))),
+        (Some(above), Some(below)) => match (defines(&above), defines(&below)) {
+            (true, true) => AtCaret::Definition,
+            (true, false) => first(&below),
+            (false, true) => last(&above),
+            (false, false) => AtCaret::BetweenTwo,
+        },
+        (Some(above), None) => last(&above),
+        (None, Some(below)) => first(&below),
         (None, None) => AtCaret::Nothing,
     }
 }
 
 fn run(found: Option<&Statement>) -> AtCaret {
-    found.map_or(AtCaret::Nothing, |s| AtCaret::Run(s.clone()))
+    match found {
+        Some(s) if s.definition => AtCaret::Definition,
+        Some(s) => AtCaret::Run(s.clone()),
+        None => AtCaret::Nothing,
+    }
 }
 
 /// The line holding byte `at`, without its `\n`.
@@ -353,6 +406,47 @@ mod tests {
             Some("SELECT 2")
         );
         assert_eq!(run("SELECT 'é';\r\n|\r\n").as_deref(), Some("SELECT 'é'"));
+    }
+
+    #[test]
+    fn definitions_are_not_queries() {
+        let t = "a := 1 -- one\nb := 'x;y'; select {{a}}\n\nselect 2";
+        let got: Vec<_> = split(t, Dialect::Sqlite)
+            .into_iter()
+            .map(|s| (&t[s.sql], s.definition))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a := 1", true),
+                ("b := 'x;y'", true),
+                ("select {{a}}", false),
+                ("select 2", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn caret_near_definitions() {
+        let at = |marked: &str| {
+            let caret = marked.find('|').unwrap();
+            at_caret(&marked.replacen('|', "", 1), caret, Dialect::Sqlite)
+        };
+        for t in [
+            "a :=| 1",
+            "a := 1 -- no|te",
+            "a := 1\n|",
+            "a := 1|\nselect 1",
+        ] {
+            assert_eq!(at(t), AtCaret::Definition, "{t:?}");
+        }
+        for t in [
+            "a := 1\n|\nselect 1",
+            "select 1\n|\na := 1",
+            "a := 1\nsel|ect 1",
+        ] {
+            assert!(matches!(at(t), AtCaret::Run(s) if !s.definition), "{t:?}");
+        }
     }
 
     #[test]

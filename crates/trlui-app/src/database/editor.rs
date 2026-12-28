@@ -359,7 +359,7 @@ impl SqlEditor {
         };
         let target = match at_caret(&text, caret, self.dialect) {
             AtCaret::Run(statement) => Some(statement.span),
-            AtCaret::BetweenTwo | AtCaret::Nothing => None,
+            AtCaret::BetweenTwo | AtCaret::Definition | AtCaret::Nothing => None,
         };
         if target != self.target {
             self.target = target.clone();
@@ -412,8 +412,8 @@ mod tests {
 
     const SAMPLE: &str = "-- orders\nselect id, name from orders where total > 100;\n\nselect 'it''s' as x, $1, 2.5 /* a\ncomment */ from \"Mixed Case\";\n\nupdate t set a = 1\n";
 
-    const PIECES: [&str; 14] = [
-        "a", " ", "\n", "\n\n", "'", "\"", "--", "/*", "*/", "$$", "select ", ";", "é",
+    const PIECES: [&str; 17] = [
+        "a", " ", "\n", "\n\n", "'", "\"", "--", "/*", "*/", "$$", "select ", ";", "é", "a := ", "{{", "}}",
         "from t\nwhere x = 'y'\n\nselect 2",
     ];
 

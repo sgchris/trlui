@@ -18,7 +18,7 @@ use trlui_db::sql::statements::{AtCaret, at_caret};
 
 pub use super::export::{ExportFormat, ExportPlan, export_plan, suggested_file_name};
 use super::export::{is_open_database, sink};
-use super::run::{BETWEEN_TWO, NO_QUERY, elapsed_text};
+use super::run::{BETWEEN_TWO, DEFINITION, NO_QUERY, elapsed_text};
 
 const BUSY: &str = "A query is already running.";
 const QUITTING: &str = "Trlui is quitting.";
@@ -250,6 +250,7 @@ impl DbSession {
         let statement = match at_caret(text, caret, self.config.dialect()) {
             AtCaret::Run(statement) => statement,
             AtCaret::BetweenTwo => return self.refuse(BETWEEN_TWO, cx),
+            AtCaret::Definition => return self.refuse(DEFINITION, cx),
             AtCaret::Nothing => return self.refuse(NO_QUERY, cx),
         };
         let start = statement.sql.start;
@@ -817,7 +818,7 @@ mod tests {
     use trlui_db::model::{Outcome, ResultSet, Rest};
 
     use super::*;
-    use crate::database::run::{BETWEEN_TWO, NO_QUERY};
+    use crate::database::run::{BETWEEN_TWO, DEFINITION, NO_QUERY};
     use crate::database::test_support::sqlite;
 
     const ENDLESS: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
@@ -896,6 +897,11 @@ mod tests {
             );
             assert_eq!(s.message(), Some(BETWEEN_TWO));
             assert_eq!(s.request_run("", 0, cx), RunRequest::Refused(NO_QUERY));
+            assert_eq!(
+                s.request_run("a := 1\nselect {{a}}", 0, cx),
+                RunRequest::Refused(DEFINITION)
+            );
+            assert_eq!(s.message(), Some(DEFINITION));
             assert_eq!(s.last().unwrap().sql, "select 1");
             assert_eq!(s.request_run(between, 0, cx), RunRequest::Started);
             assert_eq!(s.message(), None);

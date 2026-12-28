@@ -26,7 +26,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 - Reordering query tabs, moving them between connections, reopening a closed one, or a limit on their number.
 - Running a whole script or a text selection; one run is one query.
 - Encrypting saved passwords (§4.3).
-- Query history, saved snippets, query parameters, charts, SQL formatting.
+- Query history, saved snippets, bound parameters, charts, SQL formatting.
 - Giving Claude sessions access to connections.
 
 ### 1.4 What would make it a failure
@@ -245,7 +245,7 @@ The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds 
   update my_table set x = '10'
   ```
 - Highlighting uses the lexer from §6.1, installed with the editor's `set_highlighter_factory`. It doesn't use a SQL grammar, because a grammar parses the whole text and lets one broken query spoil the next. The lexer needs no valid SQL, and it starts fresh after every blank line, so an unclosed quote is contained as well.
-- Token kinds: keyword, function, string, number, comment, quoted identifier, parameter, operator, plain name. Keywords are coloured in any letter case, using the connection's dialect.
+- Token kinds: keyword, function, string, number, comment, quoted identifier, parameter, operator, plain name. Variable names and placeholders (§6.8) have the parameter colour, inside strings too. Keywords are coloured in any letter case, using the connection's dialect.
 - Colours come from the theme (`theme.rs`), with comments muted. Only the text between the blank lines around an edit is lexed again, so typing stays fast in long texts.
 
 ## 6. Running queries
@@ -258,6 +258,7 @@ A query ends at a **semicolon** or a **blank line** (a line with only whitespace
 - **Comments** are supported: `--` to the end of the line, and `/* … */` (which can nest in PostgreSQL). Quotes and semicolons inside a comment mean nothing, so `-- don't; stop` is safe.
 - A line with only a comment is not a blank line, so it doesn't split a query.
 - A comment belongs to the query that follows it, or to the query before it when it starts on the same line as that query's end (`SELECT 1; -- note`). A block with only comments isn't a query.
+- A variable definition (§6.8) is not a query. It ends at its optional `;` or at the end of its line.
 - The text sent excludes the final semicolon and surrounding whitespace.
 
 ### 6.2 Which query runs
@@ -269,6 +270,8 @@ Rules, in order; the first match decides:
 2. **Caret inside a query**, from its first character to just after its semicolon, or in a comment that belongs to it: run it.
 3. **Caret elsewhere on a line with text**: run the nearest query before it on that line, otherwise the nearest after it on that line.
 4. Otherwise run nothing: "No query at the caret."
+
+With the caret on a definition (§6.8), nothing runs: "This line defines a variable. Move the caret into a query." On a blank line, a definition doesn't count as a neighbour: with a query on the other side, the query runs.
 
 If the chosen side holds only comments, the result is "No query at the caret."
 
@@ -345,6 +348,53 @@ PostgreSQL `COPY … FROM STDIN` and `COPY … TO STDOUT` are refused before the
 | Error | Message, detail, hint and code. When PostgreSQL gives a position, the line and column in the editor, and clicking it moves the caret there |
 
 An error replaces the previous result. A success after a schema-changing query also reloads the schema.
+
+### 6.8 Variables
+A value defined once in a query tab and used in the queries below it. The app fills it in; the database never sees the variable.
+
+```sql
+c_id := 10            -- the test company
+c_name := "Acme"      -- quotes mean text
+
+select * from logs
+where company_id = {{c_id}}
+  and company = {{c_name}}
+  and message = 'company {{c_name}} log'
+```
+
+Sent: `company_id = 10`, `company = 'Acme'`, `message = 'company Acme log'`.
+
+Status: **Confirmed** by the owner, or **Proposed** (added while planning, open to change).
+
+| Topic | Rule | Status |
+| :--- | :--- | :--- |
+| Definition | `name := value` on one line. A name is a letter or `_`, then letters, digits or `_`; letter case matters. | Confirmed |
+| Comment | A comment after the value is ignored. `--` inside quotes is part of the value. | Confirmed |
+| Placeholder | `{{name}}`; spaces just inside the braces are allowed. | Confirmed |
+| Text value | `"Acme"` and `'Acme'` are the same. Outside a string it is sent in single quotes. Inside a string or quoted name it goes in without its quotes, and the surrounding quote character is escaped. | Confirmed |
+| Other values | `10`, `(1, 2, 3)`, `now()`, `orders` go in exactly as written. A table name is therefore written without quotes. | Confirmed |
+| Missing variable | The query isn't sent, also when the placeholder is inside a string. | Confirmed |
+| Comments in the query | Placeholders in them are ignored. | Confirmed |
+| Scope | A definition applies to the queries below it in the same tab; the last one above the query wins. | Confirmed |
+| Run on a definition | Nothing runs, with a message. | Confirmed |
+| Safety | The write check, its dialog and **Download** use the filled-in query. | Confirmed |
+| Editor | Definition names and placeholders have the parameter colour, inside strings too. An error's line and column point at the editor's text; one inside a value points at its placeholder. | Confirmed |
+| Where one can start | At the start of a block, after a `;`, or after another definition. An optional `;` ends it. A blank line before the first query isn't needed. | Proposed |
+| Bad value | An empty value, an unclosed quote, or a value that uses `{{…}}`: queries that use the variable aren't sent. | Proposed |
+| Caret on a blank line between a definition and a query | Runs the query; the definition doesn't count as a neighbour. | Proposed |
+| Suggestions | None on a definition line or inside `{{…}}`. | Proposed |
+
+**Known limit:** the PostgreSQL array text `'{{abc}}'` reads as a placeholder. `'{ {abc} }'` means the same to PostgreSQL and works. `'{{1,2},{3,4}}'` is not affected.
+
+**Non-goals:** variables that use other variables, sharing them between tabs, suggesting their names, a panel for them.
+
+**Messages (exact):**
+- `` `c_id` is not defined above this query. ``
+- `` `a` and `b` are not defined above this query. `` (three or more: `` `a`, `b` and `c` ``; in order of first use, each once)
+- `` The value of `c_id` is missing or not finished. ``
+- `` The value of `c_id` uses another variable. Write the value itself. ``
+- `The values of the variables split this query in two. Nothing was run.`
+- `This line defines a variable. Move the caret into a query.`
 
 ## 7. Suggestions
 
@@ -575,7 +625,7 @@ Check 9 is the first work in the editor step of task 12. If one fails, update th
 On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the tabs, texts, sizes and connection restored.
 
 ## 15. Implementation tasks
-Five tasks in `.tasks/`, each with its own plan and tests:
+Six tasks in `.tasks/`, each with its own plan and tests:
 | Task | Covers | Needs |
 | :--- | :--- | :--- |
 | [11](../.tasks/11-database-engine-sqlite.md) | `trlui-db`: SQL text, storage, SQLite, export writers | — |
@@ -583,6 +633,7 @@ Five tasks in `.tasks/`, each with its own plan and tests:
 | [13](../.tasks/13-database-postgresql.md) | PostgreSQL; checks 5–8 first | 11 and a PostgreSQL server |
 | [14](../.tasks/14-database-results-suggestions.md) | Suggestions, copying, value panel, JSON view, download, quit, final checks | 12, 13 |
 | [16](../.tasks/16-database-query-tabs.md) | Query tabs for each connection | 11–14 |
+| [17](../.tasks/17-database-query-variables.md) | Variables in queries (§6.8) | 11–14, 16 |
 
 12 and 13 can run in parallel.
 
@@ -608,3 +659,4 @@ Five tasks in `.tasks/`, each with its own plan and tests:
 | 17 | Upgrade | A connection's text becomes its `Tab 1` (§11) | Proposed |
 | 18 | Tab numbers and closing | `Tab N` numbering, the neighbour that becomes active, closed text deleted for good (§4.1) | Proposed |
 | 19 | Tab input | Rename, mouse, keys, connect when first shown, activity dot (§4.1, §5.1) | Proposed |
+| 20 | Variables | `name := value` in the query text, used as `{{name}}`, also inside strings; a missing one blocks the query (§6.8) | Confirmed |

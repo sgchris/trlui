@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::keywords::{functions, is_keyword};
-use super::lexer::{Token, TokenKind, blocks, lex_block};
+use super::lexer::{Token, TokenKind, blocks, lex_block, placeholders};
 use crate::Dialect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,24 @@ pub fn highlight(text: &str, range: Range<usize>, d: Dialect) -> Vec<(Range<usiz
             if at < start {
                 out.push((at..start, Highlight::Plain));
             }
-            out.push((start..end, kind(text, &tokens, i, d)));
+            let kind = kind(text, &tokens, i, d);
+            let mut from = start;
+            if matches!(token.kind, TokenKind::Str | TokenKind::QuotedIdent) {
+                for p in placeholders(text, token.range.clone()) {
+                    let (a, b) = (p.range.start.max(start), p.range.end.min(end));
+                    if a >= b {
+                        continue;
+                    }
+                    if from < a {
+                        out.push((from..a, kind));
+                    }
+                    out.push((a..b, Highlight::Param));
+                    from = b;
+                }
+            }
+            if from < end {
+                out.push((from..end, kind));
+            }
             at = end;
         }
     }
@@ -55,7 +72,7 @@ fn kind(text: &str, tokens: &[Token], i: usize, d: Dialect) -> Highlight {
         TokenKind::Number => Highlight::Number,
         TokenKind::LineComment | TokenKind::BlockComment => Highlight::Comment,
         TokenKind::QuotedIdent => Highlight::QuotedIdent,
-        TokenKind::Param => Highlight::Param,
+        TokenKind::Param | TokenKind::VarDef | TokenKind::Var => Highlight::Param,
         TokenKind::Op => Highlight::Operator,
         TokenKind::Comma
         | TokenKind::Dot
@@ -156,6 +173,7 @@ mod tests {
             "/* open\n\nselect 1",
             "-- don't; x\nselect (",
             "שלום select 1",
+            "a := 1\nselect '{{a}} b', {{a}}",
             "  \n\n",
             "",
         ] {
@@ -173,6 +191,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn variables_have_the_parameter_colour() {
+        let t = "c := 1\nselect {{c}}, 'id {{c}} x' -- {{c}}";
+        let params: Vec<&str> = highlight(t, 0..t.len(), Dialect::Sqlite)
+            .into_iter()
+            .filter(|(_, k)| *k == Highlight::Param)
+            .map(|(r, _)| &t[r])
+            .collect();
+        assert_eq!(params, ["c", "{{c}}", "{{c}}"]);
     }
 
     #[test]

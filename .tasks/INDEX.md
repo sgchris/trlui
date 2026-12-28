@@ -26,7 +26,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [ ] | **14** | [Results, Suggestions and Finish](./14-database-results-suggestions.md) | 10 | 12, 13 | — | In Progress |
 | [x] | **15** | [Fold Worktrees, 8 Recent Sessions, Reorder Projects](./15-sidebar-fold-limit-reorder.md) | 11 | 05, 06, 09 | — | Done |
 | [ ] | **16** | [Query Tabs in the Database Screen](./16-database-query-tabs.md) | 12 | 12, 13, 14 | — | In Progress |
-| [ ] | **17** | [Variables in Database Queries](./17-database-query-variables.md) | 13 | 11–14, 16 | — | Not Started |
+| [ ] | **17** | [Variables in Database Queries](./17-database-query-variables.md) | 13 | 11–14, 16 | — | In Progress |
 
 The Code tab has its own plan and statuses in [`code_editor/INDEX.md`](./code_editor/INDEX.md).
 
@@ -152,3 +152,4 @@ Tasks 11–14, 16 and 17 implement the [Database Client Specification](../.found
 | DB spec §4.2–§4.3, §6.4–§6.6, §7.4, §14.2 | PostgreSQL | 13 |
 | DB spec §7–§9, §12, §14.3 | Suggestions, copying, value panel, JSON view, download, quit | 14 |
 | DB spec §1.3, §4.1, §5, §11 (changed by the task) | Independent query tabs per connection | 16 |
+| DB spec §6.8 | Variables in queries | 17 |

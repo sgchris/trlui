@@ -7,6 +7,7 @@ use trlui_db::model::{Outcome, Rest, ResultSet, RunReport};
 pub const BETWEEN_TWO: &str =
     "The caret is between two queries. Move it into the one you want to run.";
 pub const NO_QUERY: &str = "No query at the caret.";
+pub const DEFINITION: &str = "This line defines a variable. Move the caret into a query.";
 
 /// "42 ms", "3.2 s", "2m 05s".
 pub fn elapsed_text(d: Duration) -> String {

@@ -20,6 +20,17 @@ pub enum TokenKind {
     LParen,
     RParen,
     Semicolon,
+    /// The name in `name := value`.
+    VarDef,
+    /// A `{{name}}` outside strings, names and comments.
+    Var,
+}
+
+/// A `{{name}}`; the ranges are absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Placeholder {
+    pub range: Range<usize>,
+    pub name: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +73,49 @@ pub fn blocks(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Every `{{name}}` in `text[range]`, in order.
+pub(super) fn placeholders(text: &str, range: Range<usize>) -> Vec<Placeholder> {
+    let mut out = Vec::new();
+    let mut at = range.start;
+    while let Some(found) = text[at..range.end].find("{{") {
+        let start = at + found;
+        match placeholder(&text[start..range.end]) {
+            Some((len, name)) => {
+                out.push(Placeholder {
+                    range: start..start + len,
+                    name: start + name.start..start + name.end,
+                });
+                at = start + len;
+            }
+            None => at = start + 1,
+        }
+    }
+    out
+}
+
+/// Length of the placeholder `s` starts with, and where its name is.
+fn placeholder(s: &str) -> Option<(usize, Range<usize>)> {
+    let blank = |c| c == ' ' || c == '\t';
+    let inner = s.strip_prefix("{{")?.trim_start_matches(blank);
+    let start = s.len() - inner.len();
+    let len = name_len(inner)?;
+    let after = inner[len..].trim_start_matches(blank).strip_prefix("}}")?;
+    Some((s.len() - after.len(), start..start + len))
+}
+
+/// Length of the variable name `s` starts with.
+fn name_len(s: &str) -> Option<usize> {
+    s.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        .then(|| run(s, |c| c.is_alphanumeric() || c == '_'))
+}
+
+/// Length of the name, if `s` starts with `name :=`.
+fn definition(s: &str) -> Option<usize> {
+    let len = name_len(s)?;
+    let after = s[len..].trim_start_matches([' ', '\t']);
+    after.starts_with(":=").then_some(len)
+}
+
 /// Tokens of one block; whitespace is skipped. Ranges are absolute.
 pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token> {
     let src = &text[block.clone()];
@@ -69,18 +123,41 @@ pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token
     let mut at = 0;
     // Where an `E'…'` string ends, while another `'…'` may still continue it.
     let mut escaped: Option<usize> = None;
+    // No code yet since the block's start, a `;` or a definition: one can start here.
+    let mut fresh = true;
+    // Where the line of an open definition ends; no token of it goes further.
+    let mut limit: Option<usize> = None;
     while let Some(c) = src[at..].chars().next() {
+        if limit.is_some_and(|end| at >= end) {
+            (limit, escaped, fresh) = (None, None, true);
+        }
         // SQLite skips a byte order mark, so it mustn't hide the word after it.
         if c.is_whitespace() || c == '\u{FEFF}' {
             at += c.len_utf8();
             continue;
         }
+        if fresh
+            && limit.is_none()
+            && let Some(len) = definition(&src[at..])
+        {
+            let line = src[at..]
+                .find(['\r', '\n'])
+                .map_or(src.len(), |end| at + end);
+            (limit, escaped, fresh) = (Some(line), None, false);
+            out.push(Token {
+                kind: TokenKind::VarDef,
+                range: block.start + at..block.start + at + len,
+            });
+            at += len;
+            continue;
+        }
+        let rest = &src[at..limit.unwrap_or(src.len())];
         // PostgreSQL joins strings across a line break, escapes and all.
         let continues = c == '\'' && escaped.is_some_and(|end| src[end..at].contains(['\n', '\r']));
         let (kind, len) = if continues {
-            (TokenKind::Str, quoted(&src[at..], 0, '\'', true))
+            (TokenKind::Str, quoted(rest, 0, '\'', true))
         } else {
-            next_token(&src[at..], c, dialect)
+            next_token(rest, c, dialect)
         };
         if continues
             || (dialect == Dialect::Postgres
@@ -90,6 +167,11 @@ pub fn lex_block(text: &str, block: Range<usize>, dialect: Dialect) -> Vec<Token
             escaped = Some(at + len);
         } else if kind != TokenKind::LineComment {
             escaped = None;
+        }
+        match kind {
+            TokenKind::Semicolon => (limit, fresh) = (None, true),
+            TokenKind::LineComment | TokenKind::BlockComment => {}
+            _ => fresh = false,
         }
         out.push(Token {
             kind,
@@ -105,6 +187,9 @@ fn next_token(s: &str, c: char, d: Dialect) -> (TokenKind, usize) {
     use TokenKind::*;
     let pg = d == Dialect::Postgres;
     let second = s[c.len_utf8()..].chars().next();
+    if let Some((len, _)) = placeholder(s) {
+        return (Var, len);
+    }
     match c {
         '-' if second == Some('-') => (LineComment, line_comment(s, pg)),
         '/' if second == Some('*') => (BlockComment, block_comment(s, pg)),
@@ -350,6 +435,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn definitions_and_placeholders() {
+        for d in [Dialect::Sqlite, Dialect::Postgres] {
+            assert_eq!(
+                kinds("c_id := 10 -- it's\nselect {{c_id}}, {{ b }}", d),
+                owned(&[
+                    (VarDef, "c_id"),
+                    (Op, ":="),
+                    (Number, "10"),
+                    (LineComment, "-- it's"),
+                    (Word, "select"),
+                    (Var, "{{c_id}}"),
+                    (Comma, ","),
+                    (Var, "{{ b }}"),
+                ])
+            );
+            // After a `;`, a comment or another definition; not in the middle of a query.
+            for t in [
+                "select 1; a := 1",
+                "-- x\na := 1",
+                "b := 2;\na := 1",
+                "b := 2\na := 1",
+            ] {
+                assert!(kinds(t, d).contains(&(VarDef, "a".into())), "{t:?}");
+            }
+            assert!(!kinds("select a := 1", d).iter().any(|k| k.0 == VarDef));
+            for t in ["{{}}", "{{1a}}", "{{a b}}", "{{a\n}}"] {
+                assert!(!kinds(t, d).iter().any(|k| k.0 == Var), "{t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unclosed_definition_stops_at_its_line() {
+        for open in ["\"x", "'x", "/* x", "$$ x"] {
+            let t = format!("a := {open}\nselect 1");
+            assert_eq!(
+                kinds(&t, Dialect::Postgres).last().unwrap(),
+                &(Number, "1".into()),
+                "{t:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn assignments_in_a_function_body_are_not_definitions() {
+        let t = "create function f() returns int as $$\nbegin\n  x := 1;\nend $$ language plpgsql";
+        assert!(!kinds(t, Dialect::Postgres).iter().any(|k| k.0 == VarDef));
     }
 
     #[test]
