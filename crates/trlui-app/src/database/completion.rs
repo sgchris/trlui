@@ -9,28 +9,28 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, Range, TextEdit,
 };
-use trlui_core::ids::ConnectionId;
+use trlui_core::ids::TabId;
 use trlui_db::Dialect;
 use trlui_db::model::Schema;
 use trlui_db::sql::complete::{Suggestion, SuggestionKind, should_open, suggest};
 
 use super::state::DbState;
 
-/// The editor's source of suggestions. The connection's session is looked up
+/// The editor's source of suggestions. The tab's session is looked up
 /// each time, since editing a connection replaces it.
 pub struct SqlCompletion {
     db: WeakEntity<DbState>,
-    id: ConnectionId,
+    tab: TabId,
     dialect: Dialect,
     /// The last edit put in more than one character.
     pasted: Cell<bool>,
 }
 
 impl SqlCompletion {
-    pub fn new(db: WeakEntity<DbState>, id: ConnectionId, dialect: Dialect) -> Self {
+    pub fn new(db: WeakEntity<DbState>, tab: TabId, dialect: Dialect) -> Self {
         Self {
             db,
-            id,
+            tab,
             dialect,
             pasted: Cell::new(false),
         }
@@ -39,7 +39,7 @@ impl SqlCompletion {
     fn schema(&self, cx: &App) -> Arc<Schema> {
         self.db
             .upgrade()
-            .and_then(|db| db.read(cx).existing_session(&self.id))
+            .and_then(|db| db.read(cx).existing_session(&self.tab))
             .map(|session| session.read(cx).schema())
             .unwrap_or_default()
     }
@@ -132,7 +132,7 @@ mod tests {
 
     use crate::database::editor::{SqlEditor, bind_keys};
     use crate::database::state::DbState;
-    use crate::database::test_support::sqlite;
+    use crate::database::test_support::{sqlite, tab};
     use trlui_db::Dialect;
 
     struct Fixture<'a> {
@@ -153,10 +153,10 @@ mod tests {
         let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
         let db = cx.new(|cx| DbState::new(paths, cx));
         let config = sqlite("a", dir.path().join("a.db"));
-        let id = config.id.clone();
+        let tab = tab(&config);
         let session = db.update(cx, |db, cx| {
             db.save_connection(config, cx);
-            db.session(&id, cx).unwrap()
+            db.session(&tab, cx).unwrap()
         });
         session.update(cx, |s, cx| {
             s.run_now("create table customers (id, name)".into(), 0, cx)
@@ -169,7 +169,7 @@ mod tests {
         }
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let editor = cx.new(|cx| SqlEditor::new(db, id, Dialect::Sqlite, window, cx));
+            let editor = cx.new(|cx| SqlEditor::new(db, tab, Dialect::Sqlite, window, cx));
             built = Some(editor.clone());
             gpui_component::Root::new(editor, window, cx)
         });

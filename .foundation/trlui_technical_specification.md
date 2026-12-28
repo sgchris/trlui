@@ -277,6 +277,8 @@ The window draws its own title bar (sidebar toggle on AI Sessions, app mark, nam
 
 **Screens and tabs.** Each tab, **AI Sessions**, **Database** and **Code**, is an independent screen with its own state, files, shortcuts, notifications and shutdown; the window frame knows them only through one interface. The active tab has the selection background and accent text, and its id is saved as `ui.active_tab`. A hidden screen keeps running, and focus returns to where it was. The sidebar, its toggle, the tool banners and the session shortcuts belong to AI Sessions. Opening a path from outside switches to AI Sessions. The Database screen is specified in the [database specification](./trlui_database_client_specification.md). The Code screen works on one worktree at a time, chosen in its top bar from those AI Sessions shows ([Code tab plan](../.tasks/code_editor/INDEX.md)).
 
+**Query tabs.** Under the Database screen's top bar is a 36 px row (`SURFACE`, 1 px `BORDER` below, 12 px sides, 4 px gaps). Its tabs look like the window tabs: 28 px high, 6 px radius, at most 180 px wide; the active one has `SELECTION_BG` and `ACCENT` text, the others `TEXT_MUTED` with `HOVER`. An 8 px activity dot sits before the name. `×` shows on the active tab and on hover, with its space reserved. **+** follows the last tab and stays at the right edge when the tabs scroll.
+
 ### 7.2 Resizable Panels
 On AI Sessions there is one resizable panel, the sidebar; its size persists in `config.ui` (the Database panels are in database spec §10):
 - **Sidebar:** between the left sidebar and the main panel. The drag handle has a 4 px hit target and a 1 px visible border. Width is min 220, default 280, max 520 px. The main panel keeps at least 480 px. `Cmd+B` toggles the sidebar (`ui.sidebar_visible`).
@@ -376,6 +378,8 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+.` | Stop the running Claude turn (Database tab: the running query). |
 | `Cmd+1`, `Cmd+2`, … | Switch tabs, in the order shown. |
 | `Cmd+Enter` | Database tab: run the query at the caret. |
+| `Cmd+T`, `Cmd+W` (`Ctrl+T`, `Ctrl+W`) | Database tab: new query tab, close the query tab. There `Cmd+W` doesn't close the window. |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Database tab: next, previous query tab. |
 | `Tab`, `Ctrl+Space` | Database editor: accept a suggestion, show suggestions (database spec §5.1, §7). |
 | Arrows, `Shift`+arrows, `Cmd+A`, `Cmd+C`, `Enter`, `Escape` | Database results grid: select, copy, open and close a value (database spec §8.3, §9). |
 | `Cmd+W` / `Cmd+Q` | Close the window / quit. Trlui is single-window, so closing the window quits through §11.2. |
@@ -499,7 +503,7 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 ├── trlui.sock             # IPC socket (runtime only)
 ├── databases.json         # database connections and Database tab state
 ├── code.json              # Code tab: chosen worktree and what is remembered per worktree
-├── queries/<db_id>.sql    # query text, one file per connection
+├── queries/<tab_id>.sql   # query text, one file per query tab
 ├── tmp/<ulid>.rows        # rows of large results, never kept across runs
 ├── logs/trlui.log         # tracing output
 └── sessions/

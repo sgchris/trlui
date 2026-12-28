@@ -141,6 +141,11 @@ pub struct DbSession {
 
 impl EventEmitter<Exported> for DbSession {}
 
+/// A query changed the tables; this session reloads them by itself.
+pub struct SchemaChanged;
+
+impl EventEmitter<SchemaChanged> for DbSession {}
+
 impl DbSession {
     pub fn new(config: ConnectionConfig, tmp_dir: PathBuf, _cx: &mut Context<Self>) -> Self {
         Self {
@@ -549,6 +554,21 @@ impl DbSession {
         }
     }
 
+    /// Another login for the next connect.
+    pub fn use_login(&mut self, username: Option<String>, password: Option<Password>) {
+        if let Target::Postgres(pg) = &mut self.config.target {
+            pg.username = username;
+            pg.password = password;
+        }
+    }
+
+    /// Whether a query or download runs, or a transaction is open.
+    pub fn is_busy(&self) -> bool {
+        !matches!(self.activity, Activity::Idle)
+            || self.tx != TxState::None
+            || self.export.is_some()
+    }
+
     /// Use another login, then connect.
     pub fn set_login(
         &mut self,
@@ -556,10 +576,7 @@ impl DbSession {
         password: Option<Password>,
         cx: &mut Context<Self>,
     ) {
-        if let Target::Postgres(pg) = &mut self.config.target {
-            pg.username = username;
-            pg.password = password;
-        }
+        self.use_login(username, password);
         self.abandon(cx);
         self.start_connect(cx);
     }
@@ -700,6 +717,9 @@ impl DbSession {
         let result = match result {
             Ok(report) => {
                 self.schema_due |= report.changes_schema;
+                if report.changes_schema {
+                    cx.emit(SchemaChanged);
+                }
                 Ok(Arc::new(report))
             }
             // The previous result stays.

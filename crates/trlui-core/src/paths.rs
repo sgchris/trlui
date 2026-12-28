@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
-use crate::ids::{ConnectionId, SessionId};
+use crate::ids::{ConnectionId, SessionId, TabId};
 
 #[derive(Debug, Clone)]
 pub struct TrluiPaths {
@@ -67,7 +67,12 @@ impl TrluiPaths {
         self.base.join("queries")
     }
 
-    pub fn query_path(&self, id: &ConnectionId) -> PathBuf {
+    pub fn query_path(&self, id: &TabId) -> PathBuf {
+        self.queries_dir().join(format!("{id}.sql"))
+    }
+
+    /// Where a version 1 `databases.json` kept a connection's text.
+    pub fn legacy_query_path(&self, id: &ConnectionId) -> PathBuf {
         self.queries_dir().join(format!("{id}.sql"))
     }
 
@@ -173,7 +178,15 @@ mod tests {
         let id = ConnectionId::new();
         assert_eq!(p.databases_path(), Path::new("/x/.trlui/databases.json"));
         assert_eq!(p.queries_dir(), Path::new("/x/.trlui/queries"));
-        assert_eq!(p.query_path(&id), Path::new("/x/.trlui/queries").join(format!("{id}.sql")));
+        assert_eq!(
+            p.legacy_query_path(&id),
+            Path::new("/x/.trlui/queries").join(format!("{id}.sql"))
+        );
+        let tab = TabId::new();
+        assert_eq!(
+            p.query_path(&tab),
+            Path::new("/x/.trlui/queries").join(format!("{tab}.sql"))
+        );
         assert_eq!(p.db_tmp_dir(), Path::new("/x/.trlui/tmp"));
     }
 

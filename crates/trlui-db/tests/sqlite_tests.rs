@@ -31,8 +31,7 @@ fn config(path: &Path, change: impl FnOnce(&mut SqliteConfig)) -> ConnectionConf
     ConnectionConfig {
         id: ConnectionId::new(),
         name: "test".into(),
-        caret: 0,
-        scroll_line: 0,
+        tabs: Default::default(),
         target: Target::Sqlite(lite),
     }
 }

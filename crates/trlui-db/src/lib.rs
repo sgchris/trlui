@@ -8,6 +8,7 @@ pub mod model;
 pub mod spool;
 pub mod sql;
 pub mod store;
+pub mod tabs;
 
 /// The SQL flavour of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

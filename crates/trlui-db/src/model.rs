@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use trlui_core::ids::ConnectionId;
 
 use crate::Dialect;
+use crate::tabs::QueryTabs;
 pub use crate::spool::SpoolFile;
 
 /// Stored as plain text in `databases.json`; never shown by `Debug`.
@@ -37,9 +38,7 @@ pub struct ConnectionConfig {
     pub id: ConnectionId,
     pub name: String,
     #[serde(default)]
-    pub caret: usize,
-    #[serde(default)]
-    pub scroll_line: usize,
+    pub tabs: QueryTabs,
     #[serde(flatten)]
     pub target: Target,
 }
@@ -295,7 +294,9 @@ mod tests {
     /// The sample in database spec §11.
     const SAMPLE: &str = r#"[
       {
-        "id": "db_01JG0000000000000000000000", "name": "shop-dev", "caret": 42, "scroll_line": 0,
+        "id": "db_01JG0000000000000000000000", "name": "shop-dev",
+        "tabs": { "active": "tab_01JG0000000000000000000000", "items": [
+          { "id": "tab_01JG0000000000000000000000", "name": "Tab 1", "caret": 42, "scroll_line": 0 } ] },
         "kind": "postgres",
         "host": "localhost", "port": 5432, "database": "shop", "username": "gregory",
         "password": "s3cret",
@@ -304,7 +305,9 @@ mod tests {
         "connect_timeout_secs": 10, "read_only": false
       },
       {
-        "id": "db_01JH0000000000000000000000", "name": "app.sqlite", "caret": 0, "scroll_line": 0,
+        "id": "db_01JH0000000000000000000000", "name": "app.sqlite",
+        "tabs": { "active": "tab_01JH0000000000000000000000", "items": [
+          { "id": "tab_01JH0000000000000000000000", "name": "Tab 1", "caret": 0, "scroll_line": 0 } ] },
         "kind": "sqlite",
         "path": "/Users/gregory/dev/app/app.sqlite",
         "create_if_missing": false, "read_only": false,
@@ -355,7 +358,8 @@ mod tests {
             ),
             (5432, SslMode::Prefer, 10, true)
         );
-        assert_eq!((config.caret, config.scroll_line), (0, 0));
+        let tab = &config.tabs.items()[0];
+        assert_eq!((tab.name.as_str(), tab.caret, tab.scroll_line), ("Tab 1", 0, 0));
     }
 
     #[test]

@@ -15,11 +15,10 @@ use gpui_component::switch::Switch;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use trlui_core::ids::ConnectionId;
 use trlui_db::driver::Database;
-use trlui_db::model::{ConnectionConfig, SslMode, Target, TxState};
+use trlui_db::model::{ConnectionConfig, SslMode, Target};
 
 use super::form_model::{Field, FormKind, FormValues, parse_url, root_cert_applies};
 use super::run::elapsed_text;
-use super::session::Activity;
 use super::state::DbState;
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
@@ -353,8 +352,7 @@ impl ConnectionForm {
         let config = ConnectionConfig {
             id: self.id.clone(),
             name: String::new(),
-            caret: 0,
-            scroll_line: 0,
+            tabs: Default::default(),
             target,
         };
         self.test = Test::Testing;
@@ -420,12 +418,7 @@ impl ConnectionForm {
         let db = self.db.read(cx);
         let changed = db.connection(&self.id).is_some_and(|c| &c.target != target);
         changed
-            && db.existing_session(&self.id).is_some_and(|session| {
-                let session = session.read(cx);
-                !matches!(session.activity(), Activity::Idle)
-                    || session.tx() != TxState::None
-                    || session.export_in_flight()
-            })
+            && db.sessions_of(&self.id).iter().any(|s| s.read(cx).is_busy())
     }
 
     fn commit(&mut self, config: ConnectionConfig, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,7 +426,8 @@ impl ConnectionForm {
         let session = self.db.update(cx, |db, cx| {
             db.save_connection(config, cx);
             db.select(&id, cx);
-            db.session(&id, cx)
+            let tab = db.active_tab()?.clone();
+            db.session(&tab, cx)
         });
         if let Some(session) = session {
             session.update(cx, |s, cx| s.connect(cx));
@@ -691,7 +685,8 @@ mod tests {
     use trlui_core::TrluiPaths;
 
     use super::*;
-    use crate::database::test_support::sqlite;
+    use trlui_db::model::TxState;
+    use crate::database::test_support::{sqlite, tab};
 
     struct Fixture<'a> {
         db: Entity<DbState>,
@@ -818,11 +813,11 @@ mod tests {
 
         let mut f = fixture(cx);
         let config = postgres("shop");
-        let id = config.id.clone();
+        let (id, tab) = (config.id.clone(), tab(&config));
         let db = f.db.clone();
         let session = db.update(f.cx, |db, cx| {
             db.save_connection(config, cx);
-            db.session(&id, cx).unwrap()
+            db.session(&tab, cx).unwrap()
         });
         let fail = |f: &mut Fixture| {
             session.update(f.cx, |s, _| {
@@ -830,6 +825,14 @@ mod tests {
             })
         };
         fail(&mut f);
+        // A second tab of the same connection, rejected too.
+        let other = db.update(f.cx, |db, cx| {
+            let other = db.add_tab(&id, cx).unwrap();
+            db.session(&other, cx).unwrap()
+        });
+        other.update(f.cx, |s, _| {
+            s.conn = ConnState::Failed(DbError::new(ErrorKind::Auth, "password rejected"));
+        });
         let open = |f: &mut Fixture| {
             let (session, db) = (session.clone(), db.clone());
             let form = f
@@ -849,11 +852,49 @@ mod tests {
         f.cx.simulate_input("ada");
         f.press("enter");
         assert!(!f.dialog_open());
+        // The other tab takes the login, without connecting.
+        other.read_with(f.cx, |s, _| {
+            let Target::Postgres(pg) = &s.config().target else {
+                panic!("not postgres");
+            };
+            assert_eq!(pg.username.as_deref(), Some("ada"));
+            assert!(matches!(s.conn(), ConnState::Failed(_)));
+        });
         db.read_with(f.cx, |db, _| {
             let Target::Postgres(pg) = &db.connection(&id).unwrap().target else {
                 panic!("not postgres");
             };
             assert_eq!(pg.username.as_deref(), Some("ada"));
+        });
+    }
+
+    #[gpui::test]
+    fn editing_warns_about_a_hidden_tab(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        let config = sqlite("a", f._dir.path().join("a.db"));
+        let (id, first) = (config.id.clone(), tab(&config));
+        let db = f.db.clone();
+        let hidden = db.update(f.cx, |db, cx| {
+            db.save_connection(config.clone(), cx);
+            let hidden = db.add_tab(&id, cx).unwrap();
+            db.activate_tab(&first, cx);
+            db.session(&hidden, cx).unwrap()
+        });
+        hidden.update(f.cx, |s, cx| s.run_now("begin".into(), 0, cx));
+        let started = std::time::Instant::now();
+        while hidden.read_with(f.cx, |s, _| s.tx() == TxState::None) {
+            f.cx.run_until_parked();
+            assert!(started.elapsed().as_secs() < 5, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let form = f.open(FormMode::Edit(id));
+        let mut changed = config.target.clone();
+        if let Target::Sqlite(lite) = &mut changed {
+            lite.read_only = true;
+        }
+        form.read_with(f.cx, |form, cx| {
+            assert!(form.interrupts(&changed, cx));
+            assert!(!form.interrupts(&config.target, cx));
         });
     }
 }

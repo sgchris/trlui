@@ -64,6 +64,7 @@ fn muted() -> Div {
 
 /// One connection in the selector's list.
 fn row(
+    index: usize,
     view: WeakEntity<DatabaseView>,
     config: &ConnectionConfig,
     conn: Option<&ConnState>,
@@ -82,6 +83,7 @@ fn row(
     h_flex()
         .id(gpui::SharedString::from(format!("connection-{id}")))
         .group("connection-row")
+        .debug_selector(move || format!("connection-row-{index}"))
         .w_full()
         .min_h(px(40.0))
         .px(px(8.0))
@@ -145,8 +147,10 @@ fn row(
                     ),
                 ),
         )
-        .on_click(move |_, _, cx| {
-            on_select.update(cx, |v, cx| v.select(&selector, cx)).ok();
+        .on_click(move |_, window, cx| {
+            on_select
+                .update(cx, |v, cx| v.select(&selector, window, cx))
+                .ok();
         })
         .into_any_element()
 }
@@ -166,6 +170,7 @@ impl DatabaseView {
             .map_or_else(String::new, |c| c.name.clone());
         let conn = session.map(|s| s.read(cx).conn().clone());
         let trigger = Button::new("connection-selector")
+            .debug_selector(|| "connection-selector".into())
             .ghost()
             .child(
                 h_flex()
@@ -208,7 +213,11 @@ impl DatabaseView {
         });
         let (conn, activity, tx) =
             state.unwrap_or((ConnState::Disconnected, Activity::Idle, TxState::None));
-        let connected = matches!(conn, ConnState::Connected(_));
+        // Refresh covers every tab, so any connected one enables it.
+        let db = self.db.read(cx);
+        let connected = db
+            .selected()
+            .is_some_and(|id| matches!(db.conn_state(id, cx), ConnState::Connected(_)));
         let status = match &conn {
             ConnState::Connecting => Some(
                 h_flex()
@@ -320,9 +329,11 @@ impl DatabaseView {
                     .tooltip("Refresh the tables used for suggestions")
                     .disabled(!connected)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(session) = this.session(cx) {
-                            session.update(cx, |s, cx| s.reload_schema(cx));
-                        }
+                        this.db.update(cx, |db, cx| {
+                            if let Some(id) = db.selected().cloned() {
+                                db.reload_schemas(&id, cx);
+                            }
+                        });
                     })),
             )
             .children(transaction.map(|text| {
@@ -354,17 +365,15 @@ fn menu(
     let rows: Vec<AnyElement> = db
         .connections()
         .iter()
-        .map(|config| {
-            let conn = db
-                .existing_session(&config.id)
-                .map(|s| s.read(cx).conn().clone());
+        .enumerate()
+        .map(|(index, config)| {
+            let conn = db.conn_state(&config.id, cx);
             let is_selected = selected.as_ref() == Some(&config.id);
-            row(view.clone(), config, conn.as_ref(), is_selected)
+            row(index, view.clone(), config, Some(&conn), is_selected)
         })
         .collect();
     let connected = selected
-        .and_then(|id| db.existing_session(&id))
-        .is_some_and(|s| matches!(s.read(cx).conn(), ConnState::Connected(_)));
+        .is_some_and(|id| matches!(db.conn_state(&id, cx), ConnState::Connected(_)));
     let (disconnect, new) = (view.clone(), view);
     let item = |id: &'static str, label: &'static str| {
         Button::new(id).ghost().label(label).w_full().justify_start()

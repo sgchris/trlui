@@ -1,6 +1,6 @@
 # Technical Specification: Trlui Database Client
 
-Spec revision 6 · 2026-12-26 · Status: **implemented**
+Spec revision 7 · 2026-12-27 · Status: **implemented**
 
 This file specifies the Database tab. Everything else is in the [main specification](./trlui_technical_specification.md), written here as "Main §N". Where the two disagree about the Database tab, this file wins.
 
@@ -23,7 +23,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 - SSH tunnels.
 - A tree of tables, or any schema browser. **[Default]**
 - Editing data in the results grid or value panel. **[Default]**
-- Several query tabs per connection.
+- Reordering query tabs, moving them between connections, reopening a closed one, or a limit on their number.
 - Running a whole script or a text selection; one run is one query.
 - Encrypting saved passwords (§4.3).
 - Query history, saved snippets, query parameters, charts, SQL formatting.
@@ -77,9 +77,9 @@ crates/trlui-app/src/
 
 ### 2.4 Threading and ownership
 - `DbState` is one GPUI entity. It is the only writer of the files in §11, as `AppState` is for `config.json`.
-- `DbSession` is one entity per connection used since launch. It owns the connection state, schema, running query and last result. Switching connections keeps the others' results and running queries.
+- `DbSession` is one entity per query tab used since launch. It owns the tab's database link, connection state, schema, running query and last result. Switching tabs or connections keeps the others' results and running queries.
 - All driver and file work runs on GPUI's background executor. The main thread never waits for it.
-- Each session has **one** database connection, so `BEGIN`, temporary tables and `SET` behave as in any SQL console.
+- Each tab has **one** database connection of its own, so `BEGIN`, temporary tables and `SET` behave as in any SQL console.
 
 ## 3. Window tabs
 
@@ -110,6 +110,8 @@ This is a structure inside the app, not a plugin system. Tabs can't be added, re
 ├───────────────────────────────────────────────────────────────────┤
 │ [● shop-dev ▾]  [refresh]                Ctrl+Enter  [▶ Run query] │
 ├───────────────────────────────────────────────────────────────────┤
+│ [Tab 1 ×] [● orders] [Tab 3] [+]                                  │
+├───────────────────────────────────────────────────────────────────┤
 │ 1  SELECT * FROM orders WHERE total > 100;                        │
 │ 2                                                                 │
 │ 3  SELECT id, name FROM customers                                 │
@@ -120,7 +122,7 @@ This is a structure inside the app, not a plugin system. Tabs can't be added, re
 │  1 │ Ada       │ 2026-01-02 10:00              ║ Ada               │
 └───────────────────────────────────────────────┴───────────────────┘
 ```
-The top bar is a fixed 44 px. It is the only region that doesn't resize.
+The top bar is a fixed 44 px and the tab row below it a fixed 36 px. They are the only regions that don't resize.
 
 **Connection selector:** shows a state dot and the connection name. The menu lists connections by name with their type and a short target (`localhost:5432/shop`, or the file path). Each row has **Edit**, **Duplicate** and **Delete** on hover or focus. Below a divider is **New connection…**.
 
@@ -131,12 +133,26 @@ The top bar is a fixed 44 px. It is the only region that doesn't resize.
 | Connected | accent | — |
 | Failed | red | Short error; full text in the results area with **Retry** and **Edit connection** |
 
-- Selecting a connection connects to it. At startup the last one is selected, but it connects only when the Database tab is first shown.
-- A connection stays open until it is edited, deleted or the app quits. The selector menu also has **Disconnect**.
-- Any number of connections can exist, including several of the same type, such as two PostgreSQL and two SQLite. Each has its own query text, result and state, tied to its ID and not its type, name or address.
+- Selecting a connection connects its active tab. At startup the last one is selected, but it connects only when the Database tab is first shown.
+- A tab's link stays open until the tab is closed, the connection is edited or deleted, or the app quits. The selector menu also has **Disconnect**.
+- Any number of connections can exist, including several of the same type, such as two PostgreSQL and two SQLite. Each has its own query tabs, tied to its ID and not its type, name or address.
 - With no saved connections, the tab shows an empty state with a **New connection** button.
-- **Refresh** reloads the schema used for suggestions (§7.4). **[Default]**
-- While a transaction is open, the bar shows an amber "Transaction open" label (§6.6).
+- **Refresh** reloads the schema used for suggestions in every connected tab (§7.4). **[Default]**
+- While the active tab has a transaction open, the bar shows an amber "Transaction open" label (§6.6).
+- **Disconnect**, **Edit** and **Delete** act on all of the connection's tabs, and their warnings count work in any of them. A login typed after a rejection is used by every tab of the connection that isn't connected.
+- In the connection list, the dot is the best state of the tabs: connected, then connecting, then failed, then disconnected. The selector's own dot and the top bar show the active tab.
+
+**Query tabs**
+- Each connection has its own row of tabs, always shown, even with one tab, ending with **+**. Changing the connection shows its own tabs.
+- Each tab has its own text, caret, scroll position, result, Table/JSON choice, database link and transaction. Tabs run queries at the same time.
+- Tabs, names, order, texts and each connection's active tab are restored after a restart. Results are not.
+- A new tab is named `Tab N`, one more than the highest `Tab N` among the connection's open tabs.
+- **Rename** by double-click or the right-click menu. `Enter` or clicking away saves, `Escape` cancels, and a blank name keeps the old one. Two tabs may share a name.
+- A click selects, `×` or a middle-click asks to close, and **+** adds a tab at the end and puts the caret in it. A tab opens its link when it is first shown.
+- **Closing always asks**, even for an empty tab. The dialog says the tab and its query text are deleted for good, and names a running query, a download and uncommitted changes. It starts on **Close tab**, so `Enter` closes.
+- The tab to the right becomes active, or the one to the left when there is none. Closing the last tab leaves a new, empty `Tab 1`.
+- An 8 px dot before the name is accent while the tab's query runs or its download runs the query again, and amber while its transaction is open; accent wins.
+- Tabs are 28 px high and at most 180 px wide, with the full name in a tooltip. When they don't fit they scroll sideways, **+** stays at the right edge and the active tab is scrolled into view.
 
 ### 4.2 Connection form **[Default]**
 A centered dialog, 520 px wide, using the existing dialog components. A dialog keeps the query visible behind it and matches the rest of the app. The first field is a **PostgreSQL | SQLite** switch; changing it keeps what was typed for the other type. The type can't be changed when editing.
@@ -194,13 +210,13 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 - Passwords and full connection URLs never appear in logs, errors or `Debug` output. Query text and results are never logged.
 
 ### 4.4 Delete and duplicate
-- **Delete** asks for confirmation and names what is removed: the connection, its saved password and its query text. The database is untouched.
-- **Duplicate** opens the form with copied values and the name "`<name>` copy". A saved password is copied too. Query text isn't.
+- **Delete** asks for confirmation and names what is removed: the connection, its saved password and the query texts of its tabs. The database is untouched.
+- **Duplicate** opens the form with copied values and the name "`<name>` copy". A saved password is copied too. Tabs and query texts aren't.
 
 ## 5. Query editor
 - `gpui-component`'s `Editor` in SQL mode: monospace 13 px, line numbers, undo and redo, find, no line wrapping, scroll bars on both axes when needed.
-- **Each connection has its own text**, holding all of its queries. Changing the connection saves the current text and shows the other connection's text exactly as it was left, with its caret and scroll position. Its last result comes back too, for as long as the app runs.
-- Text is saved 500 ms after the last change, when switching connection and at quit. Running a query never changes it.
+- **Each query tab has its own text**, holding any number of queries. Changing the tab or connection saves the current text and shows the other text exactly as it was left, with its caret and scroll position. Its last result comes back too, for as long as the app runs.
+- Text is saved 500 ms after the last change, when switching tab or connection and at quit. Running a query never changes it.
 - The editor works while disconnected and while a query runs.
 - The query that would run (§6.2) has a thin accent bar beside its lines, so the user sees the target before running it. There is no bar when nothing would run.
 
@@ -215,6 +231,9 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | `Escape` | Close suggestions |
 | Deleting inside a word | The suggestions follow, opening if they were closed |
 | `Ctrl+.` (`Cmd+.`) | Stop the running query |
+| `Ctrl+T` (`Cmd+T`) | New query tab |
+| `Ctrl+W` (`Cmd+W`) | Close the query tab. On macOS it replaces closing the window while the Database screen has focus |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next, previous query tab, wrapping |
 
 The component accepts a suggestion on `Enter` and indents on `Tab`. Trlui binds both keys in a deeper key context for this editor: each passes the component's accept action to `route_overlay_action`; if that reports nothing open, `Tab` indents and `Enter` inserts a line.
 
@@ -285,7 +304,7 @@ A `SELECT` can call a function that writes. Trlui can't detect that, so download
 - **Read-only connections** open SQLite in read-only mode, and set `default_transaction_read_only=on` for PostgreSQL. The database reports the error. This guards against accidents; it isn't a permission system, since a PostgreSQL user can turn the setting off with SQL.
 
 ### 6.5 Execution
-**Run query** connects first if needed. While a query runs, the button becomes **Stop**, elapsed time is shown, and the connection accepts no second query. Other connections are unaffected.
+**Run query** connects first if needed. While a query runs, the button becomes **Stop**, elapsed time is shown, and the tab accepts no second query. Other tabs are unaffected; on SQLite, a tab that holds the write lock makes a write in another end with the database's "locked" error after the busy timeout.
 
 **Common steps**
 1. `prepare` the query to get column names and types. This is what lets an empty result still show its columns.
@@ -314,7 +333,7 @@ PostgreSQL `COPY … FROM STDIN` and `COPY … TO STDOUT` are refused before the
 - Each query commits on its own unless the user runs `BEGIN`.
 - **PostgreSQL:** after each query, `SELECT now() <> statement_timestamp()` is true inside an open transaction. Error `25P02` means a failed one, and the label then reads "Transaction failed. Run ROLLBACK".
 - **SQLite:** track `BEGIN`, `COMMIT`, `END` and `ROLLBACK` (but not `ROLLBACK TO`) that succeed.
-- Disconnecting, editing the connection or quitting with an open transaction asks first and says that uncommitted changes will be lost.
+- Closing a tab, disconnecting, editing the connection or quitting with an open transaction asks first and says that uncommitted changes will be lost.
 
 ### 6.7 Outcomes
 | Outcome | Shown |
@@ -359,7 +378,8 @@ Only the current query's tokens are used, including those after the caret, so `S
 - Names that need quotes get them: mixed case in PostgreSQL, spaces, or reserved words. A PostgreSQL table outside the `search_path` is inserted with its schema.
 
 ### 7.4 Schema loading
-- Loaded in the background after connecting; the editor is usable at once, and keywords work without it. Queries take priority over a schema load on the shared connection.
+- Loaded in the background after connecting; the editor is usable at once, and keywords work without it. Queries take priority over a schema load on the tab's connection.
+- A schema-changing query reloads its own tab's schema and that of the connection's other connected tabs. A change made in an open transaction reaches them only on a **Refresh** after `COMMIT`.
 - **SQLite:** `sqlite_schema`, `pragma_table_xinfo` and `pragma_foreign_key_list`, for the main and attached databases.
 - **PostgreSQL:** `pg_catalog`, for tables, partitioned tables, views, materialized views, foreign tables, columns, foreign keys, functions and the `search_path`. System schemas are left out, except built-in function names.
 - Limits: 5,000 tables and 100,000 columns, with a notice if reached.
@@ -368,7 +388,7 @@ Only the current query's tokens are used, including those after the caret, so `S
 ## 8. Results
 
 ### 8.1 Results bar
-From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per connection for this run), the outcome text. On the right: **Download**.
+From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per tab for this run), the outcome text. On the right: **Download**.
 
 ### 8.2 Table view
 - `gpui-component`'s `DataTable` with virtual rows and columns, a fixed header and a row-number column that isn't part of the data.
@@ -448,6 +468,7 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 | Results grid (width) | 320 px | 75% | Full width |
 | Value panel (width) | 240 px | 25% | 60% of the results width |
 
+- The editor and results share the height below the title bar, the top bar and the tab row.
 - Handles follow Main §7.2: 4 px to grab, 1 px visible.
 - Sizes are saved as fractions, so they survive a window resize, and clamped to these limits.
 - The editor, grid, JSON view and value panel show a scroll bar on an axis only when its content overflows.
@@ -455,18 +476,21 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 ## 11. Persistence
 ```text
 ~/.trlui/
-├── databases.json       # connections and Database tab state
-├── queries/<db_id>.sql  # one per connection
+├── databases.json       # connections, their query tabs and Database tab state
+├── queries/<tab_id>.sql # one per query tab
 └── tmp/<ulid>.rows      # spool files, never kept across runs (§6.5)
 ```
 ```json
 {
-  "version": 1,
+  "version": 2,
   "selected": "db_01JG...",
   "ui": { "editor_fraction": 0.4, "value_panel_fraction": 0.25 },
   "connections": [
     {
-      "id": "db_01JG...", "name": "shop-dev", "caret": 42, "scroll_line": 0,
+      "id": "db_01JG...", "name": "shop-dev",
+      "tabs": { "active": "tab_01JG...", "items": [
+        { "id": "tab_01JG...", "name": "Tab 1", "caret": 42, "scroll_line": 0 },
+        { "id": "tab_01JK...", "name": "orders", "caret": 0, "scroll_line": 0 } ] },
       "kind": "postgres",
       "host": "localhost", "port": 5432, "database": "shop", "username": "gregory",
       "password": "s3cret",
@@ -475,7 +499,9 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
       "connect_timeout_secs": 10, "read_only": false
     },
     {
-      "id": "db_01JH...", "name": "app.sqlite", "caret": 0, "scroll_line": 0,
+      "id": "db_01JH...", "name": "app.sqlite",
+      "tabs": { "active": "tab_01JH...", "items": [
+        { "id": "tab_01JH...", "name": "Tab 1", "caret": 0, "scroll_line": 0 } ] },
       "kind": "sqlite",
       "path": "/Users/gregory/dev/app/app.sqlite",
       "create_if_missing": false, "read_only": false,
@@ -485,10 +511,11 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 }
 ```
 - `username` and `password` are `null` when not given. `password` is also `null` when `save_password` is false.
-- `ssl_mode` is `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. IDs are `db_` plus a ULID.
+- `ssl_mode` is `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. IDs are `db_` or `tab_` plus a ULID. A tab list that is empty or names an unknown active tab is repaired on load.
+- **Upgrade from version 1:** the text of each connection becomes its `Tab 1`, with its caret and scroll position. The tab id is the connection's ULID with the `tab_` prefix, and the text file is renamed, so an interrupted upgrade finishes on the next start. If it fails, the Database tab says why and `databases.json` is left as it was. An older Trlui refuses the version 2 file and leaves it alone.
 - Connections are global, not tied to a project. **[Default]**
 - Writes are atomic and debounced as in Main §10.3, and flushed at quit. A corrupt file is moved to `databases.json.corrupt-<timestamp>` with a toast; query files stay. For a **newer version**, the Database tab says to update Trlui and writes nothing, while AI Sessions keeps working.
-- `queries/` files whose connection is unknown are left in place, so recovering from a corrupt file never deletes text.
+- `queries/` files whose tab is unknown are left in place, so recovering from a corrupt file never deletes text.
 - If a query file can't be saved, a toast that stays open says so and saving is retried on the next change.
 - On Unix, `databases.json`, its temporary and `.corrupt-` copies, and the query files have mode `0600`, set when the file is created. On Windows they rely on the home folder's permissions.
 
@@ -522,7 +549,7 @@ Made in the same commits as the code:
 - **Export:** quoting, `NULL` versus empty, big numbers, repeated names, and cancel leaving an existing file intact.
 - **Store:** round trip, corrupt file, newer version untouched, file mode on Unix, `save_password` off leaves no password in the file, and no password in `Debug` output, errors or logs.
 - **Login:** no username and no password; username only; a rejected login; and `PGPASSWORD` set in the environment being ignored.
-- **UI (`gpui` tests):** `Tab` and `Enter` accept; switching among two PostgreSQL and two SQLite connections restores each text; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
+- **UI (`gpui` tests):** `Tab` and `Enter` accept; switching among two PostgreSQL and two SQLite connections restores each text; query tabs (running independently, closing, renaming, keys, many tabs) and the version 1 upgrade; form keys and validation, Run and Stop states, tab switching keeps state, block selection and copy.
 
 Tests use `TrluiPaths::from_base` and never touch `~/.trlui/`.
 
@@ -545,16 +572,17 @@ Checked on 2026-12-25 with `sqlx` 0.9.1:
 Check 9 is the first work in the editor step of task 12. If one fails, update this spec before continuing.
 
 ### 14.3 By hand
-On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the text, sizes and connection restored.
+On Windows and macOS: compare a screenshot with the AI Sessions tab (`.claude/rules/ui-style.md`); scroll 500 rows by 200 columns; download 1,000,000 rows while watching memory; run a slow query while a Claude session works; restart and find the tabs, texts, sizes and connection restored.
 
 ## 15. Implementation tasks
-Four tasks in `.tasks/`, each with its own plan and tests:
+Five tasks in `.tasks/`, each with its own plan and tests:
 | Task | Covers | Needs |
 | :--- | :--- | :--- |
 | [11](../.tasks/11-database-engine-sqlite.md) | `trlui-db`: SQL text, storage, SQLite, export writers | — |
 | [12](../.tasks/12-database-tab-ui.md) | Tabs, connection form, editor, running, results table | 11 |
 | [13](../.tasks/13-database-postgresql.md) | PostgreSQL; checks 5–8 first | 11 and a PostgreSQL server |
 | [14](../.tasks/14-database-results-suggestions.md) | Suggestions, copying, value panel, JSON view, download, quit, final checks | 12, 13 |
+| [16](../.tasks/16-database-query-tabs.md) | Query tabs for each connection | 11–14 |
 
 12 and 13 can run in parallel.
 
@@ -562,7 +590,7 @@ Four tasks in `.tasks/`, each with its own plan and tests:
 | # | Topic | Decision | Status |
 | :--- | :--- | :--- | :--- |
 | 1 | Keys | `Ctrl+Enter` / `Cmd+Enter` runs; `Tab` and `Enter` accept a suggestion; `Enter` is otherwise a new line (§5.1) | Confirmed |
-| 2 | Query text | One text per connection, restored on return; several connections of one type (§4.1, §5) | Confirmed |
+| 2 | Query text | One text per query tab, any number of tabs per connection, all restored after a restart; several connections of one type (§4.1, §5) | Confirmed |
 | 3 | Large results | Show the first 500 rows; download always saves all (§6.5, §8.5) | Confirmed |
 | 4 | Writing queries | Ask before every query that writes, showing it (§6.4) | Confirmed |
 | 5 | SSH tunnel | Out of scope (§1.3) | Confirmed |
@@ -576,3 +604,7 @@ Four tasks in `.tasks/`, each with its own plan and tests:
 | 13 | Value panel | View and copy only (§9, §1.3) | Default |
 | 14 | Connections | Shared by all projects (§11) | Default |
 | 15 | Tabs | Every tab is an independent screen; more will follow (§3.1) | Confirmed |
+| 16 | Query tabs | Per connection; the row is always shown; each tab has its own link, result and transaction; closing always asks (§4.1) | Confirmed |
+| 17 | Upgrade | A connection's text becomes its `Tab 1` (§11) | Proposed |
+| 18 | Tab numbers and closing | `Tab N` numbering, the neighbour that becomes active, closed text deleted for good (§4.1) | Proposed |
+| 19 | Tab input | Rename, mouse, keys, connect when first shown, activity dot (§4.1, §5.1) | Proposed |

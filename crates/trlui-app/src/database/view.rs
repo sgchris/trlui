@@ -6,14 +6,14 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    ScrollHandle, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
 use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
 use gpui_component::{TITLE_BAR_HEIGHT, WindowExt as _, v_flex};
 use gpui_kit_assets::IconName;
-use trlui_core::ids::ConnectionId;
+use trlui_core::ids::{ConnectionId, TabId};
 use trlui_db::model::{ErrorKind, TxState};
 
 use super::connection_form::{self, FormMode};
@@ -23,8 +23,12 @@ use super::results::{ResultsEvent, ResultsView};
 use super::run::grouped;
 use super::session::{Activity, ConnState, DbSession, Exported, RunRequest};
 use super::state::DbState;
+use super::tab_bar::{
+    CloseQueryTab, NewQueryTab, NextQueryTab, PreviousQueryTab, Renaming, delete_body,
+    disconnect_body,
+};
 use crate::shell::confirm::{ConfirmSpec, open_confirm, open_query_confirm};
-use crate::theme::{color, tokens};
+use crate::theme::{QUERY_TAB_BAR_HEIGHT, color, tokens};
 use crate::ui::icon;
 
 pub(super) const TOP_BAR_HEIGHT: f32 = 44.0;
@@ -65,13 +69,17 @@ pub struct DatabaseView {
     pub(super) db: Entity<DbState>,
     /// Keeps actions dispatching through this view when nothing else is focused.
     focus: FocusHandle,
-    pub(super) editors: HashMap<ConnectionId, Entity<SqlEditor>>,
-    editor_subs: HashMap<ConnectionId, Subscription>,
-    results: HashMap<ConnectionId, (EntityId, Entity<ResultsView>, Subscription)>,
-    /// The sessions being watched, by connection.
-    watched: HashMap<ConnectionId, (EntityId, [Subscription; 2])>,
-    /// A login dialog was already opened for this connection's failure.
-    asked_login: Option<ConnectionId>,
+    pub(super) editors: HashMap<TabId, Entity<SqlEditor>>,
+    editor_subs: HashMap<TabId, Subscription>,
+    results: HashMap<TabId, (EntityId, Entity<ResultsView>, Subscription)>,
+    /// The sessions being watched, by tab.
+    watched: HashMap<TabId, (EntityId, [Subscription; 2])>,
+    /// A login dialog was already opened for this tab's failure.
+    asked_login: Option<TabId>,
+    pub(super) renaming: Option<Renaming>,
+    pub(super) tab_scroll: ScrollHandle,
+    /// The active tab the row was last scrolled to.
+    pub(super) scrolled_to: Option<TabId>,
     split: Entity<ResizableState>,
     /// The height the split was laid out for.
     split_height: f32,
@@ -97,6 +105,9 @@ impl DatabaseView {
             results: HashMap::new(),
             watched: HashMap::new(),
             asked_login: None,
+            renaming: None,
+            tab_scroll: ScrollHandle::new(),
+            scrolled_to: None,
             split: cx.new(|_| ResizableState::default()),
             split_height: 0.0,
             menu_open: false,
@@ -110,8 +121,8 @@ impl DatabaseView {
         let editor = self
             .db
             .read(cx)
-            .selected()
-            .and_then(|id| self.editors.get(id));
+            .active_tab()
+            .and_then(|tab| self.editors.get(tab));
         editor.map_or_else(
             || self.focus.clone(),
             |e| e.read(cx).state().focus_handle(cx),
@@ -127,19 +138,27 @@ impl DatabaseView {
         }
     }
 
-    /// The session of the selected connection.
+    /// The session of the active tab.
     pub(super) fn session(&mut self, cx: &mut Context<Self>) -> Option<Entity<DbSession>> {
-        let id = self.db.read(cx).selected()?.clone();
-        self.db.update(cx, |db, cx| db.session(&id, cx))
+        let tab = self.active_tab(cx)?;
+        self.db.update(cx, |db, cx| db.session(&tab, cx))
     }
 
-    pub(super) fn select(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
+    pub(super) fn active_tab(&self, cx: &App) -> Option<TabId> {
+        self.db.read(cx).active_tab().cloned()
+    }
+
+    pub(super) fn select(
+        &mut self,
+        id: &ConnectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.menu_open = false;
+        self.end_rename_tab(cx);
         self.db.update(cx, |db, cx| db.select(id, cx));
-        if let Some(session) = self.session(cx) {
-            session.update(cx, |s, cx| s.connect(cx));
-        }
-        cx.notify();
+        // Focused now, so the closing menu has nothing to give the focus back to.
+        self.show_tab(window, cx);
     }
 
     /// Run the query at the caret.
@@ -147,7 +166,7 @@ impl DatabaseView {
         let Some(session) = self.session(cx) else {
             return;
         };
-        let Some(editor) = self.editors.get(&session.read(cx).config().id) else {
+        let Some(editor) = self.active_tab(cx).and_then(|tab| self.editors.get(&tab)) else {
             return;
         };
         let (text, caret) = {
@@ -199,14 +218,30 @@ impl DatabaseView {
         cx.notify();
     }
 
+    /// Whether any tab of the connection has an open transaction.
     fn has_open_transaction(&self, id: &ConnectionId, cx: &App) -> bool {
-        let session = self.db.read(cx).existing_session(id);
-        session.is_some_and(|s| s.read(cx).tx() != TxState::None)
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions.iter().any(|s| s.read(cx).tx() != TxState::None)
     }
 
     fn has_download(&self, id: &ConnectionId, cx: &App) -> bool {
-        let session = self.db.read(cx).existing_session(id);
-        session.is_some_and(|s| s.read(cx).export_in_flight())
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions.iter().any(|s| s.read(cx).export_in_flight())
+    }
+
+    fn has_running_query(&self, id: &ConnectionId, cx: &App) -> bool {
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions
+            .iter()
+            .any(|s| matches!(s.read(cx).activity(), Activity::Running { .. }))
+    }
+
+    /// Whether disconnecting would end a download: one that runs its query again.
+    fn has_running_download(&self, id: &ConnectionId, cx: &App) -> bool {
+        let sessions = self.db.read(cx).sessions_of(id);
+        sessions
+            .iter()
+            .any(|s| matches!(s.read(cx).activity(), Activity::Exporting { .. }))
     }
 
     pub fn confirm_delete(&mut self, id: ConnectionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,13 +249,11 @@ impl DatabaseView {
         let Some(name) = self.db.read(cx).connection(&id).map(|c| c.name.clone()) else {
             return;
         };
-        let mut body = "This removes the connection, its saved password and its query text. The database is not touched.".to_string();
-        if self.has_open_transaction(&id, cx) {
-            body.push_str(" Uncommitted changes will be lost.");
-        }
-        if self.has_download(&id, cx) {
-            body.push_str(" The download in progress is cancelled.");
-        }
+        let body = delete_body(
+            self.has_running_query(&id, cx),
+            self.has_download(&id, cx),
+            self.has_open_transaction(&id, cx),
+        );
         let db = self.db.clone();
         open_confirm(
             ConfirmSpec {
@@ -239,23 +272,29 @@ impl DatabaseView {
 
     pub(super) fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = false;
-        let Some(session) = self.session(cx) else {
+        let Some(id) = self.db.read(cx).selected().cloned() else {
             return;
         };
-        if session.read(cx).tx() == TxState::None {
-            session.update(cx, |s, cx| s.disconnect(cx));
+        let db = self.db.clone();
+        let body = disconnect_body(
+            self.has_running_query(&id, cx),
+            self.has_running_download(&id, cx),
+            self.has_open_transaction(&id, cx),
+        );
+        if body.is_empty() {
+            db.update(cx, |db, cx| db.disconnect_all(&id, cx));
             return;
         }
         open_confirm(
             ConfirmSpec {
                 title: "Disconnect?".into(),
-                body: "A transaction is open. Uncommitted changes will be lost.".into(),
+                body: body.into(),
                 items: vec![],
                 confirm_label: "Disconnect".into(),
                 destructive: true,
                 focus_cancel: false,
             },
-            move |_, cx| session.update(cx, |s, cx| s.disconnect(cx)),
+            move |_, cx| db.update(cx, |db, cx| db.disconnect_all(&id, cx)),
             window,
             cx,
         );
@@ -268,80 +307,87 @@ impl DatabaseView {
     }
 
     /// Redraw on changes of the session, and ask for a login it rejected.
-    fn watch(&mut self, session: &Entity<DbSession>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = session.read(cx).config().id.clone();
+    fn watch(
+        &mut self,
+        tab: &TabId,
+        session: &Entity<DbSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .watched
-            .get(&id)
+            .get(tab)
             .is_none_or(|(entity, _)| *entity != session.entity_id())
         {
-            let observe = cx.observe_in(session, window, |this, session, window, cx| {
-                this.check_login(&session, window, cx);
+            let shown = tab.clone();
+            let observe = cx.observe_in(session, window, move |this, session, window, cx| {
+                this.check_login(&shown, &session, window, cx);
                 cx.notify();
             });
             let saved = cx.subscribe_in(session, window, |_, _, done: &Exported, window, cx| {
                 window.push_notification(download_notice(done), cx);
             });
             self.watched
-                .insert(id, (session.entity_id(), [observe, saved]));
+                .insert(tab.clone(), (session.entity_id(), [observe, saved]));
         }
     }
 
     fn check_login(
         &mut self,
+        tab: &TabId,
         session: &Entity<DbSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (id, rejected) = {
-            let s = session.read(cx);
-            let rejected = matches!(s.conn(), ConnState::Failed(e) if e.kind == ErrorKind::Auth);
-            (s.config().id.clone(), rejected)
-        };
+        let rejected = matches!(
+            session.read(cx).conn(),
+            ConnState::Failed(e) if e.kind == ErrorKind::Auth
+        );
         if !rejected {
-            if self.asked_login.as_ref() == Some(&id) {
+            if self.asked_login.as_ref() == Some(tab) {
                 self.asked_login = None;
             }
-        } else if self.db.read(cx).selected() == Some(&id) && self.asked_login.as_ref() != Some(&id)
+        } else if self.db.read(cx).active_tab() == Some(tab)
+            && self.asked_login.as_ref() != Some(tab)
         {
-            self.asked_login = Some(id);
+            self.asked_login = Some(tab.clone());
             login_dialog::open_login(session.clone(), self.db.clone(), window, cx);
         }
     }
 
-    /// The editor of `id`, created on first use.
-    fn editor(
+    /// The editor of `tab`, created on first use.
+    pub(super) fn editor(
         &mut self,
-        id: &ConnectionId,
+        tab: &TabId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<SqlEditor>> {
-        if let Some(editor) = self.editors.get(id) {
+        if let Some(editor) = self.editors.get(tab) {
             return Some(editor.clone());
         }
-        let dialect = self.db.read(cx).connection(id)?.dialect();
-        let (db, key) = (self.db.clone(), id.clone());
+        let dialect = self.db.read(cx).connection_of(tab)?.dialect();
+        let (db, key) = (self.db.clone(), tab.clone());
         let editor = cx.new(|cx| SqlEditor::new(db, key, dialect, window, cx));
         let events = cx.subscribe_in(
             &editor,
             window,
             |this, _, _: &SqlEditorEvent, window, cx| this.run(window, cx),
         );
-        self.editor_subs.insert(id.clone(), events);
-        self.editors.insert(id.clone(), editor.clone());
+        self.editor_subs.insert(tab.clone(), events);
+        self.editors.insert(tab.clone(), editor.clone());
         Some(editor)
     }
 
     /// The results of the session, created on first use.
     fn results(
         &mut self,
+        tab: &TabId,
         session: &Entity<DbSession>,
         editor: &Entity<SqlEditor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ResultsView> {
-        let id = session.read(cx).config().id.clone();
-        if let Some((of, results, _)) = self.results.get(&id)
+        if let Some((of, results, _)) = self.results.get(tab)
             && *of == session.entity_id()
         {
             return results.clone();
@@ -354,7 +400,7 @@ impl DatabaseView {
                 .with_editor(state)
                 .with_db(db)
         });
-        let (editor, key) = (editor.clone(), id.clone());
+        let (editor, key) = (editor.clone(), session.read(cx).config().id.clone());
         let events = cx.subscribe_in(
             &results,
             window,
@@ -373,17 +419,21 @@ impl DatabaseView {
             },
         );
         self.results
-            .insert(id, (session.entity_id(), results.clone(), events));
+            .insert(tab.clone(), (session.entity_id(), results.clone(), events));
         results
     }
 
-    /// Drop what belongs to connections that no longer exist.
+    /// Drop what belongs to tabs that no longer exist.
     fn prune(&mut self, cx: &App) {
         let db = self.db.read(cx);
-        self.editors.retain(|id, _| db.connection(id).is_some());
-        self.editor_subs.retain(|id, _| db.connection(id).is_some());
-        self.watched.retain(|id, _| db.connection(id).is_some());
-        self.results.retain(|id, _| db.connection(id).is_some());
+        let open = |tab: &TabId| db.connection_of(tab).is_some();
+        self.editors.retain(|tab, _| open(tab));
+        self.editor_subs.retain(|tab, _| open(tab));
+        self.watched.retain(|tab, _| open(tab));
+        self.results.retain(|tab, _| open(tab));
+        if self.renaming.as_ref().is_some_and(|r| !open(&r.tab)) {
+            self.renaming = None;
+        }
     }
 
     /// Redraw the elapsed time, only while something runs.
@@ -405,18 +455,19 @@ impl DatabaseView {
     /// The editor above the results, with the saved share of the height.
     fn body(
         &mut self,
-        id: &ConnectionId,
+        tab: &TabId,
         session: &Entity<DbSession>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(editor) = self.editor(id, window, cx) else {
+        let Some(editor) = self.editor(tab, window, cx) else {
             return div().into_any_element();
         };
-        let results = self.results(session, &editor, window, cx);
+        let results = self.results(tab, session, &editor, window, cx);
         let available = (f32::from(window.viewport_size().height)
             - f32::from(TITLE_BAR_HEIGHT)
-            - TOP_BAR_HEIGHT)
+            - TOP_BAR_HEIGHT
+            - QUERY_TAB_BAR_HEIGHT)
             .max(EDITOR_MIN + RESULTS_MIN);
         // A new window height applies the saved share again.
         if self.split_height != available {
@@ -492,10 +543,10 @@ impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prune(cx);
         let locked = self.db.read(cx).locked().map(str::to_string);
-        let selected = self.db.read(cx).selected().cloned();
+        let tab = self.active_tab(cx);
         let session = self.session(cx);
-        if let Some(session) = &session {
-            self.watch(session, window, cx);
+        if let (Some(tab), Some(session)) = (&tab, &session) {
+            self.watch(tab, session, window, cx);
         }
         let running = session
             .as_ref()
@@ -505,7 +556,8 @@ impl Render for DatabaseView {
             .is_some_and(|s| s.read(cx).export_in_flight());
         self.tick(running || saving, cx);
 
-        let content = match (locked, selected) {
+        let has_tab = locked.is_none() && tab.is_some();
+        let content = match (locked, tab) {
             (Some(reason), _) => div()
                 .size_full()
                 .flex()
@@ -516,14 +568,16 @@ impl Render for DatabaseView {
                 .child(reason)
                 .into_any_element(),
             (None, None) => self.empty_state(cx),
-            (None, Some(id)) => {
+            (None, Some(tab)) => {
                 let body = session
                     .as_ref()
-                    .map(|session| self.body(&id, session, window, cx));
+                    .map(|session| self.body(&tab, session, window, cx));
                 let bar = self.top_bar(session, window, cx);
+                let tabs = self.tab_bar(window, cx);
                 v_flex()
                     .size_full()
                     .child(bar)
+                    .child(tabs)
                     .child(div().flex_1().min_h_0().children(body))
                     .into_any_element()
             }
@@ -537,22 +591,39 @@ impl Render for DatabaseView {
             .when(running, |root| {
                 root.on_action(cx.listener(|this, _: &StopQuery, _, cx| this.stop(cx)))
             })
+            // With no tab, these keys keep their app-wide meaning.
+            .when(has_tab, |root| {
+                root.on_action(cx.listener(|this, _: &NewQueryTab, window, cx| {
+                    this.new_tab(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &CloseQueryTab, window, cx| {
+                    if let Some(tab) = this.active_tab(cx) {
+                        this.confirm_close_tab(tab, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| {
+                    this.cycle_tab(1, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PreviousQueryTab, window, cx| {
+                    this.cycle_tab(-1, window, cx)
+                }))
+            })
             .child(content)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use trlui_core::TrluiPaths;
-    use trlui_core::ids::ConnectionId;
+    use trlui_core::ids::{ConnectionId, TabId};
 
     use super::*;
     use crate::database::editor;
     use crate::database::session::{Activity, ConnState};
-    use crate::database::test_support::sqlite;
+    use crate::database::test_support::{sqlite, tab};
 
     #[test]
     fn fraction_is_clamped() {
@@ -562,15 +633,15 @@ mod tests {
         assert_eq!(editor_height(0.4, 200.0), 120.0);
     }
 
-    struct Fixture<'a> {
-        db: Entity<DbState>,
-        view: Entity<DatabaseView>,
-        id: ConnectionId,
-        cx: &'a mut VisualTestContext,
-        _dir: tempfile::TempDir,
+    pub struct Fixture<'a> {
+        pub db: Entity<DbState>,
+        pub view: Entity<DatabaseView>,
+        pub id: ConnectionId,
+        pub cx: &'a mut VisualTestContext,
+        pub _dir: tempfile::TempDir,
     }
 
-    fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> Fixture<'a> {
+    pub fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> Fixture<'a> {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -581,11 +652,11 @@ mod tests {
         let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
         let db = cx.new(|cx| DbState::new(paths, cx));
         let config = sqlite("shop-dev", dir.path().join("shop.db"));
-        let id = config.id.clone();
+        let (id, tab) = (config.id.clone(), tab(&config));
         db.update(cx, |db, cx| {
             db.save_connection(config, cx);
             db.select(&id, cx);
-            db.set_query(&id, text.into(), 0, 0, cx);
+            db.set_query(&tab, text.into(), 0, 0, cx);
         });
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -605,25 +676,34 @@ mod tests {
     }
 
     impl Fixture<'_> {
-        fn draw(&mut self) {
+        pub fn draw(&mut self) {
             self.cx.run_until_parked();
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
         }
 
-        fn session(&mut self) -> Entity<DbSession> {
-            let (db, id) = (self.db.clone(), self.id.clone());
-            db.update(self.cx, |db, cx| db.session(&id, cx).unwrap())
+        pub fn tab(&mut self) -> TabId {
+            let id = self.id.clone();
+            self.db
+                .read_with(self.cx, |db, _| db.connection(&id).unwrap().tabs.active().clone())
         }
 
-        fn shown(&mut self) {
+        pub fn session(&mut self) -> Entity<DbSession> {
+            let (db, id) = (self.db.clone(), self.id.clone());
+            db.update(self.cx, |db, cx| {
+                let tab = db.connection(&id).unwrap().tabs.active().clone();
+                db.session(&tab, cx).unwrap()
+            })
+        }
+
+        pub fn shown(&mut self) {
             let view = self.view.clone();
             self.cx
                 .update(|window, cx| view.update(cx, |v, cx| v.shown(window, cx)));
             self.draw();
         }
 
-        fn wait(&mut self, done: impl Fn(&DbSession) -> bool) {
+        pub fn wait(&mut self, done: impl Fn(&DbSession) -> bool) {
             let session = self.session();
             let started = Instant::now();
             loop {
@@ -636,18 +716,18 @@ mod tests {
             }
         }
 
-        fn dialog_open(&mut self) -> bool {
+        pub fn dialog_open(&mut self) -> bool {
             self.cx.update(|window, cx| window.has_active_dialog(cx))
         }
 
-        fn click(&mut self, selector: &'static str) {
+        pub fn click(&mut self, selector: &'static str) {
             let bounds = self.cx.debug_bounds(selector).expect(selector);
             self.cx.simulate_click(bounds.center(), Modifiers::default());
             self.draw();
         }
     }
 
-    fn connected(s: &DbSession) -> bool {
+    pub fn connected(s: &DbSession) -> bool {
         matches!(s.conn(), ConnState::Connected(_)) && matches!(s.activity(), Activity::Idle)
     }
 
@@ -763,5 +843,100 @@ mod tests {
         f.click("stop-query");
         f.wait(connected);
         assert!(f.cx.debug_bounds("run-query").is_some());
+    }
+
+    #[gpui::test]
+    fn tabs_run_independently(cx: &mut TestAppContext) {
+        let mut f = open(
+            cx,
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c",
+        );
+        f.shown();
+        f.wait(connected);
+        let view = f.view.clone();
+        let (first, slow) = (f.tab(), f.session());
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.run(window, cx)));
+        f.draw();
+
+        let (db, id) = (f.db.clone(), f.id.clone());
+        let second = db.update(f.cx, |db, cx| {
+            let second = db.add_tab(&id, cx).unwrap();
+            db.set_query(&second, "select 2".into(), 0, 0, cx);
+            second
+        });
+        f.draw();
+        assert!(f.cx.debug_bounds("run-query").is_some());
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.run(window, cx)));
+        let fast = f.session();
+        assert_ne!(fast.entity_id(), slow.entity_id());
+        f.wait(|s| connected(s) && s.last().is_some());
+        slow.read_with(f.cx, |s, _| {
+            assert!(matches!(s.activity(), Activity::Running { .. }));
+        });
+
+        db.update(f.cx, |db, cx| db.activate_tab(&first, cx));
+        f.draw();
+        assert!(f.cx.debug_bounds("stop-query").is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        f.click("stop-query");
+        f.wait(connected);
+        fast.read_with(f.cx, |s, _| assert_eq!(s.last().unwrap().sql, "select 2"));
+        db.read_with(f.cx, |db, _| assert_eq!(db.query_text(&second), "select 2"));
+    }
+
+    /// A second tab, not shown, with an open transaction.
+    fn hidden_transaction(f: &mut Fixture) -> [Entity<DbSession>; 2] {
+        f.shown();
+        f.wait(connected);
+        let (db, id, first) = (f.db.clone(), f.id.clone(), f.tab());
+        let hidden = db.update(f.cx, |db, cx| {
+            let tab = db.add_tab(&id, cx).unwrap();
+            db.activate_tab(&first, cx);
+            db.session(&tab, cx).unwrap()
+        });
+        hidden.update(f.cx, |s, cx| s.run_now("begin".into(), 0, cx));
+        let started = Instant::now();
+        while hidden.read_with(f.cx, |s, _| s.tx() == TxState::None) {
+            f.draw();
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        [f.session(), hidden]
+    }
+
+    #[gpui::test]
+    fn disconnect_and_delete_cover_every_tab(cx: &mut TestAppContext) {
+        let mut f = open(cx, "");
+        let sessions = hidden_transaction(&mut f);
+        let (view, id) = (f.view.clone(), f.id.clone());
+        let disconnected = |f: &mut Fixture| {
+            sessions.iter().all(|s| {
+                s.read_with(f.cx, |s, _| matches!(s.conn(), ConnState::Disconnected))
+            })
+        };
+
+        f.cx.update(|window, cx| view.update(cx, |v, cx| v.disconnect(window, cx)));
+        f.draw();
+        assert!(f.dialog_open());
+        f.click("confirm-ok");
+        assert!(disconnected(&mut f));
+
+        sessions[1].update(f.cx, |s, cx| s.run_now("begin".into(), 0, cx));
+        let started = Instant::now();
+        while sessions[1].read_with(f.cx, |s, _| s.tx() == TxState::None) {
+            f.draw();
+            assert!(started.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        f.cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert!(v.has_open_transaction(&id, cx));
+                v.confirm_delete(id.clone(), window, cx);
+            })
+        });
+        f.draw();
+        f.click("confirm-ok");
+        assert!(disconnected(&mut f));
+        f.db.read_with(f.cx, |db, _| assert!(db.connections().is_empty()));
     }
 }
