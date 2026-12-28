@@ -60,6 +60,9 @@ pub const QUERY_TAB_MAX_WIDTH: f32 = 180.0;
 /// Code in chat, tool cards and dialogs.
 pub const MONO_FONT_SIZE: f32 = 13.0;
 pub const TERMINAL_FONT_SIZE: f32 = 15.0;
+/// The text size the user may pick in the Code editor; it starts at `MONO_FONT_SIZE`.
+pub const EDITOR_FONT_MIN: f32 = META_FONT_SIZE;
+pub const EDITOR_FONT_MAX: f32 = 24.0;
 pub const MONO_FONT_STACK: [&str; 5] =
     ["SF Mono", "JetBrains Mono", "Menlo", "Cascadia Mono", "Consolas"];
 const UI_FONT_STACK: [&str; 3] = ["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"];

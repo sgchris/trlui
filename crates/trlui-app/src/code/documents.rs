@@ -47,6 +47,8 @@ const LAYOUT_PAUSE: Duration = Duration::from_millis(16);
 const CLOSED: usize = 20;
 /// How many recent files of a worktree are remembered.
 const RECENT: usize = 50;
+/// How many drawings an editor may take to get back to its first line.
+const ANCHOR_DRAWS: u32 = 30;
 
 #[derive(Debug, Clone)]
 pub enum Close {
@@ -189,6 +191,8 @@ pub struct Documents {
     focus_wanted: Option<PathBuf>,
     /// The worktree list as last seen, to know when to look at the disk again.
     listed: usize,
+    /// Wrapping and text size, as the editors have them.
+    look: (bool, f32),
     _observe: Subscription,
 }
 
@@ -196,7 +200,11 @@ impl EventEmitter<DocumentsEvent> for Documents {}
 
 impl Documents {
     pub fn new(state: Entity<CodeState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&state, |this, _, cx| this.sync(cx));
+        let observe = cx.observe_in(&state, window, |this, _, window, cx| {
+            this.restyle(window, cx);
+            this.sync(cx);
+        });
+        let look = (state.read(cx).wrap(), state.read(cx).font_size());
         let mut documents = Self {
             state,
             window: window.window_handle(),
@@ -206,6 +214,7 @@ impl Documents {
             gone: HashSet::new(),
             focus_wanted: None,
             listed: 0,
+            look,
             _observe: observe,
         };
         documents.sync(cx);
@@ -294,6 +303,58 @@ impl Documents {
                     .is_some_and(|t| t.order.iter().any(|p| p == path))
             })
             .cloned()
+    }
+
+    /// Follow the chosen wrapping and text size. Both move the text under the
+    /// view, so each editor notes its first line to come back to.
+    fn restyle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let look = (state.wrap(), state.font_size());
+        let before = std::mem::replace(&mut self.look, look);
+        if before == look {
+            return;
+        }
+        for doc in self.docs.values() {
+            let Some(editor) = doc.read(cx).editor.clone() else {
+                continue;
+            };
+            // One still on its way to a remembered line goes there instead.
+            if doc.read(cx).restore_scroll.is_none() {
+                let first = editor.read(cx).visible_row_range().map(|rows| rows.start);
+                doc.update(cx, |doc, _| {
+                    let line = doc.anchor.map(|(line, _)| line).or(first);
+                    doc.anchor = line.map(|line| (line, ANCHOR_DRAWS));
+                });
+            }
+            if before.0 != look.0 {
+                editor.update(cx, |editor, cx| editor.set_soft_wrap(look.0, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The editor of `doc` has been drawn: scroll on towards its first line.
+    pub(super) fn settle(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let (Some(editor), Some((line, draws))) = (doc.read(cx).editor.clone(), doc.read(cx).anchor)
+        else {
+            return;
+        };
+        let drawn = editor.read(cx);
+        let (Some(rows), Some(height)) = (drawn.visible_row_range(), drawn.line_height()) else {
+            return;
+        };
+        // A row holds at most one text line, so this doesn't pass the line.
+        // Past the end of the text it can't be reached, hence the count.
+        let short = line as f64 - rows.start as f64;
+        let y = drawn.scroll_y_f64() - short * f64::from(f32::from(height));
+        let next = (short != 0.0 && draws > 0).then(|| (line, draws - 1));
+        doc.update(cx, |doc, cx| {
+            doc.anchor = next;
+            cx.notify();
+        });
+        if next.is_some() {
+            editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y, cx));
+        }
     }
 
     /// Follow the chosen worktree and what is known about it.

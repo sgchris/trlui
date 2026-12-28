@@ -269,7 +269,7 @@ Any number of sessions and terminals can run at the same time, including several
 | Stripe (every second row of the results table) | `#F8F8FB` |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
 | UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
-| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding |
+| Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding; in the Code editor 13 px, adjustable from 12 to 24 px |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 

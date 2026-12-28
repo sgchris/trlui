@@ -13,6 +13,7 @@ use trlui_core::TrluiPaths;
 use super::worktrees::{KnownWorktree, WorktreeSource};
 use crate::shell::save::SaveSequencer;
 use crate::shell::toast::{Toast, ToastKind};
+use crate::theme::{EDITOR_FONT_MAX, EDITOR_FONT_MIN};
 
 #[derive(Debug, Clone)]
 pub enum CodeEvent {
@@ -238,6 +239,30 @@ impl CodeState {
     pub fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.config.sidebar_width != width {
             self.config.sidebar_width = width;
+            self.changed(cx);
+        }
+    }
+
+    pub fn wrap(&self) -> bool {
+        self.config.wrap
+    }
+
+    pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.config.wrap = !self.config.wrap;
+        self.changed(cx);
+    }
+
+    /// Of the editor's text; `code.json` may hold anything.
+    pub fn font_size(&self) -> f32 {
+        let size = self.config.font_size.round();
+        size.clamp(EDITOR_FONT_MIN, EDITOR_FONT_MAX)
+    }
+
+    /// Make the editor's text `step` pixels larger, or smaller.
+    pub fn change_font_size(&mut self, step: f32, cx: &mut Context<Self>) {
+        let size = (self.font_size() + step).clamp(EDITOR_FONT_MIN, EDITOR_FONT_MAX);
+        if self.config.font_size != size {
+            self.config.font_size = size;
             self.changed(cx);
         }
     }
@@ -696,6 +721,28 @@ mod tests {
         select(&state, "/c", cx);
         select(&state, "/c", cx);
         assert_eq!(*events.borrow(), ["WorktreeChanged"]);
+    }
+
+    #[gpui::test]
+    fn wrapping_and_the_text_size_are_remembered(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/a"));
+        let state = f.open(cx);
+        state.update(cx, |s, cx| {
+            s.toggle_wrap(cx);
+            s.change_font_size(2.0, cx);
+        });
+        pass(cx);
+        let again = f.open(cx);
+        again.read_with(cx, |s, _| assert_eq!((s.wrap(), s.font_size()), (true, 15.0)));
+    }
+
+    #[gpui::test]
+    fn a_text_size_out_of_range_is_brought_in(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/a"));
+        fs::create_dir_all(f.paths.base()).unwrap();
+        fs::write(f.paths.base().join("code.json"), r#"{"font_size":400}"#).unwrap();
+        let state = f.open(cx);
+        state.read_with(cx, |s, _| assert_eq!(s.font_size(), 24.0));
     }
 
     #[gpui::test]

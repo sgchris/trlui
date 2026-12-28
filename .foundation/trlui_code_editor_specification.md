@@ -26,7 +26,7 @@ This file specifies the tab. Where it and the main specification differ about th
 ```
 (Icons are Lucide icons; the sketch only shows where they go.)
 
-- **Top bar:** full width, 44 px, the same as the Database tab's, with the worktree selector at the left.
+- **Top bar:** full width, 44 px, the same as the Database tab's, with the worktree selector at the left. At the right three icon buttons: **Wrap long lines** (a toggle; on, it has `SELECTION_BG` and an `ACCENT` icon), **Smaller text** and **Larger text**.
 - **Sidebar:** `CHROME`, min 200, default 280, max 520 px. A 36 px row with Files / Search and the New file, New folder and Collapse all buttons.
 - **Main:** `SURFACE`. A 36 px row of open files, a 28 px breadcrumb, the editor, and `status_bar_shell()`.
 - Tree rows are 28 px, indented 12 px per level.
@@ -63,7 +63,8 @@ This file specifies the tab. Where it and the main specification differ about th
 ## 4. Editor
 
 **Opening**
-- `EditorState::new(..).language(grammar).line_number(true).soft_wrap(false).searchable(true).folding(true).indent_guides(true).auto_close(true).tab_size(..).default_value(text)`, drawn by `Editor::new(&state).appearance(false)` at 13 px mono. Each document keeps its own state, so undo, caret and scroll survive switching.
+- `EditorState::new(..).language(grammar).line_number(true).soft_wrap(false).searchable(true).folding(true).indent_guides(true).auto_close(true).tab_size(..).default_value(text)`, drawn by `Editor::new(&state).appearance(false)` in mono. Each document keeps its own state, so undo, caret and scroll survive switching.
+- **Wrapping and text size** are one setting for all files, remembered in `code.json` (`wrap`, `font_size`). Wrapping is off and the size 13 px at first; the size changes by 1 px between 12 and 24. Either change keeps each open file's first visible line at the top.
 - Loading happens in the background. The tab appears at once. If another file is chosen meanwhile, the late one stays in the background and doesn't take over.
 - Restore caret and scroll from `WorktreeMemory`; only the active file is loaded at start, the others on first use.
 - 2–20 MB: language `text`, no suggestions, and "Large file" in the status bar. Not text or too large: a message in place of the editor.

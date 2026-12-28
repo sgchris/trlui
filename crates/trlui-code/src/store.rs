@@ -10,6 +10,7 @@ use trlui_core::TrluiPaths;
 
 pub const CODE_VERSION: u32 = 1;
 pub const DEFAULT_SIDEBAR_WIDTH: f32 = 280.0;
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 /// How many worktrees are remembered.
 pub const MAX_WORKTREES: usize = 50;
 
@@ -20,6 +21,10 @@ pub struct CodeConfig {
     /// The worktree shown last.
     pub worktree: Option<PathBuf>,
     pub sidebar_width: f32,
+    /// Long lines are wrapped in the editor.
+    pub wrap: bool,
+    /// Of the editor's text, in pixels.
+    pub font_size: f32,
     /// Most recently used first.
     pub worktrees: Vec<WorktreeMemory>,
 }
@@ -30,6 +35,8 @@ impl Default for CodeConfig {
             version: CODE_VERSION,
             worktree: None,
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
+            wrap: false,
+            font_size: DEFAULT_FONT_SIZE,
             worktrees: Vec::new(),
         }
     }
@@ -186,6 +193,7 @@ mod tests {
         let config = loaded(&paths);
         assert_eq!(config, CodeConfig::default());
         assert_eq!((config.version, config.sidebar_width), (1, 280.0));
+        assert_eq!((config.wrap, config.font_size), (false, 13.0));
         assert!(!file(&paths).exists());
     }
 
@@ -195,6 +203,8 @@ mod tests {
         let config = CodeConfig {
             worktree: Some("/w/1".into()),
             sidebar_width: 333.0,
+            wrap: true,
+            font_size: 16.0,
             worktrees: vec![WorktreeMemory {
                 path: "/w/1".into(),
                 expanded: vec!["src".into()],
@@ -231,6 +241,7 @@ mod tests {
         .unwrap();
         let config = loaded(&paths);
         assert_eq!((config.version, config.sidebar_width), (1, 280.0));
+        assert_eq!((config.wrap, config.font_size), (false, 13.0));
         assert_eq!(config.worktrees[0].open, [OpenFile::default()]);
     }
 

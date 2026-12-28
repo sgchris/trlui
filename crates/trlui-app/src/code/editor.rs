@@ -129,6 +129,7 @@ pub fn new_state(
     language: &'static Language,
     large: bool,
     indent: Indent,
+    wrap: bool,
     text: &str,
     window: &mut Window,
     cx: &mut App,
@@ -149,7 +150,7 @@ pub fn new_state(
         EditorState::new(window, cx)
             .language(grammar)
             .line_number(true)
-            .soft_wrap(false)
+            .soft_wrap(wrap)
             .searchable(true)
             .folding(true)
             .indent_guides(true)
@@ -181,7 +182,11 @@ pub fn set_language(state: &Entity<EditorState>, language: &Language, large: boo
 }
 
 /// The editor, with the commands of its keys.
-pub fn view(state: &Entity<EditorState>, language: &'static Language) -> impl IntoElement + use<> {
+pub fn view(
+    state: &Entity<EditorState>,
+    language: &'static Language,
+    font_size: f32,
+) -> impl IntoElement + use<> {
     let on = |state: &Entity<EditorState>| state.clone();
     let (comment, up, down, duplicate, delete) =
         (on(state), on(state), on(state), on(state), on(state));
@@ -267,7 +272,12 @@ pub fn view(state: &Entity<EditorState>, language: &'static Language) -> impl In
                 window.dispatch_action(Box::new(IndentInline), cx);
             }
         })
-        .child(Editor::new(state).appearance(false).h_full())
+        .child(
+            Editor::new(state)
+                .appearance(false)
+                .h_full()
+                .text_size(px(font_size)),
+        )
 }
 
 /// Take the highlighted suggestion, if the list is open.

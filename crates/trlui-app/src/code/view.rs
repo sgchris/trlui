@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, canvas, div, px,
 };
 use gpui_component::button::Button;
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
@@ -12,7 +12,7 @@ use gpui_component::{WindowExt as _, h_flex, v_flex};
 use trlui_code::watch::Changes;
 
 use super::bars;
-use super::document::Content;
+use super::document::{Content, Document};
 use super::documents::{Close, Documents, DocumentsEvent};
 use super::editor::{self, CloseFile, NextTab, PreviousTab, ReopenClosed, Save, SaveAll};
 use super::file_tabs::{FileTabs, FileTabsEvent};
@@ -60,6 +60,21 @@ fn unreadable(problem: gpui::SharedString, path: &std::path::Path) -> AnyElement
                 .on_click(move |_, _, cx| cx.open_with_system(&path)),
         )
         .into_any_element()
+}
+
+/// Drawn after the editor, when it has laid its text out: see it settle.
+fn after_drawing(documents: &Entity<Documents>, doc: &Entity<Document>) -> impl IntoElement {
+    let (documents, doc) = (documents.clone(), doc.clone());
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            window.defer(cx, move |_, cx| {
+                documents.update(cx, |documents, cx| documents.settle(&doc, cx));
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// A centred, muted message in place of content.
@@ -283,13 +298,22 @@ impl CodeView {
     }
 
     fn editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(doc) = self.documents.read(cx).active() else {
+        let Some(entity) = self.documents.read(cx).active().cloned() else {
             return no_file();
         };
-        let doc = doc.read(cx);
+        let size = self.state.read(cx).font_size();
+        let doc = entity.read(cx);
         match (&doc.content, doc.editor()) {
             (Content::Failed(problem), _) => unreadable(problem.clone(), doc.path()),
-            (_, Some(state)) => editor::view(state, doc.language).into_any_element(),
+            (_, Some(state)) => div()
+                .size_full()
+                .child(editor::view(state, doc.language, size))
+                .children(
+                    doc.anchor
+                        .is_some()
+                        .then(|| after_drawing(&self.documents, &entity)),
+                )
+                .into_any_element(),
             // On its way.
             _ => div().size_full().into_any_element(),
         }

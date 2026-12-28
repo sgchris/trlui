@@ -34,6 +34,8 @@ mod documents_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod quick_open_tests;
 #[cfg(test)]
 mod scenario_tests;

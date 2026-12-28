@@ -72,7 +72,8 @@ impl Documents {
             }
         };
         let (language, large, indent) = (loaded.language, loaded.large, loaded.indent);
-        let editor = editor::new_state(language, large, indent, &file.text, window, cx);
+        let wrap = self.look.0;
+        let editor = editor::new_state(language, large, indent, wrap, &file.text, window, cx);
         let completion = WordCompletion::new(cx.weak_entity(), doc.downgrade());
         let (caret, line) = doc.read(cx).position;
         editor.update(cx, |editor, cx| {
@@ -180,7 +181,10 @@ impl Documents {
             return;
         };
         // Where to go wins over where it was.
-        doc.update(cx, |doc, _| doc.restore_scroll = None);
+        doc.update(cx, |doc, _| {
+            doc.restore_scroll = None;
+            doc.anchor = None;
+        });
         let focused = window.focused(cx);
         editor.update(cx, |editor, cx| match at {
             Goal::Place(at) => editor.set_cursor_position(at, window, cx),

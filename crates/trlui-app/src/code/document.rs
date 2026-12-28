@@ -67,6 +67,9 @@ pub struct Document {
     pub(super) position: (usize, usize),
     /// A scroll line to restore once the editor knows its line height.
     pub(super) restore_scroll: Option<usize>,
+    /// The text line to keep at the top after wrapping or the text size changed,
+    /// and how many more drawings may be spent on getting there.
+    pub(super) anchor: Option<(usize, u32)>,
     /// Where to put the caret once loaded.
     pub(super) go_to: Option<Goal>,
     /// Every selection, and how many characters they hold, for the status bar.
@@ -100,6 +103,7 @@ impl Document {
             indexing: None,
             position,
             restore_scroll: None,
+            anchor: None,
             go_to: None,
             selections: Vec::new(),
             selected: 0,
@@ -137,7 +141,8 @@ impl Document {
         };
         let editor = editor.read(cx);
         // From the offset: the rows the component lays out start above the view.
-        let line = self.restore_scroll.unwrap_or_else(|| {
+        let pending = self.restore_scroll.or(self.anchor.map(|(line, _)| line));
+        let line = pending.unwrap_or_else(|| {
             editor.line_height().map_or(self.position.1, |height| {
                 let down = -f32::from(editor.scroll_offset().y) / f32::from(height);
                 down.max(0.0).round() as usize
@@ -150,6 +155,7 @@ impl Document {
     pub(super) fn unload(&mut self, cx: &App) {
         self.position = self.current_position(cx);
         self.editor = None;
+        self.anchor = None;
         self.content = Content::Idle;
         self.subscriptions.clear();
         self.words = Arc::default();

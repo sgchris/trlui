@@ -1,4 +1,4 @@
-//! The bar above the files: the worktree selector.
+//! The bar above the files: the worktree selector, and how text is shown.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -17,8 +17,8 @@ use gpui_kit_assets::IconName;
 
 use super::state::CodeState;
 use super::worktrees::{KnownWorktree, matching, middle_cut};
-use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::icon;
+use crate::theme::{EDITOR_FONT_MAX, EDITOR_FONT_MIN, META_FONT_SIZE, color, tokens};
+use crate::ui::{icon, icon_button};
 
 pub const TOP_BAR_HEIGHT: f32 = 44.0;
 const MENU_WIDTH: f32 = 360.0;
@@ -292,6 +292,46 @@ impl TopBar {
             .into_any_element()
     }
 
+    /// How the editor shows text: wrapping and size.
+    fn look_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let (wrap, size) = (state.wrap(), state.font_size());
+        let button = |id: &'static str, name: IconName, tip: &'static str| {
+            icon_button(id, name)
+                .debug_selector(move || id.into())
+                .tooltip(tip)
+        };
+        let resize = |step: f32| {
+            cx.listener(move |this, _, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.change_font_size(step, cx));
+            })
+        };
+        h_flex()
+            .gap_1()
+            .child(
+                button("code-wrap", IconName::TextWrap, "Wrap long lines")
+                    .toggled(wrap)
+                    .when(wrap, |b| {
+                        b.icon(icon(IconName::TextWrap, tokens::ACCENT))
+                            .bg(color(tokens::SELECTION_BG))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.update(cx, |state, cx| state.toggle_wrap(cx));
+                    })),
+            )
+            .child(
+                button("code-font-smaller", IconName::AArrowDown, "Smaller text")
+                    .disabled(size <= EDITOR_FONT_MIN)
+                    .on_click(resize(-1.0)),
+            )
+            .child(
+                button("code-font-larger", IconName::AArrowUp, "Larger text")
+                    .disabled(size >= EDITOR_FONT_MAX)
+                    .on_click(resize(1.0)),
+            )
+    }
+
     /// The chosen worktree, opening the list of all.
     fn selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
@@ -362,6 +402,8 @@ impl Render for TopBar {
             .border_b_1()
             .border_color(color(tokens::BORDER))
             .child(self.selector(cx))
+            .child(div().flex_1())
+            .child(self.look_buttons(cx))
     }
 }
 

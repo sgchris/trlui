@@ -14,6 +14,7 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 
 ## Type
 - Sizes come from constants in `theme.rs`. Nothing below `META_FONT_SIZE` (12 px).
+- The Code editor's text is the one size the user picks, between `EDITOR_FONT_MIN` and `EDITOR_FONT_MAX`.
 - UI font for chrome, monospace only for code, paths in tool output and the terminal.
 - Weight ladder: project names bold and largest, branch names medium, everything under them regular. Secondary information is `TEXT_MUTED`.
 
