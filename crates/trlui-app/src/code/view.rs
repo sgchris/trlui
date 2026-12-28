@@ -111,6 +111,7 @@ impl CodeView {
                 }
                 _ => {
                     let roots = this.documents.read(cx).dirty_roots(cx);
+                    this.state.update(cx, |state, cx| state.hold(&roots, cx));
                     this.top_bar.update(cx, |bar, cx| bar.mark_unsaved(roots, cx));
                     cx.notify();
                 }

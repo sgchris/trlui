@@ -904,3 +904,46 @@ fn the_scroll_comes_back_with_the_file(cx: &mut TestAppContext) {
     f.laid_out();
     assert_eq!(first(&mut f, "long.rs"), after, "no drift");
 }
+
+#[gpui::test]
+fn text_typed_while_the_close_dialog_saves_is_not_dropped(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let a = f.open("a.rs");
+    f.type_into("a.rs", 0, "x");
+    let docs = f.docs.clone();
+    let doc = f.doc_at(&a);
+    f.cx.update(|window, cx| {
+        docs.update(cx, |d, cx| {
+            d.save_and_close(vec![a.clone()], vec![a.clone()], window, cx);
+        });
+        let editor = doc.read(cx).editor().unwrap().clone();
+        editor.update(cx, |e, cx| e.replace("late", window, cx));
+    });
+    f.park();
+    f.cx.update(|_, cx| {
+        assert_eq!(docs.read(cx).dirty_paths(cx), std::slice::from_ref(&a));
+    });
+}
+
+#[gpui::test]
+fn undo_after_a_reload_keeps_the_files_line_endings(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    fs::write(f.file("a.rs"), "one\r\ntwo\r\n").unwrap();
+    let a = f.open("a.rs");
+    // A tool adds a line with a lone `\n`.
+    fs::write(&a, "one\r\ntwo\r\nthree\n").unwrap();
+    let docs = f.docs.clone();
+    f.cx.update(|_, cx| docs.update(cx, |d, cx| d.reload(&a, cx)));
+    f.park();
+    let doc = f.doc_at(&a);
+    f.cx.update(|window, cx| {
+        let editor = doc.read(cx).editor().unwrap().clone();
+        let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&focus, cx);
+        window.draw(cx).clear(cx);
+    });
+    f.cx.dispatch_action(gpui_component::input::Undo);
+    f.park();
+    assert!(f.save("a.rs", false));
+    assert_eq!(fs::read(&a).unwrap(), b"one\r\ntwo\r\n");
+}

@@ -36,6 +36,8 @@ pub struct Document {
     pub(super) content: Content,
     pub(super) editor: Option<Entity<EditorState>>,
     pub(super) eol: Eol,
+    /// The file was CRLF until a change on disk mixed its line endings.
+    pub(super) was_crlf: bool,
     pub(super) bom: bool,
     pub(super) saved: Stamp,
     pub(super) saved_text: Rope,
@@ -75,6 +77,7 @@ impl Document {
             content: Content::Idle,
             editor: None,
             eol: Eol::Lf,
+            was_crlf: false,
             bom: false,
             saved: Stamp { len: 0, hash: 0 },
             saved_text: Rope::default(),

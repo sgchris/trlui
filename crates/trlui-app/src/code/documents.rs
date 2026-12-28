@@ -938,6 +938,7 @@ impl Documents {
             // Set first, so that the change it sends finds the file clean.
             doc.saved_text = Rope::from(file.text.as_str());
             doc.saved = file.stamp;
+            doc.was_crlf = file.eol == Eol::Mixed && (doc.was_crlf || doc.eol == Eol::Crlf);
             doc.eol = file.eol;
             doc.bom = file.bom;
             doc.disk = DiskState::Same;
@@ -1037,9 +1038,9 @@ impl Documents {
         };
         // A copy of the rope is cheap; its text is made in the background.
         let text = editor.read(cx).text().clone();
-        let (eol, bom, expected) = {
+        let (eol, was_crlf, bom, expected) = {
             let doc = doc.read(cx);
-            (doc.eol, doc.bom, (!force).then_some(doc.saved))
+            (doc.eol, doc.was_crlf, doc.bom, (!force).then_some(doc.saved))
         };
         let (done, saving) = smol::channel::bounded::<()>(1);
         doc.update(cx, |doc, _| doc.saving = Some(saving));
@@ -1051,6 +1052,20 @@ impl Documents {
                     return None;
                 }
                 let text = text.to_string();
+                // Undone to before the change that mixed them, the text is
+                // CRLF again.
+                let eol = match eol {
+                    Eol::Mixed if was_crlf && !text.contains('\r') => Eol::Crlf,
+                    eol => eol,
+                };
+                // Saving anyway brings the file's folder back too.
+                if force
+                    && let Some(dir) = path.parent()
+                    && dir.starts_with(&root)
+                    && let Err(e) = std::fs::create_dir_all(dir)
+                {
+                    return Some(Err(SaveError::Io(e)));
+                }
                 Some(file::save(&path, &text, eol, bom, expected.as_ref()))
             })
         };
@@ -1279,7 +1294,7 @@ impl Documents {
     }
 
     /// Save `dirty`, then close `targets`, all but what couldn't be saved.
-    fn save_and_close(
+    pub(super) fn save_and_close(
         &mut self,
         targets: Vec<PathBuf>,
         dirty: Vec<PathBuf>,
@@ -1307,9 +1322,13 @@ impl Documents {
                         if !kept.is_empty() {
                             cx.emit(not_saved(&kept));
                         }
+                        // Typing goes on while the files are written.
+                        let edited = |p: &PathBuf| {
+                            this.docs.get(p).is_some_and(|d| d.read(cx).dirty)
+                        };
                         let closing: Vec<PathBuf> = targets
                             .into_iter()
-                            .filter(|p| !kept.contains(p))
+                            .filter(|p| !kept.contains(p) && !edited(p))
                             .collect();
                         this.remove(&closing, true, window, cx);
                     })

@@ -1,5 +1,6 @@
 //! Which worktree the tab works on, and what is remembered about each.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -36,6 +37,8 @@ pub struct CodeState {
     worktrees: Vec<KnownWorktree>,
     /// The chosen worktree, as last listed. Kept after it has left the list.
     selected: Option<KnownWorktree>,
+    /// The worktrees holding unsaved files, as last listed.
+    held: Vec<KnownWorktree>,
     /// The choice was made here, not by the user, and may still be revised.
     tentative: bool,
     /// Changes made, and the last of them that is on disk.
@@ -80,6 +83,7 @@ impl CodeState {
             writable,
             worktrees,
             selected: None,
+            held: Vec::new(),
             tentative: true,
             changed: 0,
             saved: 0,
@@ -117,15 +121,57 @@ impl CodeState {
             .map(|w| w.path.as_path())
     }
 
-    /// Ignores a path that isn't listed or isn't on disk.
+    /// These worktrees have unsaved files, so they stay within reach.
+    pub fn hold(&mut self, unsaved: &HashSet<PathBuf>, cx: &mut Context<Self>) {
+        self.held.retain(|w| unsaved.contains(&w.path));
+        for worktree in &self.worktrees {
+            if unsaved.contains(&worktree.path) && self.held.iter().all(|w| w.path != worktree.path)
+            {
+                self.held.push(worktree.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    /// The worktrees to choose from: those listed, and those that are gone but
+    /// hold unsaved files.
+    pub fn choices(&self) -> Vec<KnownWorktree> {
+        let mut choices = self.worktrees.clone();
+        for held in &self.held {
+            if self.openable(Some(&held.path)).is_some() {
+                continue;
+            }
+            let mut gone = held.clone();
+            gone.missing = false;
+            gone.tilde = format!("{} · Gone, has unsaved files", held.tilde).into();
+            match choices.iter().position(|w| w.path == held.path) {
+                Some(at) => choices[at] = gone,
+                None => {
+                    // Beside the others of its project.
+                    let after = choices.iter().rposition(|w| w.project == gone.project);
+                    choices.insert(after.map_or(choices.len(), |at| at + 1), gone);
+                }
+            }
+        }
+        choices
+    }
+
+    /// Ignores a path that can't be opened and holds nothing unsaved.
     pub fn select(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(worktree) = self.openable(Some(path)) else {
+        let openable = self.openable(Some(path));
+        let remembered = openable.is_some();
+        let Some(worktree) = openable.or_else(|| {
+            let held = self.held.iter().find(|w| w.path == path)?;
+            Some(self.listed(path).unwrap_or(held).clone())
+        }) else {
             return;
         };
         let before = self.key();
         self.selected = Some(worktree);
         self.tentative = false;
-        self.config.worktree = Some(path.to_path_buf());
+        if remembered {
+            self.config.worktree = Some(path.to_path_buf());
+        }
         self.touch(path);
         self.changed(cx);
         self.announce(before, cx);

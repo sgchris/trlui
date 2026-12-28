@@ -773,3 +773,48 @@ fn find_and_replace_keys_and_f3(cx: &mut TestAppContext) {
     assert!(f.search_open());
     assert_eq!(f.text(), "ab x ab x ab\n");
 }
+
+#[gpui::test]
+fn unsaved_text_of_a_deleted_hidden_worktree_can_still_be_reached(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "a\n")]);
+    let other = f.root.with_file_name("two");
+    fs::create_dir_all(&other).unwrap();
+    let listed = worktree("p", "two", other.to_str().unwrap());
+    f.source.change(f.cx, |list| list.push(listed));
+    f.open("a.rs");
+    f.type_text("x");
+    f.click("code-worktree-selector");
+    f.click(leak(format!("code-worktree-{}", other.display())));
+    fs::remove_dir_all(&f.root).unwrap();
+    f.source.change(f.cx, |list| {
+        list.remove(0);
+    });
+    f.draw();
+    f.click("code-worktree-selector");
+    f.click(leak(format!("code-worktree-{}", f.root.display())));
+    assert!(f.shows("code-bar-copy"));
+    f.click("code-bar-copy");
+    assert_eq!(f.clipboard(), "xa\n");
+    // Once it is given up, the worktree leaves the menu.
+    f.click("code-bar-close");
+    f.click("confirm-ok");
+    f.click("code-worktree-selector");
+    assert!(!f.shows(leak(format!("code-worktree-{}", f.root.display()))));
+}
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+#[gpui::test]
+fn save_anyway_makes_a_deleted_folder_again(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[]);
+    fs::create_dir_all(f.root.join("src")).unwrap();
+    fs::write(f.root.join("src/a.rs"), "a\n").unwrap();
+    f.open("src/a.rs");
+    f.type_text("x");
+    fs::remove_dir_all(f.root.join("src")).unwrap();
+    f.command("s");
+    f.click("code-bar-save-anyway");
+    assert_eq!(f.on_disk("src/a.rs"), "xa\n");
+}

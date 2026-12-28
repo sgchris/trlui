@@ -110,7 +110,7 @@ impl TopBar {
         } else {
             SharedString::default()
         };
-        matching(self.state.read(cx).worktrees(), &filter)
+        matching(&self.state.read(cx).choices(), &filter)
             .into_iter()
             .cloned()
             .collect()
