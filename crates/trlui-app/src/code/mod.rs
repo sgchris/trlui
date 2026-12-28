@@ -11,14 +11,21 @@ mod grammars;
 mod indexer;
 mod name_input;
 mod quick_open;
-mod replace_dialog;
 pub mod screen;
 mod search_view;
-pub mod state;
-pub mod top_bar;
-pub mod tree_view;
-pub mod view;
+mod state;
+mod top_bar;
+mod tree_view;
+mod view;
 pub mod worktrees;
+
+/// The last part of a path, as it is shown.
+fn name_of(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
 
 #[cfg(test)]
 mod documents_tests;

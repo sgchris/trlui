@@ -21,7 +21,3 @@ trash = "=5.4.2"
 
 [dev-dependencies]
 tempfile.workspace = true
-
-# Declared up front so that the later Code tab tasks touch no manifest.
-[lints.cargo]
-unused_dependencies = "allow"

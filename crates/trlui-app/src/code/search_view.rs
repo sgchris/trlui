@@ -22,6 +22,7 @@ use trlui_code::search::{
 };
 use trlui_code::watch::Changes;
 
+use super::name_of;
 use super::documents::{Documents, DocumentsEvent};
 use super::editor::SCREEN_CONTEXTS;
 use super::state::CodeState;
@@ -162,13 +163,6 @@ fn in_files(matches: usize, files: usize) -> String {
         counted(matches, "match", "matches"),
         counted(files, "file", "files")
     )
-}
-
-fn name_of(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn count(lines: &[LineMatch]) -> usize {

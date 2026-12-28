@@ -9,8 +9,8 @@ use trlui_code::file;
 use trlui_code::search::{self, Chosen, FileMatches, LineMatch, ReplaceReport, Replaced};
 
 use super::super::documents::DocumentsEvent;
-use super::super::replace_dialog;
 use super::{Row, SearchView, count, counted, in_files, name_of, search_files};
+use crate::shell::confirm::{ConfirmSpec, open_confirm_on_primary};
 use crate::shell::toast::{Toast, ToastKind};
 
 /// What was replaced in an open file.
@@ -96,9 +96,16 @@ impl SearchView {
             body.push_str(" This can't be undone.");
         }
         let this = cx.weak_entity();
-        replace_dialog::open(
-            title.into(),
-            body.into(),
+        let spec = ConfirmSpec {
+            title: title.into(),
+            body: body.into(),
+            items: Vec::new(),
+            confirm_label: "Replace".into(),
+            destructive: false,
+            focus_cancel: false,
+        };
+        open_confirm_on_primary(
+            spec,
             move |window, cx| {
                 let (files, with) = (files.clone(), with.clone());
                 this.update(cx, |this, cx| this.replace(files, with, window, cx))

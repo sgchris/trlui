@@ -8,7 +8,7 @@ use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
     CompletionTriggerKind, Range, TextEdit,
 };
-use trlui_code::complete::suggest;
+use trlui_code::complete::{is_word, suggest};
 
 use super::document::Document;
 use super::documents::Documents;
@@ -32,10 +32,6 @@ impl WordCompletion {
             pasted: Cell::new(false),
         }
     }
-}
-
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 impl CompletionProvider for WordCompletion {
