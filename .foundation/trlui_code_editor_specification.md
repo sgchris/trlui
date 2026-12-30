@@ -125,7 +125,8 @@ Built on the component's `TabBar`.
 
 - `Mod+P` shows a box over the top of the editor area: 600 px wide, 12 px from the top, `SURFACE`, 1 px `BORDER`, radius 12, one input and up to 12 rows of 32 px. The input has the focus. `Escape`, a click outside, or `Mod+P` again closes it and gives the focus back.
 - **Row:** file icon, name in `TEXT` with matched letters in semibold, folder in `TEXT_MUTED` cut on the left. No path is ever shown twice.
-- **Empty input:** recent files, latest first, without the current one, so `Mod+P`, `Enter` goes back to the previous file.
+- **Empty input:** the last 20 files opened, latest first, without the current one, so `Mod+P`, `Enter` goes back to the previous file.
+- **Recent first:** with a pattern, the matching ones among those 20 come first, latest first, then the other files by rank. Each file once, 20 rows in all, 12 in sight. A recent file that is gone isn't listed.
 - **Ranking:** `nucleo-matcher` with `Config::DEFAULT.match_paths()`, `CaseMatching::Smart`. Then a bonus when the whole pattern matches inside the file name, a larger one when the name starts with it, and a small one for recent files. Ties: shorter path. `sesscr` must find `sessions_screen.rs` first in this repository, and `main` must put `main.rs` files above `domain.rs`.
 - **Line:** `main.rs:120` opens at the line; `:120` goes there in the current file. `Ctrl+G` opens the box with `:`.
 - After a rebuild of the index the next one waits at least 2 s, so a storm of changes rebuilds once more, not once each.

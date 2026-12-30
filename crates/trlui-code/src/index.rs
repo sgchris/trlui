@@ -440,6 +440,35 @@ fn keep_best(found: &mut Vec<(Reverse<u32>, usize, usize)>, limit: usize) {
     found.sort_unstable();
 }
 
+fn pattern_of(text: &str) -> Pattern {
+    Pattern::new(
+        text,
+        CaseMatching::Smart,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    )
+}
+
+/// Those of `recent` that match `pattern`, in their order: the place of each in
+/// `recent` and the letters to make bold. Nothing for no pattern.
+pub fn match_recent(pattern: &str, recent: &[String]) -> Vec<(usize, Vec<u32>)> {
+    let text = pattern.trim().replace('\\', "/");
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let pattern = pattern_of(&text);
+    let none = HashSet::new();
+    let mut ranker = Ranker::new(&pattern, &text, &none);
+    recent
+        .iter()
+        .enumerate()
+        .filter_map(|(at, path)| {
+            ranker.score(path)?;
+            Some((at, ranker.matched(path)))
+        })
+        .collect()
+}
+
 /// The best `limit` files for `pattern`, best first; `None` when cancelled.
 /// With no pattern, the recent files that are in the index, latest first.
 pub fn rank(
@@ -464,12 +493,7 @@ pub fn rank(
         };
         return Some(recent.iter().filter_map(hit).take(limit).collect());
     }
-    let pattern = Pattern::new(
-        &text,
-        CaseMatching::Smart,
-        Normalization::Smart,
-        AtomKind::Fuzzy,
-    );
+    let pattern = pattern_of(&text);
     let recent: HashSet<&str> = recent.iter().map(String::as_str).collect();
     let threads = if index.files.len() > PARALLEL {
         std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -715,6 +739,18 @@ mod tests {
         assert_eq!(best(&index, "view", &[])[0], "a/view.rs");
         let recent = ["b/view.rs".to_string()];
         assert_eq!(best(&index, "view", &recent)[0], "b/view.rs");
+    }
+
+    #[test]
+    fn matching_recent_files_keep_their_order() {
+        let recent = ["src/b_view.rs", "gone.rs", "view.rs"].map(str::to_string);
+        let found = match_recent("view", &recent);
+        let at: Vec<usize> = found.iter().map(|hit| hit.0).collect();
+        assert_eq!(at, [0, 2]);
+        // The letters to make bold, counted from the start of the path.
+        assert_eq!(found[0].1, [6, 7, 8, 9]);
+        assert!(match_recent("", &recent).is_empty());
+        assert_eq!(match_recent("src\\view", &recent).len(), 1);
     }
 
     #[test]

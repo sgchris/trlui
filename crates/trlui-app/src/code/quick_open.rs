@@ -1,5 +1,6 @@
 //! The box over the editor that goes to a file or a line.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +14,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, Position};
 use gpui_component::{h_flex, v_flex};
-use trlui_code::index::{parse_query, rank};
+use trlui_code::index::{match_recent, parse_query, rank};
 use trlui_code::watch::Changes;
 
 use super::documents::Documents;
@@ -25,7 +26,12 @@ use crate::theme::{META_FONT_SIZE, color, tokens};
 use crate::ui::{cut_styled, cut_text, icon};
 
 const CONTEXT: &str = "CodeQuickOpen";
+/// Rows in sight; the rest scroll.
 const ROWS: usize = 12;
+/// How many files the box lists at most.
+const RESULTS: usize = 20;
+/// The files opened last, whose matches are listed before any other.
+const RECENT_FIRST: usize = 20;
 const ROW_HEIGHT: f32 = 32.0;
 const WIDTH: f32 = 600.0;
 
@@ -222,7 +228,7 @@ impl QuickOpen {
         &self.indexer
     }
 
-    /// The recent files, without the one shown.
+    /// The files opened last, newest first, without the one shown.
     fn recent(&self, cx: &App) -> Vec<String> {
         let documents = self.documents.read(cx);
         let Some(root) = documents.root() else {
@@ -234,6 +240,7 @@ impl QuickOpen {
             .iter()
             .filter(|path| Some(path.as_path()) != active)
             .filter_map(|path| relative(path, root))
+            .take(RECENT_FIRST)
             .collect()
     }
 
@@ -258,7 +265,7 @@ impl QuickOpen {
         self.ranked = Some(String::new());
         self.selected = 0;
         self.rows = if text.is_empty() {
-            let rows = self.recent(cx).into_iter().take(ROWS);
+            let rows = self.recent(cx).into_iter();
             rows.map(|path| Row {
                 path,
                 matched: Vec::new(),
@@ -312,19 +319,30 @@ impl QuickOpen {
         self.generation += 1;
         let generation = self.generation;
         let index = self.indexer.read(cx).index().clone();
-        let mut recent = self.recent(cx);
-        recent.truncate(ROWS);
+        let Some(root) = self.indexer.read(cx).root().cloned() else {
+            return;
+        };
+        let recent = self.recent(cx);
         let ranking = {
             let (pattern, cancel) = (pattern.clone(), self.cancel.clone());
             cx.background_spawn(async move {
-                let hits = rank(&index, &pattern, &recent, ROWS, &cancel)?;
-                let rows: Vec<Row> = hits
+                let hits = rank(&index, &pattern, &recent, RESULTS, &cancel)?;
+                // The recent ones first, whether or not the index has them yet.
+                let mut rows: Vec<Row> = match_recent(&pattern, &recent)
                     .into_iter()
-                    .map(|hit| Row {
-                        path: index.files[hit.file].to_string(),
-                        matched: hit.matched,
+                    .map(|(at, matched)| Row {
+                        path: recent[at].clone(),
+                        matched,
                     })
+                    .filter(|row| root.join(&row.path).is_file())
                     .collect();
+                let first: HashSet<String> = rows.iter().map(|row| row.path.clone()).collect();
+                let others = hits.into_iter().map(|hit| Row {
+                    path: index.files[hit.file].to_string(),
+                    matched: hit.matched,
+                });
+                rows.extend(others.filter(|row| !first.contains(&row.path)));
+                rows.truncate(RESULTS);
                 Some(rows)
             })
         };
