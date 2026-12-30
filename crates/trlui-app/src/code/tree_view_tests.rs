@@ -409,6 +409,26 @@ fn typing_jumps_to_a_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_followed_file_is_revealed_once_its_worktree_is_shown(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    fs::create_dir_all(f.other.join("in/deeper")).unwrap();
+    fs::write(f.other.join("in/deeper/x.rs"), "x").unwrap();
+    let path = f.other.join("in/deeper/x.rs");
+    f.view.update(cx, |v, cx| v.follow(Some(&path), cx));
+    cx.run_until_parked();
+    assert_eq!(selected(&f, cx), None);
+    let other = f.other.clone();
+    f.state.update(cx, |state, cx| state.select(&other, cx));
+    until(cx, |cx| row(cx, "in/deeper/x.rs").is_some());
+    f.view.read_with(cx, |v, _| assert_eq!(v.selected(), Some(path.as_path())));
+    // The same file again leaves the selection where the keys put it.
+    keys(cx, "up");
+    f.view.update(cx, |v, cx| v.follow(Some(&path), cx));
+    cx.run_until_parked();
+    f.view.read_with(cx, |v, _| assert_ne!(v.selected(), Some(path.as_path())));
+}
+
+#[gpui::test]
 fn reveal_unfolds_down_to_the_file(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     let path = f.root.join("src").join("a.rs");

@@ -181,10 +181,16 @@ impl CodeView {
             match event {
                 // Typing redraws what shows it.
                 DocumentsEvent::Edited(_) => {}
+                DocumentsEvent::Shown(path) => {
+                    this.tree.update(cx, |tree, cx| tree.shown(path, cx));
+                }
                 DocumentsEvent::Toast(toast) => {
                     window.push_notification(toast.clone().notification(), cx);
                 }
                 _ => {
+                    let active = this.documents.read(cx).active_path().map(|p| p.to_path_buf());
+                    this.tree
+                        .update(cx, |tree, cx| tree.follow(active.as_deref(), cx));
                     let roots = this.documents.read(cx).dirty_roots(cx);
                     this.state.update(cx, |state, cx| state.hold(&roots, cx));
                     this.top_bar

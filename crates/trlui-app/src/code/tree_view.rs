@@ -131,6 +131,8 @@ pub struct TreeView {
     /// Listings on their way, and whether to ask again when one arrives.
     loading: HashMap<PathBuf, bool>,
     selected: Option<PathBuf>,
+    /// The file open in the editor, which the tree shows.
+    open: Option<PathBuf>,
     /// Bring the selected row into view once it is there.
     scroll_pending: bool,
     naming: Option<NameInput>,
@@ -161,6 +163,7 @@ impl TreeView {
             generation: 0,
             loading: HashMap::new(),
             selected: None,
+            open: None,
             scroll_pending: false,
             naming: None,
             menu: None,
@@ -181,6 +184,26 @@ impl TreeView {
         self.focus.clone()
     }
 
+    /// Reveal the open file when it is another one than before.
+    pub fn follow(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
+        if self.open.as_deref() != path {
+            self.open = path.map(Path::to_path_buf);
+            self.show_open(cx);
+        }
+    }
+
+    /// Reveal `path`, the file just shown in the editor.
+    pub fn shown(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.open = Some(path.to_path_buf());
+        self.show_open(cx);
+    }
+
+    fn show_open(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.open.clone() {
+            self.reveal(&path, cx);
+        }
+    }
+
     /// Unfold down to `path`, select it and bring it into view.
     pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(tree) = &mut self.tree else {
@@ -190,6 +213,8 @@ impl TreeView {
             return;
         }
         let load = tree.reveal(path);
+        // An open menu acts on the selected row, which is about to be another.
+        self.menu = None;
         for dir in load {
             self.load(dir, cx);
         }
@@ -215,6 +240,7 @@ impl TreeView {
             self.load(root.clone(), cx);
             self.start_watching(root, cx);
         }
+        self.show_open(cx);
         cx.notify();
     }
 
@@ -725,7 +751,7 @@ impl TreeView {
 
 #[cfg(test)]
 impl TreeView {
-    fn selected(&self) -> Option<&Path> {
+    pub(super) fn selected(&self) -> Option<&Path> {
         self.selected.as_deref()
     }
 

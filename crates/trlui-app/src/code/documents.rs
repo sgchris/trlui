@@ -63,6 +63,8 @@ pub enum Close {
 
 #[derive(Debug, Clone)]
 pub enum DocumentsEvent {
+    /// A file was brought up in the editor, the active one again perhaps.
+    Shown(PathBuf),
     ActiveChanged,
     DirtyChanged,
     /// The text of an open file changed.
@@ -680,6 +682,9 @@ impl Documents {
             self.load(path, cx);
         }
         self.remember_now(cx);
+        if let Some(path) = self.active_path().map(Path::to_path_buf) {
+            cx.emit(DocumentsEvent::Shown(path));
+        }
         cx.emit(DocumentsEvent::ActiveChanged);
         cx.notify();
     }
