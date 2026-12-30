@@ -14,7 +14,7 @@ use crate::state::session_model::{Child, Item, ReadRun, ToolCard};
 use crate::theme::{
     CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens,
 };
-use crate::ui::icon;
+use crate::ui::{cut_text, icon};
 
 const TRUNCATION_NOTE: &str = "Output truncated at 64 KB";
 const OUTPUT_MAX_H: f32 = 400.0;
@@ -50,11 +50,10 @@ pub(super) fn render_tool_card(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_size(px(MONO_FONT_SIZE))
                 .text_color(color(tokens::TEXT_MUTED))
-                .child(detail),
+                .child(cut_text(format!("tool-detail-{tool_id}"), detail)),
         )
         .children(result_mark(card.result.as_ref().map(|r| r.is_error)))
         .on_click(cx.listener(move |this, _, _, cx| {

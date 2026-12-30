@@ -11,7 +11,7 @@ use trlui_core::ids::ProjectId;
 
 use super::{PROJECT_GAP, RenameTarget, Renaming, RowKey, SidebarView, row_body, row_shell};
 use crate::theme::{META_FONT_SIZE, PROJECT_FONT_SIZE, color, tokens};
-use crate::ui::{icon, icon_button, modals};
+use crate::ui::{cut_text, icon, icon_button, modals};
 
 /// A project header being dragged; it draws the label that follows the pointer.
 #[derive(Clone)]
@@ -149,10 +149,9 @@ impl SidebarView {
                 .id(format!("pname-{pid}"))
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .text_size(px(PROJECT_FONT_SIZE))
                 .font_weight(FontWeight::BOLD)
-                .child(name.clone())
+                .child(cut_text(format!("pname-cut-{pid}"), name.clone()))
                 .on_click({
                     let (view, state, pid) = (view.clone(), state.clone(), pid.clone());
                     move |ev, window, cx| {

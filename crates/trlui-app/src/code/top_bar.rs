@@ -18,7 +18,7 @@ use gpui_kit_assets::IconName;
 use super::state::CodeState;
 use super::worktrees::{KnownWorktree, matching, middle_cut};
 use crate::theme::{EDITOR_FONT_MAX, EDITOR_FONT_MIN, META_FONT_SIZE, color, tokens};
-use crate::ui::{icon, icon_button};
+use crate::ui::{cut_text, icon, icon_button};
 
 pub const TOP_BAR_HEIGHT: f32 = 44.0;
 const MENU_WIDTH: f32 = 360.0;
@@ -200,12 +200,10 @@ impl TopBar {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .truncate()
-                            .when(missing, |name| name.text_color(color(tokens::TEXT_MUTED)))
-                            .child(worktree.name.clone()),
+                        cut_text(("code-worktree-name", index), worktree.name.clone())
+                            .when(missing, |name| name.text_color(color(tokens::TEXT_MUTED))),
                     )
-                    .child(muted().truncate().child(detail)),
+                    .child(muted().child(cut_text(("code-worktree-detail", index), detail))),
             )
             .when(self.unsaved.contains(&worktree.path), |row| {
                 let path = worktree.path.display().to_string();
@@ -246,8 +244,7 @@ impl TopBar {
                         .px(px(8.0))
                         .pt(px(6.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(worktree.project.clone())
+                        .child(cut_text(("code-worktree-project", index), worktree.project.clone()))
                         .into_any_element(),
                 );
             }

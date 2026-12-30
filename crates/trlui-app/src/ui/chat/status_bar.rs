@@ -15,7 +15,7 @@ use super::format::{
 use super::ChatView;
 use crate::theme::{color, tokens};
 use crate::ui::sidebar::branch_label;
-use crate::ui::{status_bar_shell, status_item};
+use crate::ui::{status_bar_shell, status_item, status_row};
 
 const COPIED_COPY: &str = "Copied";
 const COPIED_FOR: Duration = Duration::from_millis(1500);
@@ -49,13 +49,14 @@ impl ChatView {
         let tokens_item = div()
             .id("sb-tokens")
             .flex_none()
-            .child(status_item(
+            // Never cut, and the item has a tooltip of its own.
+            .child(status_row(
                 IconName::ArrowUpDown,
-                format!(
+                div().child(format!(
                     "{} in · {} out",
                     format_tokens(tokens_in(&stats)),
                     format_tokens(stats.output_tokens)
-                ),
+                )),
             ))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
 

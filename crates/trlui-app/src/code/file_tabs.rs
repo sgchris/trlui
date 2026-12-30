@@ -16,7 +16,7 @@ use gpui_kit_assets::IconName;
 
 use super::documents::{Close, Documents};
 use crate::theme::{color, tokens};
-use crate::ui::icon_button;
+use crate::ui::{cut_text, icon_button};
 
 pub const TABS_HEIGHT: f32 = 36.0;
 /// A longer name is cut; with the padding and the mark a tab stays at 200 px.
@@ -197,16 +197,14 @@ impl FileTabs {
         let content = h_flex()
             .gap(px(6.0))
             .child(
-                div()
+                cut_text(("code-tab-name", ix), label.clone())
                     .max_w(px(NAME_WIDTH))
-                    .truncate()
                     .text_color(color(if active {
                         tokens::TEXT
                     } else {
                         tokens::TEXT_MUTED
                     }))
-                    .when(active, |name| name.font_weight(FontWeight::MEDIUM))
-                    .child(label.clone()),
+                    .when(active, |name| name.font_weight(FontWeight::MEDIUM)),
             )
             .child(mark);
         let middle = path.clone();
@@ -267,12 +265,12 @@ fn menu_item(this: WeakEntity<FileTabs>, row: MenuRow) -> PopupMenuItem {
             .min_w_0()
             .child(row.name.clone())
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(color(tokens::TEXT_MUTED))
-                    .child(row.folder.clone()),
+                cut_text(
+                    SharedString::from(format!("code-menu-{}", row.path.display())),
+                    row.folder.clone(),
+                )
+                .flex_1()
+                .text_color(color(tokens::TEXT_MUTED)),
             )
             .when(row.dirty, |line| {
                 line.child(

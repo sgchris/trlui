@@ -59,12 +59,9 @@ impl TreeView {
             return line_shell(row.depth)
                 .child(div().w(px(16.0)).flex_none())
                 .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
+                    cut_text(("code-tree-error", index), format!("Can't open: {error}"))
                         .text_size(px(META_FONT_SIZE))
-                        .text_color(color(tokens::TEXT_MUTED))
-                        .child(format!("Can't open: {error}")),
+                        .text_color(color(tokens::TEXT_MUTED)),
                 )
                 .into_any_element();
         }
@@ -103,7 +100,7 @@ impl TreeView {
                     .children(chevron.map(|c| icon(c, tokens::TEXT_MUTED).size(px(14.0)))),
             )
             .child(icon(kind_icon, tokens::TEXT_MUTED))
-            .child(div().min_w_0().truncate().child(name_of(&row.path)))
+            .child(cut_text(("code-tree-name", index), name_of(&row.path)))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.clicked(path.clone(), window, cx)),
             )

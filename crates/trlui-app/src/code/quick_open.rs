@@ -22,7 +22,7 @@ use super::indexer::Indexer;
 use super::state::CodeState;
 use super::tree_view::file_icon;
 use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::icon;
+use crate::ui::{cut_styled, cut_text, icon};
 
 const CONTEXT: &str = "CodeQuickOpen";
 const ROWS: usize = 12;
@@ -463,22 +463,20 @@ impl QuickOpen {
                 tokens::TEXT_MUTED,
             ))
             .child(
-                div()
-                    .flex_none()
-                    .max_w(px(WIDTH * 0.6))
-                    .truncate()
-                    .child(StyledText::new(name.to_string()).with_highlights(highlights)),
+                cut_styled(
+                    ("code-quick-name", index),
+                    name.to_string(),
+                    StyledText::new(name.to_string()).with_highlights(highlights),
+                )
+                .flex_none()
+                .max_w(px(WIDTH * 0.6)),
             )
             .child(
-                div()
+                cut_text(("code-quick-folder", index), folder.to_string())
                     .flex_1()
-                    .min_w_0()
-                    .whitespace_nowrap()
-                    .overflow_hidden()
                     .text_ellipsis_start()
                     .text_size(px(META_FONT_SIZE))
-                    .text_color(color(tokens::TEXT_MUTED))
-                    .child(folder.to_string()),
+                    .text_color(color(tokens::TEXT_MUTED)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = index;

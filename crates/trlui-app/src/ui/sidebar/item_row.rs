@@ -18,7 +18,7 @@ use super::{
 };
 use crate::state::{ActiveView, TerminalRowId};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
-use crate::ui::{icon, icon_button, modals};
+use crate::ui::{cut_text, icon, icon_button, modals};
 
 /// The session's node on the branch rail: its shape and colour are the status.
 pub(crate) fn status_node(id: &SessionId, status: Status) -> AnyElement {
@@ -305,7 +305,8 @@ impl SidebarView {
                 .child(Input::new(&r.input).small())
                 .into_any_element()
         } else {
-            let mut n = div().flex_1().min_w_0().truncate().child(t.title.clone());
+            let cut = cut_text(format!("term-name-{wid}-{}", tid.0), t.title.clone());
+            let mut n = div().flex_1().min_w_0().child(cut);
             if t.exited {
                 n = n.text_color(color(tokens::TEXT_MUTED));
             }

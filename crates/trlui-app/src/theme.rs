@@ -61,6 +61,9 @@ pub const QUERY_TAB_MAX_WIDTH: f32 = 180.0;
 pub const MONO_FONT_SIZE: f32 = 13.0;
 pub const TERMINAL_FONT_SIZE: f32 = 15.0;
 /// The text size the user may pick in the Code editor; it starts at `MONO_FONT_SIZE`.
+/// How wide the tooltip with the whole of a cut-off text gets before it wraps.
+pub const CUT_TIP_WIDTH: f32 = 480.0;
+
 pub const EDITOR_FONT_MIN: f32 = META_FONT_SIZE;
 pub const EDITOR_FONT_MAX: f32 = 24.0;
 /// Between the Code editor, its scrollbar included, and the right edge.

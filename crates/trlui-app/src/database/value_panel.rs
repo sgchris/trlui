@@ -18,7 +18,7 @@ use trlui_db::json::{is_json_container, pretty};
 use trlui_db::model::{Cell, Column, Outcome, RunReport};
 
 use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::icon_button;
+use crate::ui::{cut_text, icon_button};
 
 pub const MIN_WIDTH: f32 = 240.0;
 /// Of the results' width.
@@ -226,17 +226,15 @@ impl Render for ValuePanel {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
-                    .children(column.map(|c| c.name.clone())),
+                    .children(column.map(|c| cut_text("value-column", c.name.clone()))),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(META_FONT_SIZE))
                     .text_color(color(tokens::TEXT_MUTED))
-                    .children(column.and_then(|c| c.type_name.clone())),
+                    .children(column.and_then(|c| c.type_name.clone()).map(|t| cut_text("value-type", t))),
             )
             .child(
                 Button::new("value-copy")

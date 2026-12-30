@@ -277,6 +277,8 @@ Any number of sessions and terminals can run at the same time, including several
 
 The window draws its own title bar (app mark, name, tabs) in the chrome color.
 
+**Cut-off text.** Wherever a name, path or value is cut with "…" for lack of room, resting the pointer on it shows all of it (at most 500 characters, wrapped at 480 px). Text that fits has no tooltip.
+
 **Screens and tabs.** Each tab, **AI Sessions**, **Database** and **Code**, is an independent screen with its own state, files, shortcuts, notifications and shutdown; the window frame knows them only through one interface. The active tab has the selection background and accent text, and its id is saved as `ui.active_tab`. A hidden screen keeps running, and focus returns to where it was. The sidebar, its shortcut, the tool banners and the session shortcuts belong to AI Sessions. Opening a path from outside switches to AI Sessions. The Database screen is specified in the [database specification](./trlui_database_client_specification.md). The Code screen works on one worktree at a time, chosen in its top bar from those AI Sessions shows ([Code tab specification](./trlui_code_editor_specification.md)).
 
 **Query tabs.** Under the Database screen's top bar is a 36 px row (`SURFACE`, 1 px `BORDER` below, 12 px sides, 4 px gaps). Its tabs look like the window tabs: 28 px high, 6 px radius, at most 180 px wide; the active one has `SELECTION_BG` and `ACCENT` text, the others `TEXT_MUTED` with `HOVER`. An 8 px activity dot sits before the name. `×` shows on the active tab and on hover, with its space reserved. **+** follows the last tab and stays at the right edge when the tabs scroll.

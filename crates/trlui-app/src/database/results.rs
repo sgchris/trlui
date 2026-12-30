@@ -29,6 +29,7 @@ use super::state::DbState;
 use super::value_panel::{
     CloseValue, GRID_MIN_WIDTH, MIN_WIDTH as PANEL_MIN_WIDTH, ValuePanel, panel_width,
 };
+use crate::ui::cut_text;
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 
 const BAR_HEIGHT: f32 = 32.0;
@@ -482,7 +483,7 @@ impl ResultsView {
             .text_size(px(META_FONT_SIZE))
             .text_color(color(hex))
             .child(self.switch(mode, cx))
-            .child(div().min_w_0().truncate().child(text))
+            .child(cut_text("results-status", text))
             .child(div().flex_1())
             .child(self.download(cx))
             .into_any_element()

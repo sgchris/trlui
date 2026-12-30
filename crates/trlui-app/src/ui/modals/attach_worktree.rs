@@ -20,7 +20,7 @@ use trlui_core::git::WorktreeRecord;
 use trlui_core::ids::ProjectId;
 
 use crate::theme::META_FONT_SIZE;
-use crate::ui::icon;
+use crate::ui::{cut_text, icon};
 use gpui_kit_assets::IconName;
 use crate::state::AppState;
 use crate::state::registry::same_dir;
@@ -287,8 +287,17 @@ impl Render for AttachWorktreeModal {
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::MEDIUM).truncate().child(c.label.clone()))
-                        .child(div().text_size(gpui::px(META_FONT_SIZE)).text_color(muted).truncate().child(c.tilde.clone())),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(cut_text(("attach-name", pos), c.label.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_size(gpui::px(META_FONT_SIZE))
+                                .text_color(muted)
+                                .child(cut_text(("attach-path", pos), c.tilde.clone())),
+                        ),
                 )
                 .debug_selector(move || format!("attach-row-{pos}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.attach_at(pos, window, cx)));

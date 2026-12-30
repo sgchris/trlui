@@ -13,7 +13,7 @@ use super::{RowKey, SidebarView, branch_label, row_body, row_shell};
 use crate::actions::OpenInCode;
 use crate::state::ActiveView;
 use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::{icon, icon_button, modals};
+use crate::ui::{cut_text, icon, icon_button, modals};
 
 impl SidebarView {
     pub(super) fn render_worktree_row(
@@ -61,9 +61,8 @@ impl SidebarView {
         let group = format!("row-wt-{wid}");
 
         let mut name = div()
-            .truncate()
             .font_weight(FontWeight::MEDIUM)
-            .child(label);
+            .child(cut_text(format!("wtname-{wid}"), label));
         let mut path_el = div()
             .id(format!("wtpath-{wid}"))
             .truncate()

@@ -19,6 +19,7 @@ use gpui_component::{Sizable as _, Size};
 use trlui_db::model::{Cell, Outcome, ResultSet, RunReport};
 
 use super::selection::{CopyAs, GridSelection, Move, copy_text, selected_size};
+use crate::ui::cut_text;
 use crate::theme::{UI_FONT_SIZE, color, tokens};
 
 /// A key or menu item that moves the selection.
@@ -366,12 +367,16 @@ impl TableDelegate for GridDelegate {
         boxed()
             .id(("header", col_ix))
             .debug_selector(move || selector)
-            .when_some(type_name, |header, type_name| {
-                header.tooltip(move |window, cx| {
-                    Tooltip::new(type_name.clone()).build(window, cx)
-                })
+            .map(|header| match type_name {
+                // Its tooltip names the column too, which may be cut.
+                Some(type_name) => {
+                    let tip = format!("{name} · {type_name}");
+                    header
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .child(div().min_w_0().truncate().child(name))
+                }
+                None => header.child(cut_text(("header-name", col_ix), name)),
             })
-            .child(div().min_w_0().truncate().child(name))
     }
 
     fn render_td(
@@ -408,7 +413,7 @@ impl TableDelegate for GridDelegate {
                 b.text_style().font_style = Some(FontStyle::Italic);
                 b.text_color(color(tokens::TEXT_MUTED))
             })
-            .child(div().min_w_0().truncate().child(text))
+            .child(cut_text(SharedString::from(format!("cell-text-{row_ix}-{col_ix}")), text))
             .children(head.then(|| {
                 div()
                     .absolute()

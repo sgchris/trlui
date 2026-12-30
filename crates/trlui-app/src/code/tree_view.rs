@@ -31,7 +31,7 @@ use super::state::CodeState;
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
 use crate::shell::toast::{Toast, ToastKind};
 use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::{icon, icon_button};
+use crate::ui::{cut_text, icon, icon_button};
 
 mod render;
 

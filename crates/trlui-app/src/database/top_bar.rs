@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
+    StyledText,
     Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px,
@@ -18,7 +19,7 @@ use super::run::elapsed_text;
 use super::session::{Activity, ConnState, DbSession};
 use super::view::{DatabaseView, TOP_BAR_HEIGHT};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
-use crate::ui::{icon, icon_button};
+use crate::ui::{cut_styled, cut_text, icon, icon_button};
 
 const MENU_WIDTH: f32 = 360.0;
 /// Segoe UI draws its letters this far below the middle of their line.
@@ -98,11 +99,10 @@ fn row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().truncate().child(config.name.clone()))
-                .child(muted().truncate().child(format!(
-                    "{} · {}",
-                    kind_name(&config.target),
-                    config.short_target()
+                .child(cut_text(("connection-name", index), config.name.clone()))
+                .child(muted().child(cut_text(
+                    ("connection-target", index),
+                    format!("{} · {}", kind_name(&config.target), config.short_target()),
                 ))),
         )
         .child(
@@ -237,11 +237,13 @@ impl DatabaseView {
             ),
             ConnState::Failed(e) => Some(
                 h_flex().min_w_0().child(
-                    div()
-                        .truncate()
-                        .text_size(px(META_FONT_SIZE))
-                        .text_color(color(Status::Error.hex()))
-                        .child(e.message.lines().next().unwrap_or_default().to_string()),
+                    cut_styled(
+                        "connection-error",
+                        e.message.clone(),
+                        StyledText::new(e.message.lines().next().unwrap_or_default().to_string()),
+                    )
+                    .text_size(px(META_FONT_SIZE))
+                    .text_color(color(Status::Error.hex())),
                 ),
             ),
             _ => None,

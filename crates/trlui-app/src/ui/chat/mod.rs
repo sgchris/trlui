@@ -30,7 +30,7 @@ use prompt_card::PromptForm;
 use crate::state::session_model::ListChange;
 use crate::state::{AppState, SessionEntity, SessionEvent, registry};
 use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, color, tokens};
-use crate::ui::icon;
+use crate::ui::{cut_text, icon};
 use crate::ui::sidebar::branch_label;
 
 const HEADER_HEIGHT: f32 = 44.0;
@@ -158,7 +158,7 @@ impl ChatView {
                 .text_size(px(META_FONT_SIZE))
                 .text_color(color(tokens::TEXT_MUTED))
                 .child(icon(IconName::GitBranch, tokens::TEXT_MUTED).size(px(12.0)))
-                .child(div().min_w_0().truncate().child(b))
+                .child(cut_text("chat-branch", b))
         });
         div()
             .w_full()
@@ -180,10 +180,9 @@ impl ChatView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(CHAT_FONT_SIZE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(cut_text("chat-title", title)),
                     )
                     .children(self.render_session_state(cx))
                     .children(chip),

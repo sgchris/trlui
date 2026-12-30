@@ -31,7 +31,7 @@ use crate::state::terminal_model::grid_size;
 use crate::state::{AppState, TerminalEntity, registry};
 use crate::theme::{TERMINAL_FONT_SIZE, color, pick_mono_font, tokens};
 use crate::ui::sidebar::branch_label;
-use crate::ui::{status_bar_shell, status_item};
+use crate::ui::{cut_text, status_bar_shell, status_item};
 use gpui_kit_assets::IconName;
 
 const GRID_PADDING: f32 = 14.0;
@@ -464,7 +464,7 @@ impl Render for TerminalView {
                     .border_t_1()
                     .border_color(color(tokens::BORDER))
                     .text_color(color(tokens::TEXT_MUTED))
-                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .child(div().flex_1().min_w_0().child(cut_text("term-exit", text)))
                     .child(
                         Button::new("term-restart")
                             .small()

@@ -16,7 +16,7 @@ use super::document::{DiskState, Document};
 use super::documents::{Close, Documents};
 use crate::shell::confirm::{ConfirmSpec, open_confirm};
 use crate::theme::{META_FONT_SIZE, color, tokens};
-use crate::ui::{icon, status_bar_shell};
+use crate::ui::{cut_text, icon, status_bar_shell};
 
 const BREADCRUMB_HEIGHT: f32 = 28.0;
 
@@ -47,10 +47,8 @@ pub fn breadcrumb(documents: &Documents, cx: &App) -> Option<AnyElement> {
             line = line.child(icon(IconName::ChevronRight, tokens::TEXT_MUTED).size(px(12.0)));
         }
         line = line.child(
-            div()
-                .whitespace_nowrap()
-                .when(i == last, |part| part.text_color(color(tokens::TEXT)))
-                .child(part),
+            cut_text(("code-crumb", i), part)
+                .when(i == last, |part| part.text_color(color(tokens::TEXT))),
         );
     }
     Some(line.into_any_element())

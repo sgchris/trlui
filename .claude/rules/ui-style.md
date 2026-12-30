@@ -34,6 +34,7 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 
 ## Interaction
 - Lucide icons at 16 px through `icon`. No emoji or text glyphs as icons.
+- Text that may not fit is drawn with `ui::cut_text` (or `cut_styled`), so a cut one shows in full on hover. Not inside something with a tooltip of its own: that tooltip then says the name.
 - Every clickable thing has a hover state; keyboard focus is visible; icon-only buttons have a tooltip.
 - Dragging to reorder: a small label follows the pointer and a 2 px `ACCENT` line marks where the item will land; no line where nothing would change.
 - Secondary row actions appear on hover, selection or focus.

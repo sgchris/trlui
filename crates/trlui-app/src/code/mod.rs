@@ -68,7 +68,14 @@ mod tests {
 
     /// Each use of `crate::ui` here must name only shared helpers.
     fn only_shared_ui(text: &str) -> bool {
-        const SHARED: [&str; 4] = ["icon", "icon_button", "status_bar_shell", "status_item"];
+        const SHARED: [&str; 6] = [
+            "icon",
+            "icon_button",
+            "status_bar_shell",
+            "status_item",
+            "cut_text",
+            "cut_styled",
+        ];
         // Spelt in pieces, so that these tests don't name what they forbid.
         text.split(concat!("crate::", "ui::")).skip(1).all(|rest| {
             let names = match rest.strip_prefix('{') {

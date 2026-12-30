@@ -19,7 +19,7 @@ use super::{
     count, name_of, sidebar_switch,
 };
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
-use crate::ui::{icon, icon_button};
+use crate::ui::{cut_styled, cut_text, icon, icon_button};
 
 /// How much of a line is kept before its first match, so that the match shows.
 const BEFORE_MATCH: usize = 16;
@@ -150,22 +150,16 @@ impl SearchView {
                     .child(icon(chevron, tokens::TEXT_MUTED).size(px(14.0)))
                     .child(icon(file_icon(path), tokens::TEXT_MUTED))
                     .child(
-                        div()
+                        cut_text(("code-search-name", index), name_of(path))
                             .flex_none()
-                            .max_w(px(160.0))
-                            .truncate()
-                            .child(name_of(path)),
+                            .max_w(px(160.0)),
                     )
                     .child(
-                        div()
+                        cut_text(("code-search-folder", index), folder)
                             .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
                             .text_ellipsis_start()
                             .text_size(px(META_FONT_SIZE))
-                            .text_color(color(tokens::TEXT_MUTED))
-                            .child(folder),
+                            .text_color(color(tokens::TEXT_MUTED)),
                     )
             }
             Row::Line(i, j) => {
@@ -178,14 +172,16 @@ impl SearchView {
                     _ => Vec::new(),
                 };
                 let (text, highlights) = preview(line, &edits);
-                shell.pl(px(24.0)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(StyledText::new(text).with_highlights(highlights)),
-                )
+                // Replacing shows the new text too, which the line doesn't have.
+                let full = if edits.is_empty() {
+                    line.text.trim_start().to_string()
+                } else {
+                    text.clone()
+                };
+                let styled = StyledText::new(text).with_highlights(highlights);
+                shell
+                    .pl(px(24.0))
+                    .child(cut_styled(("code-search-line", index), full, styled).flex_1())
             }
         };
         let replace = (self.show_replace && self.can_replace(cx)).then(|| {
