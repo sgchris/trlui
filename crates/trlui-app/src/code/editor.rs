@@ -20,6 +20,8 @@ use trlui_code::language::Language;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
 
+use crate::theme::EDITOR_PAD_RIGHT;
+
 actions!(
     code_editor,
     [
@@ -202,6 +204,8 @@ pub fn view(
     div()
         .size_full()
         .min_h(px(0.0))
+        // Around the component: its own paddings are set anew at every drawing.
+        .pr(px(EDITOR_PAD_RIGHT))
         .debug_selector(|| "code-editor".into())
         .key_context(CONTEXT)
         .on_action(move |_: &ToggleComment, window, cx| {

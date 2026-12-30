@@ -850,3 +850,16 @@ fn line_keys_leave_the_document_alone_in_the_find_box(cx: &mut TestAppContext) {
     f.command("/");
     assert_eq!(f.text(), "one\ntwo\n");
 }
+
+#[gpui::test]
+fn the_text_keeps_clear_of_the_right_edge(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "fn a() {}\n")]);
+    f.open("a.rs");
+    f.draw();
+    let pane = f.cx.debug_bounds("code-editor").expect("no editor");
+    let state = f.state();
+    let text = f.cx.update(|_, cx| state.read(cx).input_bounds());
+    let gap = f32::from(pane.right() - text.right());
+    // The component keeps 10 px of its own.
+    assert_eq!(gap.round(), 10.0 + crate::theme::EDITOR_PAD_RIGHT);
+}

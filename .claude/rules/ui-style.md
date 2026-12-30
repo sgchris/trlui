@@ -23,7 +23,7 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 - 4 px grid. Rows about 32 px, click targets at least 28 px.
 - Radius: 6 px controls and rows, larger only for cards and the composer.
 - Separate regions with a 1 px line (`BORDER`, or `RAIL` inside the sidebar) and whitespace, not nested boxes or drop shadows.
-- Content never touches an edge; give text panes (terminal, transcript) real padding.
+- Content never touches an edge; give text panes (terminal, transcript, Code editor) real padding (`EDITOR_PAD_RIGHT` for the editor).
 
 ## Sidebar hierarchy
 - Project → branch → session/terminal must be readable at a glance: each level is smaller or lighter and further in than its parent, and projects are divided by a rule.

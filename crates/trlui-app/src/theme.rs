@@ -63,6 +63,8 @@ pub const TERMINAL_FONT_SIZE: f32 = 15.0;
 /// The text size the user may pick in the Code editor; it starts at `MONO_FONT_SIZE`.
 pub const EDITOR_FONT_MIN: f32 = META_FONT_SIZE;
 pub const EDITOR_FONT_MAX: f32 = 24.0;
+/// Between the Code editor, its scrollbar included, and the right edge.
+pub const EDITOR_PAD_RIGHT: f32 = 12.0;
 /// How strong `ACCENT_SOFT` is behind the other places of a selected word.
 pub const OCCURRENCE_ALPHA: f32 = 0.35;
 pub const MONO_FONT_STACK: [&str; 5] =

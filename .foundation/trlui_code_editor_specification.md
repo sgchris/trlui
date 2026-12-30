@@ -100,6 +100,7 @@ This file specifies the tab. Where it and the main specification differ about th
 **Look**
 - **File tabs:** 36 px, name only, plus the parent folder's name when two are equal. Active: `SURFACE`, medium weight, 2 px `ACCENT` line below. Others: `CHROME`, muted. The close button shows on hover and on the active tab; a dirty file shows an accent dot there until hovered. Middle click closes. See the next section for when they don't fit.
 - **The other places of a selected word** are filled with `ACCENT_SOFT` at 35 %, while exactly one whole word is selected: same letter case, whole words only, at most 1,000. Not in large files.
+- **Right edge:** the editor, its scrollbar included, keeps 12 px from the right edge of the pane.
 - **Status bar:** language, "Ln 3, Col 9" (and "3 cursors" or "42 selected"), indentation, line endings.
 - Highlight colours are the component's light theme, as in the Database editor.
 

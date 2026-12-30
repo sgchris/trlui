@@ -272,6 +272,7 @@ Any number of sessions and terminals can run at the same time, including several
 | UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
 | Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding; in the Code editor 13 px, adjustable from 12 to 24 px |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
+| Code editor right padding | 12 px around the editor and its scrollbar |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 
 The window draws its own title bar (app mark, name, tabs) in the chrome color.
