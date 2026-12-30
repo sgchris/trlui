@@ -376,23 +376,26 @@ Status: **Confirmed** by the owner, or **Proposed** (added while planning, open 
 | Missing variable | The query isn't sent, also when the placeholder is inside a string. | Confirmed |
 | Comments in the query | Placeholders in them are ignored. | Confirmed |
 | Scope | A definition applies to the queries below it in the same tab; the last one above the query wins. | Confirmed |
+| Variables in values | A value may use other variables: after `x := 10`, `z := where x = {{x}}` gives `where x = 10`. Each name takes the last definition above the **query**, so a later `x` also changes `z`, and the order of definitions doesn't matter. | Confirmed |
+| Inner values | A value that is only `{{a}}` is `a`, text or not. A quoted value stays text. Inner values follow the same quoting, spacing and safety rules as in a query. | Proposed |
+| `=` in a value | Everything after the first `:=` is the value, `=` included (`op := =`). The comment and `;` rules still apply. | Confirmed |
 | Run on a definition | Nothing runs, with a message. | Confirmed |
 | Safety | The write check, its dialog and **Download** use the filled-in query. | Confirmed |
 | Editor | Definition names and placeholders have the parameter colour, inside strings too. An error's line and column point at the editor's text; one inside a value points at its placeholder. | Confirmed |
 | Where one can start | At the start of a block, after a `;`, or after another definition. An optional `;` ends it. A blank line before the first query isn't needed. | Proposed |
-| Bad value | An empty value, an unclosed quote, or a value that uses `{{…}}`: queries that use the variable aren't sent. | Proposed |
+| Bad value | An empty value, an unclosed quote, or a value that leads back to its own name: queries that use the variable aren't sent. | Proposed |
 | Caret on a blank line between a definition and a query | Runs the query; the definition doesn't count as a neighbour. | Proposed |
 | Suggestions | None on a definition line or inside `{{…}}`. | Proposed |
 
 **Known limit:** the PostgreSQL array text `'{{abc}}'` reads as a placeholder. `'{ {abc} }'` means the same to PostgreSQL and works. `'{{1,2},{3,4}}'` is not affected.
 
-**Non-goals:** variables that use other variables, sharing them between tabs, suggesting their names, a panel for them.
+**Non-goals:** sharing them between tabs, suggesting their names, a panel for them.
 
 **Messages (exact):**
 - `` `c_id` is not defined above this query. ``
 - `` `a` and `b` are not defined above this query. `` (three or more: `` `a`, `b` and `c` ``; in order of first use, each once)
 - `` The value of `c_id` is missing or not finished. ``
-- `` The value of `c_id` uses another variable. Write the value itself. ``
+- `` `c_id` uses itself, so it has no value. ``
 - `The values of the variables split this query in two. Nothing was run.`
 - `` The value of `c_id` would end the text it is put in. Nothing was run. `` (such as `]` in `[{{c_id}}]`, or `$$` in `$${{c_id}}$$`)
 - A value put outside quotes gets a space where it would otherwise join what is beside it into something else, such as a comment. Names and numbers still join: `tbl_{{n}}`.

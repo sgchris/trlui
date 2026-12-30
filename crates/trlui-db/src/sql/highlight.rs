@@ -202,6 +202,14 @@ mod tests {
             .map(|(r, _)| &t[r])
             .collect();
         assert_eq!(params, ["c", "{{c}}", "{{c}}"]);
+        // In a value too.
+        let t = "z := x = {{x}} and '{{y}}'";
+        let params: Vec<&str> = highlight(t, 0..t.len(), Dialect::Sqlite)
+            .into_iter()
+            .filter(|(_, k)| *k == Highlight::Param)
+            .map(|(r, _)| &t[r])
+            .collect();
+        assert_eq!(params, ["z", "{{x}}", "{{y}}"]);
     }
 
     #[test]
