@@ -25,10 +25,12 @@ use crate::ui::{cut_styled, cut_text, icon, icon_button};
 const BEFORE_MATCH: usize = 16;
 
 /// A line as a row shows it: its matches marked and, when replacing, struck
-/// through with the new text after them.
+/// through with the new text after them. No more than `before` characters are
+/// kept ahead of the first match.
 fn preview(
     line: &LineMatch,
     edits: &[(Range<usize>, String)],
+    before: usize,
 ) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
     let marked = HighlightStyle {
         background_color: Some(color(tokens::WARNING_BG)),
@@ -46,7 +48,7 @@ fn preview(
     let mut start = text.len() - text.trim_start().len();
     let first = line.ranges.first().map_or(0, |r| r.start);
     let mut shown = String::new();
-    if let Some((at, _)) = text[..first].char_indices().rev().nth(BEFORE_MATCH - 1)
+    if let Some((at, _)) = text[..first].char_indices().rev().nth(before - 1)
         && at > start
     {
         start = at;
@@ -171,13 +173,9 @@ impl SearchView {
                     }
                     _ => Vec::new(),
                 };
-                let (text, highlights) = preview(line, &edits);
-                // Replacing shows the new text too, which the line doesn't have.
-                let full = if edits.is_empty() {
-                    line.text.trim_start().to_string()
-                } else {
-                    text.clone()
-                };
+                let (text, highlights) = preview(line, &edits, BEFORE_MATCH);
+                // The whole line, with the new text too when replacing.
+                let full = preview(line, &edits, usize::MAX).0;
                 let styled = StyledText::new(text).with_highlights(highlights);
                 shell
                     .pl(px(24.0))

@@ -5,7 +5,7 @@ use std::fs;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Entity, TestAppContext};
+use gpui::{Entity, Modifiers, TestAppContext, point, px};
 use trlui_code::watch::Changes;
 
 use super::editor_tests::{Fixture, open};
@@ -598,4 +598,20 @@ fn the_mark_of_a_result_goes_when_it_no_longer_holds(cx: &mut TestAppContext) {
     wait(&mut f);
     f.open("a.rs");
     assert_eq!(marked(&mut f), None);
+}
+
+#[gpui::test]
+fn a_cut_line_being_replaced_is_told_in_full(cx: &mut TestAppContext) {
+    // The row has room for the preview, which starts after the line does.
+    let line = "let a_name_here_x = old\n";
+    let mut f = open(cx, &[("a.rs", line)]);
+    find(&mut f);
+    // Replacing with nothing only strikes the match through.
+    replace_with(&mut f, "");
+    let row = f.cx.debug_bounds("code-search-row-1").expect("painted");
+    let at = point(row.left() + px(60.0), row.center().y);
+    f.cx.simulate_mouse_move(at, None, Modifiers::default());
+    f.cx.executor().advance_clock(Duration::from_secs(1));
+    f.draw();
+    assert!(f.shows("cut-full"));
 }

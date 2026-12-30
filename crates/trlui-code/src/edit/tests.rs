@@ -409,3 +409,12 @@ fn a_selected_word_finds_its_other_places() {
     let many = "a ".repeat(2000);
     assert_eq!(similar_words(&many, 0..1).len(), 1000);
 }
+
+#[test]
+fn a_long_run_of_letters_is_marked_without_a_pause() {
+    let text = "ab".repeat(20_000) + " ab ab";
+    let started = std::time::Instant::now();
+    let found = similar_words(&text, 40_001..40_003);
+    assert_eq!(found.as_slice(), std::slice::from_ref(&(40_004..40_006)));
+    assert!(started.elapsed().as_secs() < 1, "{:?}", started.elapsed());
+}

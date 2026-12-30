@@ -126,7 +126,9 @@ impl SidebarView {
                 .child(Input::new(&r.input).small())
                 .into_any_element()
         } else {
-            let mut n = div().flex_1().min_w_0().truncate().child(title);
+            let mut n = cut_text(format!("sess-name-{id}"), title)
+                .flex_1()
+                .debug_selector(move || format!("sess-name-{id}"));
             if archived {
                 n = n.text_color(color(tokens::TEXT_MUTED));
             }

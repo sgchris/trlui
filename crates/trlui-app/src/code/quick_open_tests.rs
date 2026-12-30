@@ -288,3 +288,22 @@ fn a_recent_file_that_is_gone_is_not_listed(cx: &mut TestAppContext) {
     fs::remove_file(f.root.join("pick_me.rs")).unwrap();
     assert!(rows(&mut f, "pick").is_empty());
 }
+
+#[gpui::test]
+fn the_list_starts_at_its_top_again(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..18).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x")).collect();
+    let mut f = open(cx, &files);
+    for name in &names {
+        f.open(name);
+    }
+    f.command("p");
+    let top = f.cx.debug_bounds("code-quick-row-0").expect("painted");
+    for _ in 0..15 {
+        f.press("down");
+    }
+    assert!(f.cx.debug_bounds("code-quick-row-0").unwrap().top() < top.top());
+    f.press("escape");
+    f.command("p");
+    assert_eq!(f.cx.debug_bounds("code-quick-row-0").unwrap().top(), top.top());
+}

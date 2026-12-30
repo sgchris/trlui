@@ -640,6 +640,22 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_cut_session_title_is_told_in_full(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = wt(true);
+        let mut session = sess(0, false);
+        session.title = "a long session title ".repeat(30);
+        let sid = session.id.clone();
+        m.sessions = vec![session];
+        let (_, _, cx) = shown(cx, &dir, cfg(project(vec![m])));
+        let name = center(cx, format!("sess-name-{sid}"));
+        cx.simulate_mouse_move(name, None, Modifiers::default());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        draw(cx);
+        assert!(cx.debug_bounds("cut-full").is_some());
+    }
+
+    #[gpui::test]
     fn every_worktree_has_a_button_that_opens_it_in_code(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (mut main, mut linked) = (wt(true), wt(false));

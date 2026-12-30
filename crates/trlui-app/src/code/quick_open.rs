@@ -264,6 +264,7 @@ impl QuickOpen {
         self.cancel.store(true, Ordering::Relaxed);
         self.ranked = Some(String::new());
         self.selected = 0;
+        self.scroll.scroll_to_item(0);
         self.rows = if text.is_empty() {
             let rows = self.recent(cx).into_iter();
             rows.map(|path| Row {
