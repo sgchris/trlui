@@ -1,5 +1,6 @@
 //! The Code tab, as the window frame sees it.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{AnyView, App, AppContext as _, Entity, SharedString, Task, Window};
@@ -13,6 +14,9 @@ use super::worktrees::WorktreeSource;
 use crate::shell::{Screen, UnfinishedWork};
 
 pub const CODE_ID: &str = "code";
+
+/// Chooses the worktree of the tab by its path.
+pub type Opener = Rc<dyn Fn(&Path, &mut App)>;
 
 pub struct CodeScreen {
     state: Entity<CodeState>,
@@ -43,6 +47,13 @@ impl CodeScreen {
 }
 
 impl CodeScreen {
+    /// Chooses the worktree of this tab, for whoever holds its path. A path
+    /// that isn't listed or is missing on disk changes nothing.
+    pub fn opener(&self) -> Opener {
+        let state = self.state.clone();
+        Rc::new(move |path, cx| state.update(cx, |state, cx| state.select(path, cx)))
+    }
+
     fn documents<'a>(&self, cx: &'a App) -> &'a Entity<Documents> {
         self.view.read(cx).documents()
     }

@@ -1,5 +1,7 @@
 //! App actions, the shortcut table (Spec §7.6) and the app-wide handlers.
 
+use std::path::PathBuf;
+
 use gpui::{Action, App, Entity, KeyBinding, Window, actions};
 use gpui_component::WindowExt as _;
 
@@ -24,6 +26,11 @@ actions!(
         HideApp
     ]
 );
+
+/// Show the Code tab on the worktree at this path.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = trlui, no_json)]
+pub struct OpenInCode(pub PathBuf);
 
 /// Off macOS, `ctrl-<letter>` is left to the terminal.
 pub fn shortcuts(macos: bool) -> Vec<(&'static str, Box<dyn Action>)> {

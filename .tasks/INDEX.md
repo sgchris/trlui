@@ -27,6 +27,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **15** | [Fold Worktrees, 8 Recent Sessions, Reorder Projects](./15-sidebar-fold-limit-reorder.md) | 11 | 05, 06, 09 | — | Done |
 | [ ] | **16** | [Query Tabs in the Database Screen](./16-database-query-tabs.md) | 12 | 12, 13, 14 | — | In Progress |
 | [x] | **17** | [Variables in Database Queries](./17-database-query-variables.md) | 13 | 11–14, 16 | — | Done |
+| [ ] | **18** | [Open in Code, Nested Variables and Code Tab Improvements](./18-improvements.md) | 14 | 15–17 | — | In Progress |
 
 The Code tab has its own plan and statuses in [`code_editor/INDEX.md`](./code_editor/INDEX.md).
 

@@ -410,6 +410,7 @@ impl Render for SidebarView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::OpenInCode;
     use chrono::{Duration, Utc};
     use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
     use trlui_core::config::Worktree;
@@ -573,7 +574,11 @@ mod tests {
         cx.executor().allow_parking();
         for p in &mut config.projects {
             p.root_path = dir.path().to_path_buf();
-            p.worktrees.iter_mut().for_each(|w| w.path = p.root_path.clone());
+            let inside = p.root_path.clone();
+            p.worktrees
+                .iter_mut()
+                .filter(|w| !w.path.starts_with(&inside))
+                .for_each(|w| w.path = inside.clone());
         }
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -632,6 +637,41 @@ mod tests {
         assert!(folded(cx));
         cx.simulate_keystrokes("right");
         assert!(!folded(cx));
+    }
+
+    #[gpui::test]
+    fn every_worktree_has_a_button_that_opens_it_in_code(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut main, mut linked) = (wt(true), wt(false));
+        main.path = dir.path().join("main");
+        linked.path = dir.path().join("linked");
+        std::fs::create_dir_all(&main.path).unwrap();
+        std::fs::create_dir_all(&linked.path).unwrap();
+        let worktrees = [(main.id.clone(), main.path.clone()), (linked.id.clone(), linked.path.clone())];
+        let p = project(vec![main, linked]);
+        let pid = p.id.clone();
+        let (_, view, cx) = shown(cx, &dir, cfg(p));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let asked = asked.clone();
+            cx.on_action(move |a: &OpenInCode, _| asked.borrow_mut().push(a.0.clone()));
+        });
+
+        for (wid, path) in worktrees {
+            // The row's buttons show once it has the focus.
+            view.update_in(cx, |v, window, cx| {
+                v.focused_row = Some(RowKey::Worktree(pid.clone(), wid.clone()));
+                let focus = v.focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            });
+            draw(cx);
+            let button = center(cx, format!("code-{wid}"));
+            cx.simulate_click(button, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(asked.borrow().last(), Some(&path));
+        }
+        assert_eq!(asked.borrow().len(), 2);
     }
 
     #[gpui::test]

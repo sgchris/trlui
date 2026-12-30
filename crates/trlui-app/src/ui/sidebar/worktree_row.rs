@@ -10,6 +10,7 @@ use gpui_component::tooltip::Tooltip;
 use trlui_core::ids::{ProjectId, WorktreeId};
 
 use super::{RowKey, SidebarView, branch_label, row_body, row_shell};
+use crate::actions::OpenInCode;
 use crate::state::ActiveView;
 use crate::theme::{META_FONT_SIZE, color, tokens};
 use crate::ui::{icon, icon_button, modals};
@@ -21,7 +22,7 @@ impl SidebarView {
         wid: &WorktreeId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (label, path, full, is_main, missing, leftover, is_target, selected, collapsed) = {
+        let (label, path, full, folder, is_main, missing, leftover, is_target, selected, collapsed) = {
             let st = self.app_state.read(cx);
             let Some(wt) = st
                 .config()
@@ -44,6 +45,7 @@ impl SidebarView {
                 branch_label(st.branch(wid)),
                 st.paths().shorten_tilde(&wt.path),
                 wt.path.display().to_string(),
+                wt.path.clone(),
                 wt.is_main,
                 st.is_worktree_missing(pid, wid),
                 // A folder an unfinished delete left behind has no `.git`.
@@ -160,6 +162,17 @@ impl SidebarView {
                         .on_click({
                             let (s, p, w) = (state.clone(), pid.clone(), wid.clone());
                             move |_, _, cx| s.update(cx, |s, cx| s.new_terminal(&p, &w, cx))
+                        }),
+                )
+                .child(
+                    icon_button(format!("code-{wid}"), IconName::CodeXml)
+                        .tooltip("Open in Code")
+                        .debug_selector({
+                            let wid = wid.clone();
+                            move || format!("code-{wid}")
+                        })
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenInCode(folder.clone())), cx)
                         }),
                 );
             if !is_main {

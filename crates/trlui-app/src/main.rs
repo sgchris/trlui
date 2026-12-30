@@ -24,7 +24,8 @@ use trlui_core::ipc::{
 };
 use trlui_core::logging::init_logging;
 
-use crate::code::screen::CodeScreen;
+use crate::actions::OpenInCode;
+use crate::code::screen::{CODE_ID, CodeScreen, Opener};
 use crate::code::worktrees::KnownWorktree;
 use crate::database::screen::DatabaseScreen;
 use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
@@ -172,10 +173,12 @@ fn main() {
         let opening = cx.open_window(options, move |window, cx| {
             // One line per tab, in the order shown.
             let paths = state_for_window.read(cx).paths().clone();
+            let code = CodeScreen::new(paths.clone(), Rc::new(state_for_window.clone()), window, cx);
+            register_open_in_code(code.opener(), cx);
             let screens: Vec<Rc<dyn Screen>> = vec![
                 Rc::new(SessionsScreen::new(state_for_window.clone(), window, cx)),
-                Rc::new(DatabaseScreen::new(paths.clone(), window, cx)),
-                Rc::new(CodeScreen::new(paths, Rc::new(state_for_window.clone()), window, cx)),
+                Rc::new(DatabaseScreen::new(paths, window, cx)),
+                Rc::new(code),
             ];
             let prefs = Rc::new(state_for_window);
             let shell = cx.new(|cx| Shell::new(screens, prefs, window, cx));
@@ -318,8 +321,24 @@ fn worktree_name(branch: Option<&LiveBranch>, path: &Path) -> String {
     }
 }
 
+/// AI Sessions asking for a worktree in the Code tab; only this file knows both.
+fn register_open_in_code(open: Opener, cx: &mut App) {
+    cx.on_action(move |action: &OpenInCode, cx| {
+        let (open, path) = (open.clone(), action.0.clone());
+        // The window is busy while it dispatches the action.
+        cx.defer(move |cx| {
+            open(&path, cx);
+            show_tab(CODE_ID, cx);
+        });
+    });
+}
+
 /// A path opened from outside shows where it was opened.
 fn show_sessions(cx: &mut App) {
+    show_tab(SESSIONS_ID, cx);
+}
+
+fn show_tab(id: &str, cx: &mut App) {
     let (Some(window), Some(shell)) = (
         cx.try_global::<MainWindow>().map(|w| w.0),
         cx.try_global::<MainShell>().map(|s| s.0.clone()),
@@ -328,7 +347,7 @@ fn show_sessions(cx: &mut App) {
     };
     window
         .update(cx, |_, window, cx| {
-            shell.update(cx, |s, cx| s.activate(SESSIONS_ID, window, cx));
+            shell.update(cx, |s, cx| s.activate(id, window, cx));
         })
         .ok();
 }
@@ -407,7 +426,16 @@ fn show_fatal(cx: &mut App, title: &str, detail: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+    use trlui_core::config::WindowBounds;
+
+    use crate::actions::OpenInCode;
+    use crate::code::screen::{CODE_ID, CodeScreen};
+    use crate::shell::{Screen, Shell, ShellPrefs};
 
     use trlui_core::TrluiPaths;
     use trlui_core::config::{Project, Worktree};
@@ -525,5 +553,101 @@ mod tests {
                 assert!(!text.contains("crate::state"), "{name} uses crate::state");
             }
         }
+    }
+
+    /// Stands in for AI Sessions, so that the Code tab isn't the one shown.
+    struct Other(gpui::Entity<Blank>);
+    struct Blank;
+
+    impl gpui::Render for Blank {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    impl Screen for Other {
+        fn id(&self) -> &'static str {
+            "other"
+        }
+        fn title(&self) -> gpui::SharedString {
+            "Other".into()
+        }
+        fn icon(&self) -> gpui_kit_assets::IconName {
+            gpui_kit_assets::IconName::MessageSquare
+        }
+        fn view(&self) -> gpui::AnyView {
+            self.0.clone().into()
+        }
+        fn focus(&self, _: &mut gpui::Window, _: &mut gpui::App) {}
+        fn shutdown(&self, _: &mut gpui::App) -> gpui::Task<()> {
+            gpui::Task::ready(())
+        }
+        fn kill(&self, _: &mut gpui::App) {}
+        fn flush(&self, _: &mut gpui::App) {}
+    }
+
+    #[derive(Default)]
+    struct Prefs(RefCell<String>);
+
+    impl ShellPrefs for Prefs {
+        fn active_tab(&self, _: &gpui::App) -> String {
+            self.0.borrow().clone()
+        }
+        fn set_active_tab(&self, id: &str, _: &mut gpui::App) {
+            *self.0.borrow_mut() = id.into();
+        }
+        fn set_window_bounds(&self, _: WindowBounds, _: &mut gpui::App) {}
+    }
+
+    #[gpui::test]
+    fn open_in_code_shows_the_tab_on_that_worktree(cx: &mut TestAppContext) {
+        use gpui::AppContext as _;
+
+        cx.update(gpui_component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
+        let source = Rc::new(crate::code::test_support::FakeSource::new(
+            vec![
+                crate::code::test_support::worktree("trlui", "master", "/a"),
+                crate::code::test_support::worktree("trlui", "editor", "/b"),
+            ],
+            Some("/a"),
+            cx,
+        ));
+        let mut built = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let blank = cx.new(|_| Blank);
+            let code = CodeScreen::new(paths.clone(), source, window, cx);
+            super::register_open_in_code(code.opener(), cx);
+            let screens: Vec<Rc<dyn Screen>> = vec![Rc::new(Other(blank)), Rc::new(code)];
+            let shell = cx.new(|cx| Shell::new(screens, Rc::new(Prefs::default()), window, cx));
+            cx.set_global(super::MainShell(shell.clone()));
+            built = Some(shell.clone());
+            gpui_component::Root::new(shell, window, cx)
+        });
+        let window = cx.update(|window, _| window.window_handle());
+        cx.update(|_, cx| cx.set_global(super::MainWindow(window)));
+        cx.run_until_parked();
+        let shell = built.unwrap();
+        cx.update(|_, cx| assert_eq!(shell.read(cx).active_id(), "other"));
+
+        // The Code tab has never been opened.
+        cx.update(|window, cx| window.dispatch_action(Box::new(OpenInCode("/b".into())), cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(shell.read(cx).active_id(), CODE_ID);
+            shell.update(cx, |s, cx| s.begin_quit(cx));
+        });
+        let started = std::time::Instant::now();
+        while !cx.update(|_, cx| shell.read(cx).quit_finished()) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "quit never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        let saved = trlui_code::store::load(&paths).unwrap();
+        let trlui_code::store::Loaded::Ok(config) = saved else {
+            panic!("no code.json");
+        };
+        assert_eq!(config.worktree, Some("/b".into()));
     }
 }
