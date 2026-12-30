@@ -15,13 +15,34 @@ use crate::theme::{OCCURRENCE_ALPHA, color, tokens};
 pub struct Marks {
     /// The other places of the selected word.
     similar: RangeDecorationCollection,
+    /// The search result that was opened.
+    found: RangeDecorationCollection,
 }
 
 impl Marks {
     pub fn new(editor: &Entity<EditorState>, cx: &mut App) -> Self {
         editor.update(cx, |editor, cx| Self {
             similar: editor.create_range_decorations_collection(Vec::new(), cx),
+            found: editor.create_range_decorations_collection(Vec::new(), cx),
         })
+    }
+
+    pub fn show_found(&self, range: Range<usize>, cx: &mut App) {
+        // The frame stays in sight around the selection.
+        let fill = filled(vec![range.clone()], color(tokens::WARNING_BG));
+        let frame = RangeDecoration::new(range)
+            .with_style(RangeDecorationStyle::Frame)
+            .with_color(color(tokens::WARNING_TEXT));
+        self.found.set(fill.into_iter().chain([frame]).collect(), cx);
+    }
+
+    pub fn clear_found(&self, cx: &mut App) {
+        self.found.clear(cx);
+    }
+
+    /// Where the marked search result is now.
+    pub fn found(&self, cx: &App) -> Option<Range<usize>> {
+        self.found.get_ranges(cx).into_iter().next()
     }
 
     /// Mark the other places of the selected word, if a whole word is what is

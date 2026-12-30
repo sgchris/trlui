@@ -187,7 +187,11 @@ impl Documents {
         doc.update(cx, |doc, _| {
             doc.restore_scroll = None;
             doc.anchor = None;
+            doc.center = None;
         });
+        // Only the newest result is marked, in whichever file it is.
+        self.clear_found(cx);
+        let mut found = None;
         let focused = window.focused(cx);
         editor.update(cx, |editor, cx| match at {
             Goal::Place(at) => editor.set_cursor_position(at, window, cx),
@@ -198,10 +202,18 @@ impl Documents {
                 let range = range.start.min(length)..range.end.min(length);
                 // Setting a position scrolls to it, setting a range alone doesn't.
                 let start = text.offset_to_position(range.start);
+                editor.unfold_at(start, cx);
                 editor.set_cursor_position(start, window, cx);
-                editor.set_selected_range(range, cx);
+                editor.set_selected_range(range.clone(), cx);
+                found = Some(range);
             }
         });
+        if let Some(range) = found {
+            doc.update(cx, |doc, _| doc.center = Some((range.start, CENTER_DRAWS)));
+            if let Some(marks) = doc.read(cx).marks.clone() {
+                marks.show_found(range, cx);
+            }
+        }
         // Setting the position takes the focus, which may not be wanted.
         if self.focus_wanted.is_none()
             && let Some(focused) = focused

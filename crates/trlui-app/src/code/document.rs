@@ -74,6 +74,9 @@ pub struct Document {
     /// The text line to keep at the top after wrapping or the text size changed,
     /// and how many more drawings may be spent on getting there.
     pub(super) anchor: Option<(usize, u32)>,
+    /// The offset to bring to the middle of the editor, and how many more
+    /// drawings may be spent on it.
+    pub(super) center: Option<(usize, u32)>,
     /// Where to put the caret once loaded.
     pub(super) go_to: Option<Goal>,
     /// Every selection, and how many characters they hold, for the status bar.
@@ -109,6 +112,7 @@ impl Document {
             position,
             restore_scroll: None,
             anchor: None,
+            center: None,
             go_to: None,
             selections: Vec::new(),
             selected: 0,
@@ -162,6 +166,7 @@ impl Document {
         self.editor = None;
         self.marks = None;
         self.anchor = None;
+        self.center = None;
         self.content = Content::Idle;
         self.subscriptions.clear();
         self.words = Arc::default();

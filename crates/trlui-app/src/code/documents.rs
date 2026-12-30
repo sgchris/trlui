@@ -49,6 +49,8 @@ const CLOSED: usize = 20;
 const RECENT: usize = 50;
 /// How many drawings an editor may take to get back to its first line.
 const ANCHOR_DRAWS: u32 = 30;
+/// A search result is centred again after drawing, once wrapping is known.
+const CENTER_DRAWS: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub enum Close {
@@ -335,6 +337,7 @@ impl Documents {
 
     /// The editor of `doc` has been drawn: scroll on towards its first line.
     pub(super) fn settle(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        self.settle_center(doc, cx);
         let (Some(editor), Some((line, draws))) = (doc.read(cx).editor.clone(), doc.read(cx).anchor)
         else {
             return;
@@ -354,6 +357,52 @@ impl Documents {
         });
         if next.is_some() {
             editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y, cx));
+        }
+    }
+
+    /// Scroll the offset asked for to the middle; the editor keeps the ends of
+    /// the file in place.
+    fn settle_center(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let (Some(editor), Some((offset, draws))) =
+            (doc.read(cx).editor.clone(), doc.read(cx).center)
+        else {
+            return;
+        };
+        let drawn = editor.read(cx);
+        let Some(height) = drawn.line_height() else {
+            return;
+        };
+        let row = drawn.display_map().offset_to_display_row(offset, false);
+        let above = (drawn.input_bounds().size.height - height) / 2.0;
+        let y = f64::from(f32::from(above)) - row as f64 * f64::from(f32::from(height));
+        doc.update(cx, |doc, cx| {
+            doc.center = (draws > 1).then(|| (offset, draws - 1));
+            cx.notify();
+        });
+        editor.update(cx, |editor, cx| editor.set_scroll_y_f64(y.min(0.0), cx));
+    }
+
+    /// Unmark the search result in every file.
+    pub fn clear_found(&mut self, cx: &mut Context<Self>) {
+        for doc in self.docs.values() {
+            if let Some(marks) = doc.read(cx).marks.clone() {
+                marks.clear_found(cx);
+            }
+        }
+    }
+
+    /// The mark of a search result holds only while its text stays selected.
+    fn check_found(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let doc = doc.read(cx);
+        let Some(marks) = doc.marks.clone() else {
+            return;
+        };
+        let selected = match doc.selections.as_slice() {
+            [(range, _)] => Some(range.clone()),
+            _ => None,
+        };
+        if marks.found(cx).is_some_and(|found| Some(found) != selected) {
+            marks.clear_found(cx);
         }
     }
 
@@ -590,7 +639,8 @@ impl Documents {
         self.show(path, focus, window, cx);
     }
 
-    /// As [`Self::open_with`], selecting `range`, in bytes of the text.
+    /// As [`Self::open_with`] for a search result: `range`, in bytes of the
+    /// text, is selected, marked and brought to the middle.
     pub fn open_selecting(
         &mut self,
         path: PathBuf,
@@ -694,6 +744,9 @@ impl Documents {
             cx.notify();
         }
         cx.emit(DocumentsEvent::Edited(doc.read(cx).path.clone()));
+        if let Some(marks) = doc.read(cx).marks.clone() {
+            marks.clear_found(cx);
+        }
         self.mark_similar(doc, cx);
         self.index(doc, cx);
     }
@@ -745,6 +798,7 @@ impl Documents {
             doc.selected = selected;
         });
         self.mark_similar(doc, cx);
+        self.check_found(doc, cx);
         cx.notify();
     }
 

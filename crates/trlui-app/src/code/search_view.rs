@@ -332,6 +332,8 @@ impl SearchView {
         self.cut = false;
         self.error = None;
         self.left_lines.clear();
+        self.documents
+            .update(cx, |documents, cx| documents.clear_found(cx));
         self.debounce = None;
         self.stale.clear();
         self.refresh = None;

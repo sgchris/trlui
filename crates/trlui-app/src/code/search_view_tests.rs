@@ -453,3 +453,157 @@ fn tab_never_lands_on_a_button_that_is_not_shown(cx: &mut TestAppContext) {
         assert_eq!(listed(&mut f).len(), 3, "a hidden button, {tabs} tabs on");
     }
 }
+
+/// 200 lines with `needle` on the lines given.
+fn hay(needles: &[usize], width: usize) -> String {
+    (0..200)
+        .map(|i| {
+            if needles.contains(&i) {
+                format!("    needle {i}\n")
+            } else {
+                format!("    line {i} {}\n", "x ".repeat(width))
+            }
+        })
+        .collect()
+}
+
+fn find_needle(f: &mut Fixture) {
+    f.command("shift-f");
+    f.type_text("needle");
+    wait(f);
+}
+
+/// Time for the editor to be drawn and scrolled.
+fn settle(f: &mut Fixture) {
+    for _ in 0..6 {
+        f.cx.executor().advance_clock(Duration::from_millis(20));
+        f.draw();
+    }
+}
+
+/// The match the mark of the open file is on.
+fn marked(f: &mut Fixture) -> Option<std::ops::Range<usize>> {
+    let docs = f.docs.clone();
+    f.cx.update(|_, cx| {
+        let doc = docs.read(cx).active()?.read(cx);
+        doc.marks.as_ref()?.found(cx)
+    })
+}
+
+/// How many lines the marked match is below the middle of the editor.
+fn below_middle(f: &mut Fixture) -> f32 {
+    let range = marked(f).expect("no mark");
+    let state = f.state();
+    f.cx.update(|_, cx| {
+        let editor = state.read(cx);
+        let found = editor.range_to_bounds(&range).expect("not in view");
+        let middle = editor.input_bounds().center().y;
+        f32::from(found.center().y - middle) / f32::from(editor.line_height().unwrap())
+    })
+}
+
+#[gpui::test]
+fn a_result_opens_in_the_middle_and_marked(cx: &mut TestAppContext) {
+    let text = hay(&[100, 130], 2);
+    let mut f = open(cx, &[("long.rs", &text)]);
+    find_needle(&mut f);
+    f.click("code-search-row-1");
+    settle(&mut f);
+    let at = text.find("needle 100").unwrap();
+    assert_eq!(marked(&mut f), Some(at..at + 6));
+    assert_eq!(f.selections(), std::slice::from_ref(&(at..at + 6)));
+    assert!(below_middle(&mut f).abs() <= 1.0, "{}", below_middle(&mut f));
+    // A match already in view is brought to the middle too.
+    f.press("f4");
+    settle(&mut f);
+    assert!(below_middle(&mut f).abs() <= 1.0, "{}", below_middle(&mut f));
+}
+
+#[gpui::test]
+fn a_result_near_an_end_of_the_file_goes_as_far_as_the_editor_scrolls(cx: &mut TestAppContext) {
+    let text = hay(&[1, 198], 2);
+    let mut f = open(cx, &[("long.rs", &text)]);
+    find_needle(&mut f);
+    f.click("code-search-row-1");
+    settle(&mut f);
+    assert!(below_middle(&mut f) < -3.0, "nothing scrolls above the first line");
+    f.click("code-search-row-2");
+    settle(&mut f);
+    // The editor scrolls past the last line, so this one reaches the middle.
+    assert!(below_middle(&mut f).abs() <= 1.0, "{}", below_middle(&mut f));
+}
+
+#[gpui::test]
+fn a_wrapped_file_centres_the_match_too(cx: &mut TestAppContext) {
+    let text = hay(&[100], 300);
+    let mut f = open(cx, &[("long.rs", &text)]);
+    f.open("long.rs");
+    let view = f.view.clone();
+    f.cx.update(|_, cx| {
+        let state = view.read(cx).state().clone();
+        state.update(cx, |state, cx| state.toggle_wrap(cx));
+    });
+    settle(&mut f);
+    find_needle(&mut f);
+    f.click("code-search-row-1");
+    settle(&mut f);
+    assert!(below_middle(&mut f).abs() <= 1.0, "{}", below_middle(&mut f));
+}
+
+#[gpui::test]
+fn a_folded_match_is_unfolded(cx: &mut TestAppContext) {
+    let mut text = String::from("fn main() {\n");
+    text.push_str(&"    let a = 1;\n".repeat(60));
+    text.push_str("    needle();\n}\n");
+    let mut f = open(cx, &[("long.rs", &text)]);
+    f.open("long.rs");
+    settle(&mut f);
+    let state = f.state();
+    f.cx.update(|_, cx| state.update(cx, |s, cx| s.fold_all(cx)));
+    settle(&mut f);
+    assert!(f.cx.update(|_, cx| state.read(cx).display_map().is_buffer_line_hidden(61)));
+    find_needle(&mut f);
+    f.click("code-search-row-1");
+    settle(&mut f);
+    assert!(below_middle(&mut f).abs() <= 1.0, "{}", below_middle(&mut f));
+}
+
+#[gpui::test]
+fn the_mark_of_a_result_goes_when_it_no_longer_holds(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "needle one\n"), ("b.rs", "needle two\n")]);
+    find_needle(&mut f);
+    let first = |f: &mut Fixture| {
+        f.click("code-search-row-1");
+        settle(f);
+        assert_eq!(marked(f), Some(0..6));
+    };
+    // The caret moves.
+    first(&mut f);
+    f.select(8..8);
+    assert_eq!(marked(&mut f), None);
+    // The text is edited.
+    first(&mut f);
+    f.press("left");
+    f.click("code-editor");
+    f.type_text("x");
+    assert_eq!(marked(&mut f), None);
+    f.press(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    // Another result, in another file: the first file keeps nothing.
+    first(&mut f);
+    f.click("code-search-row-3");
+    settle(&mut f);
+    assert_eq!(f.active().as_deref(), Some("b.rs"));
+    f.open("a.rs");
+    assert_eq!(marked(&mut f), None);
+    // The search is cleared.
+    first(&mut f);
+    let search = view(&mut f);
+    let query = f.cx.update(|_, cx| search.read(cx).query().clone());
+    f.cx.update(|window, cx| query.update(cx, |q, cx| q.set_value("", window, cx)));
+    wait(&mut f);
+    f.command("shift-f");
+    f.type_text("two");
+    wait(&mut f);
+    f.open("a.rs");
+    assert_eq!(marked(&mut f), None);
+}

@@ -309,8 +309,7 @@ impl CodeView {
                 .size_full()
                 .child(editor::view(state, doc.language, size))
                 .children(
-                    doc.anchor
-                        .is_some()
+                    (doc.anchor.is_some() || doc.center.is_some())
                         .then(|| after_drawing(&self.documents, &entity)),
                 )
                 .into_any_element(),
