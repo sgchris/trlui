@@ -9,6 +9,7 @@ mod editor;
 mod file_tabs;
 mod grammars;
 mod indexer;
+mod marks;
 mod name_input;
 mod quick_open;
 pub mod screen;

@@ -1002,6 +1002,48 @@ fn opening_a_match_selects_it(cx: &mut TestAppContext) {
     }
 }
 
+impl Fixture<'_> {
+    fn select(&mut self, name: &str, range: std::ops::Range<usize>) {
+        let doc = self.doc(name);
+        self.cx.update(|_, cx| {
+            let editor = doc.read(cx).editor().expect("not loaded").clone();
+            editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+        });
+        self.park();
+    }
+
+    /// The places marked as the same word as the selected one.
+    fn similar(&mut self, name: &str) -> Vec<std::ops::Range<usize>> {
+        let doc = self.doc(name);
+        self.cx.update(|_, cx| {
+            let doc = doc.read(cx);
+            doc.marks.as_ref().map_or_else(Vec::new, |m| m.similar_ranges(cx))
+        })
+    }
+}
+
+#[gpui::test]
+fn selecting_a_word_marks_its_other_places(cx: &mut TestAppContext) {
+    let mut f = open(cx);
+    let text = "let value = value_2 + value; // value\n";
+    fs::write(f.file("a.rs"), text).unwrap();
+    f.open("a.rs");
+    f.laid_out();
+    assert!(f.similar("a.rs").is_empty());
+    f.select("a.rs", 4..9);
+    assert_eq!(f.similar("a.rs"), [22..27, 32..37]);
+    for range in [4..7, 4..4] {
+        f.select("a.rs", range);
+        assert!(f.similar("a.rs").is_empty());
+    }
+    // Typing changes the text under the same kind of selection.
+    f.select("a.rs", 4..9);
+    f.type_into("a.rs", 22, "new_");
+    assert!(f.similar("a.rs").is_empty());
+    f.select("a.rs", 4..9);
+    assert_eq!(f.similar("a.rs").as_slice(), std::slice::from_ref(&(36..41)));
+}
+
 #[gpui::test]
 fn every_edit_is_told(cx: &mut TestAppContext) {
     let mut f = open(cx);

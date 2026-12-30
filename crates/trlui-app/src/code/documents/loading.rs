@@ -1,6 +1,7 @@
 //! Reading files into editors, and putting the caret and scroll back.
 
 use super::*;
+use crate::code::marks::Marks;
 
 impl Documents {
     /// Read the file in the background, unless it is there or on its way.
@@ -101,7 +102,9 @@ impl Documents {
                 }
             })
         };
+        let marks = Marks::new(&editor, cx);
         doc.update(cx, |doc, cx| {
+            doc.marks = Some(marks);
             doc.real = loaded.real;
             doc.language = language;
             doc.large = large;

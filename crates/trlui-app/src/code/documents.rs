@@ -694,6 +694,7 @@ impl Documents {
             cx.notify();
         }
         cx.emit(DocumentsEvent::Edited(doc.read(cx).path.clone()));
+        self.mark_similar(doc, cx);
         self.index(doc, cx);
     }
 
@@ -743,7 +744,20 @@ impl Documents {
             doc.selections = selections;
             doc.selected = selected;
         });
+        self.mark_similar(doc, cx);
         cx.notify();
+    }
+
+    fn mark_similar(&mut self, doc: &Entity<Document>, cx: &mut Context<Self>) {
+        let doc = doc.read(cx);
+        let (Some(editor), large) = (doc.editor.clone(), doc.large) else {
+            return;
+        };
+        // Taken out while the editor is changed, which borrows the app.
+        let Some(marks) = doc.marks.clone() else {
+            return;
+        };
+        marks.follow_selection(&editor, large, cx);
     }
 
     /// Every unsaved file, those of hidden worktrees too.

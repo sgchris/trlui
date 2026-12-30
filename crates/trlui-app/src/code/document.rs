@@ -10,6 +10,8 @@ use trlui_code::edit::Indent;
 use trlui_code::file::{Eol, Stamp, TextFile};
 use trlui_code::language::{Language, PLAIN};
 
+use super::marks::Marks;
+
 /// Where to take the caret.
 pub enum Goal {
     Place(Position),
@@ -42,6 +44,8 @@ pub struct Document {
     pub(super) language: &'static Language,
     pub(super) content: Content,
     pub(super) editor: Option<Entity<EditorState>>,
+    /// Gone with the editor.
+    pub(super) marks: Option<Marks>,
     pub(super) eol: Eol,
     /// The file was CRLF until a change on disk mixed its line endings.
     pub(super) was_crlf: bool,
@@ -86,6 +90,7 @@ impl Document {
             language: &PLAIN,
             content: Content::Idle,
             editor: None,
+            marks: None,
             eol: Eol::Lf,
             was_crlf: false,
             bom: false,
@@ -155,6 +160,7 @@ impl Document {
     pub(super) fn unload(&mut self, cx: &App) {
         self.position = self.current_position(cx);
         self.editor = None;
+        self.marks = None;
         self.anchor = None;
         self.content = Content::Idle;
         self.subscriptions.clear();

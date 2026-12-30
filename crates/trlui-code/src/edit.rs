@@ -393,6 +393,24 @@ pub fn next_occurrence(text: &str, sels: &[Sel]) -> Option<Vec<Sel>> {
     Some(out)
 }
 
+/// How many places of a word are listed.
+const SIMILAR: usize = 1000;
+
+/// The other places of the word `selection` holds: the same letters as a whole
+/// word. Empty unless the selection is exactly one word.
+pub fn similar_words(text: &str, selection: Range<usize>) -> Vec<Range<usize>> {
+    let whole = |at: &Range<usize>| word_at(text, at.start).as_ref() == Some(at);
+    if !whole(&selection) {
+        return Vec::new();
+    }
+    let word = &text[selection.clone()];
+    text.match_indices(word)
+        .map(|(at, _)| at..at + word.len())
+        .filter(|at| *at != selection && whole(at))
+        .take(SIMILAR)
+        .collect()
+}
+
 pub fn detect_indent(text: &str, lang: &Language) -> Indent {
     let (mut tabs, mut spaces, mut before) = (0u32, 0u32, 0usize);
     // How often each step of 2 to 8 spaces leads into a deeper line.

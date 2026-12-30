@@ -267,6 +267,7 @@ Any number of sessions and terminals can run at the same time, including several
 | Selection background / accent | `#ECEBFD` / `#4F46E5` |
 | Hover background | `#EBEBF2` |
 | Stripe (every second row of the results table) | `#F8F8FB` |
+| Code editor: other places of a selected word | `ACCENT_SOFT` `#B6B2F4` at 35 % |
 | Status: idle / running / waiting / error | `#A1A1AA` / `#4F46E5` / `#D97706` / `#DC2626` |
 | UI font | System UI font (Segoe UI Variable on Windows); 14 px, chat 15 px, sidebar project names 17 px bold, nothing below 12 px |
 | Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding; in the Code editor 13 px, adjustable from 12 to 24 px |

@@ -392,3 +392,20 @@ fn any_text_and_selections_give_valid_results() {
         }
     }
 }
+
+#[test]
+fn a_selected_word_finds_its_other_places() {
+    let marked = |text: &str, selected: Range<usize>| -> Vec<Range<usize>> {
+        similar_words(text, selected)
+    };
+    let text = "let value = value_2 + value; // value Value";
+    assert_eq!(marked(text, 4..9), [22..27, 32..37]);
+    // Part of a word, more than a word, or a caret alone marks nothing.
+    for selected in [4..7, 5..9, 4..11, 4..4, 9..10] {
+        assert!(similar_words(text, selected.clone()).is_empty(), "{selected:?}");
+    }
+    assert_eq!(marked("שלום x שלום", 0..8).as_slice(), std::slice::from_ref(&(11..19)));
+    assert!(similar_words("", 0..0).is_empty());
+    let many = "a ".repeat(2000);
+    assert_eq!(similar_words(&many, 0..1).len(), 1000);
+}
