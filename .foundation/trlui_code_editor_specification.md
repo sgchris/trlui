@@ -155,7 +155,7 @@ Built on the component's `TabBar`.
 
 ## 8. Replace in files
 
-- With the replace row open, each line shows the old text struck through and the new one after it. Each line, file and the whole list has a replace button; lines and files can also be left out with ×.
+- With the replace row open, each line shows the old text struck through and the new one after it. Each line, file and the whole list has a replace button.
 - **Replace all** asks: "Replace 42 matches in 7 files?", button "Replace". The dialog names the replacement text.
 - **Open files** are changed in the editor through `Documents::apply_edits`: undoable there, and left unsaved so the user can look first. **Other files** are written with `file::save` and the stamp from the search, so a file that changed since is skipped and listed: "2 files changed since the search and were left alone."
 - Line endings, BOM and everything outside the matches stay byte for byte.

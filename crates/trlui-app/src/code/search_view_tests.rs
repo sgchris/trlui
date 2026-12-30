@@ -153,15 +153,10 @@ fn escape_replaces_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn lines_left_out_stay_and_a_changed_file_is_searched_again(cx: &mut TestAppContext) {
+fn a_changed_file_is_searched_again(cx: &mut TestAppContext) {
     let mut f = open(cx, &FILES);
     find(&mut f);
-    // Leave out the first line of a.rs.
     let search = view(&mut f);
-    f.cx.update(|_, cx| search.update(cx, |s, cx| s.leave_out(1, cx)));
-    f.draw();
-    assert_eq!(listed(&mut f), ["a.rs:2:2", "b.rs:0:1"]);
-
     let a = f.root.join("a.rs");
     fs::write(&a, "// more\nlet old = 1;\nkeep\nold old\n").unwrap();
     f.cx.update(|_, cx| {
@@ -172,12 +167,12 @@ fn lines_left_out_stay_and_a_changed_file_is_searched_again(cx: &mut TestAppCont
         search.update(cx, |s, cx| s.disk_changed(&changes, cx));
     });
     wait(&mut f);
-    assert_eq!(listed(&mut f), ["a.rs:3:2", "b.rs:0:1"]);
+    assert_eq!(listed(&mut f), ["a.rs:1:1", "a.rs:3:2", "b.rs:0:1"]);
 
     replace_with(&mut f, "new");
     f.click("code-search-replace-all");
     f.enter();
-    assert_eq!(f.on_disk("a.rs"), "// more\nlet old = 1;\nkeep\nnew new\n");
+    assert_eq!(f.on_disk("a.rs"), "// more\nlet new = 1;\nkeep\nnew new\n");
 }
 
 #[gpui::test]
@@ -211,21 +206,18 @@ fn typing_in_an_open_file_searches_it_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_buttons_of_a_row_leave_out_and_replace(cx: &mut TestAppContext) {
+fn a_row_is_replaced_by_its_button_and_has_no_other(cx: &mut TestAppContext) {
     let mut f = open(cx, &FILES);
     find(&mut f);
     f.click("code-search-show-replace");
-    // Choose the first line of a.rs, which shows its buttons; leave it out.
-    f.press("down down");
-    f.click("code-search-leave-1");
-    assert_eq!(listed(&mut f), ["a.rs:2:2", "b.rs:0:1"]);
-    // Nothing was opened by it.
-    assert_eq!(f.tabs(), 0);
     f.click("code-search-replace");
     f.type_text("new");
-    f.press("down");
+    // Choose the first line of a.rs, which shows its buttons.
+    f.press("down down");
+    assert!(!f.shows("code-search-leave-1"));
     f.click("code-search-replace-row-1");
-    assert_eq!(f.on_disk("a.rs"), "let old = 1;\nkeep\nnew new\n");
+    // Nothing was opened by it.
+    assert_eq!(f.on_disk("a.rs"), "let new = 1;\nkeep\nold old\n");
     assert_eq!(f.on_disk("b.rs"), "old\n");
     assert_eq!(f.tabs(), 0);
 }

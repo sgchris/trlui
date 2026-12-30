@@ -196,18 +196,12 @@ impl SearchView {
                 }
             })))
         });
-        let leave = button("code-search-leave", IconName::X, "Leave out");
-        let leave = shown(leave.on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.leave_out(index, cx);
-        })));
         let count = match row {
             Row::File(i) => Some(count(&self.results[i].matches.lines)),
             Row::Line(..) => None,
         };
         shell
             .children(replace)
-            .child(leave)
             .children(count.map(|count| {
                 div()
                     .flex_none()

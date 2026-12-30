@@ -1,7 +1,7 @@
 //! The Search side of the sidebar: find and replace in the files of the
 //! worktree.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -190,8 +190,6 @@ pub struct SearchView {
     /// There are more matches than are listed.
     cut: bool,
     error: Option<SharedString>,
-    /// By the line's text, which stays when lines above it change.
-    left_lines: HashSet<(PathBuf, String)>,
     /// Goes up with every search; what an earlier one finds is dropped.
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -275,7 +273,6 @@ impl SearchView {
             searching: false,
             cut: false,
             error: None,
-            left_lines: HashSet::new(),
             generation: 0,
             cancel: Arc::default(),
             debounce: None,
@@ -331,7 +328,6 @@ impl SearchView {
         self.searching = false;
         self.cut = false;
         self.error = None;
-        self.left_lines.clear();
         self.documents
             .update(cx, |documents, cx| documents.clear_found(cx));
         self.debounce = None;
@@ -575,43 +571,20 @@ impl SearchView {
 
     /// Take in files that were searched again.
     fn searched_again(&mut self, mut found: Found, cx: &mut Context<Self>) {
-        let (left, mut cut) = (&self.left_lines, false);
+        let mut cut = false;
         self.results.retain_mut(|file| {
             let Some(again) = found.remove(&file.matches.path) else {
                 return true;
             };
-            let Some((mut matches, more)) = again else {
+            let Some((matches, more)) = again else {
                 return false;
             };
             cut |= more;
-            let path = matches.path.clone();
-            matches
-                .lines
-                .retain(|line| !left.contains(&(path.clone(), line.text.clone())));
             let keep = !matches.lines.is_empty();
             file.matches = matches;
             keep
         });
         self.cut |= cut;
-        self.listed_changed(cx);
-    }
-
-    /// Take a file or a line off the list; replacing leaves it alone.
-    pub fn leave_out(&mut self, row: usize, cx: &mut Context<Self>) {
-        match self.rows.get(row) {
-            Some(&Row::File(i)) => {
-                self.results.remove(i);
-            }
-            Some(&Row::Line(i, j)) => {
-                let file = &mut self.results[i].matches;
-                let line = file.lines.remove(j);
-                self.left_lines.insert((file.path.clone(), line.text));
-                if file.lines.is_empty() {
-                    self.results.remove(i);
-                }
-            }
-            None => return,
-        }
         self.listed_changed(cx);
     }
 
