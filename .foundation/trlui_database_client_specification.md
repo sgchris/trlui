@@ -228,6 +228,7 @@ A centered dialog, 520 px wide, using the existing dialog components. A dialog k
 | `Tab` | Accept the highlighted suggestion. With no suggestions open, indent |
 | `Up` / `Down` | Move through suggestions while they are open |
 | `Ctrl+Space` | Show suggestions |
+| `Ctrl+D` (`Cmd+D`) | Duplicate the line, or the selected lines |
 | `Escape` | Close suggestions |
 | Deleting inside a word | The suggestions follow, opening if they were closed |
 | `Ctrl+.` (`Cmd+.`) | Stop the running query |

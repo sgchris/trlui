@@ -14,6 +14,7 @@ use gpui_component::input::{
     HighlightStyleResolver, IndentInline, InputEdit, InputEvent, InputHighlighter, Position, Rope,
     RopeExt as _, ShowCompletions,
 };
+use trlui_code::edit;
 use trlui_core::ids::TabId;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
@@ -22,8 +23,12 @@ use trlui_db::sql::statements::{AtCaret, at_caret};
 use super::completion::SqlCompletion;
 use super::state::DbState;
 use crate::theme::{color, tokens};
+use crate::ui::line_commands::command;
 
-actions!(database, [RunQuery, StopQuery, AcceptOrNewLine, AcceptOrIndent]);
+actions!(
+    database,
+    [RunQuery, StopQuery, AcceptOrNewLine, AcceptOrIndent, DuplicateLines]
+);
 
 const CONTEXT: &str = "SqlEditor";
 /// The component's own key, for accepting a suggestion and for a new line.
@@ -33,15 +38,17 @@ const ENTER: Enter = Enter {
 };
 /// The component's own input, inside this editor.
 pub(super) const INPUT_CONTEXT: &str = "SqlEditor > Input";
+/// The text itself, not the fields of the find panel drawn over it.
+const TEXT_CONTEXT: &str = "SqlEditor > (Input && mode == editor)";
 /// Where `StopQuery` applies; deeper than the app-wide `Ctrl+.`.
 pub(super) const SCREEN_CONTEXT: &str = "Database";
 
 /// Call after `gpui_component::init`, so these win over the component's keys.
 pub fn bind_keys(cx: &mut App) {
-    let (run, stop) = if cfg!(target_os = "macos") {
-        ("cmd-enter", "cmd-.")
+    let (run, stop, duplicate) = if cfg!(target_os = "macos") {
+        ("cmd-enter", "cmd-.", "cmd-d")
     } else {
-        ("ctrl-enter", "ctrl-.")
+        ("ctrl-enter", "ctrl-.", "ctrl-d")
     };
     cx.bind_keys([
         KeyBinding::new(run, RunQuery, Some(INPUT_CONTEXT)),
@@ -49,6 +56,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", AcceptOrNewLine, Some(INPUT_CONTEXT)),
         KeyBinding::new("tab", AcceptOrIndent, Some(INPUT_CONTEXT)),
         KeyBinding::new("ctrl-space", ShowCompletions, Some(INPUT_CONTEXT)),
+        KeyBinding::new(duplicate, DuplicateLines, Some(TEXT_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(SCREEN_CONTEXT)),
         KeyBinding::new(stop, StopQuery, Some(INPUT_CONTEXT)),
     ]);
@@ -379,6 +387,11 @@ impl Render for SqlEditor {
             .min_h(px(0.0))
             .key_context(CONTEXT)
             .on_action(cx.listener(|_, _: &RunQuery, _, cx| cx.emit(SqlEditorEvent::Run)))
+            .on_action(cx.listener(|this, _: &DuplicateLines, window, cx| {
+                command(&this.state, window, cx, |text, sels| {
+                    Some(edit::duplicate_lines(text, sels))
+                });
+            }))
             .on_action(cx.listener(|this, _: &AcceptOrNewLine, window, cx| {
                 if !this.accept_suggestion(window, cx) {
                     this.state.update(cx, |s, cx| s.dismiss_completion_overlay(cx));
@@ -616,6 +629,23 @@ mod tests {
             assert!(text.starts_with(&before) && text.ends_with("SELECT"), "{key}: {text:?}");
             assert!(!text.ends_with('\n'), "{key}: {text:?}");
         }
+    }
+
+    #[gpui::test]
+    fn mod_d_duplicates_the_line(cx: &mut TestAppContext) {
+        let mut f = open(cx, "select 1;\nselect 2;", 3);
+        let duplicate = if cfg!(target_os = "macos") { "cmd-d" } else { "ctrl-d" };
+        f.press(duplicate);
+        assert_eq!(f.text(), "select 1;\nselect 1;\nselect 2;");
+        // The caret went with the copy.
+        assert_eq!(f.caret(), 13);
+        let (db, tab) = (f.db.clone(), f.tab.clone());
+        f.cx.update(|_, cx| {
+            assert_eq!(db.read(cx).query_text(&tab), "select 1;\nselect 1;\nselect 2;");
+        });
+        // One step to undo.
+        f.press(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+        assert_eq!(f.text(), "select 1;\nselect 2;");
     }
 
     #[gpui::test]

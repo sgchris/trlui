@@ -19,13 +19,14 @@ use gpui_component::input::{
     InputEdit, InputHighlighter, Rope, RopeExt as _, ShowCompletions, SyntaxContext, TabSize,
     set_language_config,
 };
-use trlui_code::edit::{self, Edited, Indent, Sel};
+use trlui_code::edit::{self, Indent};
 use trlui_code::language::Language;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
 
 use super::themes::Colours;
 use crate::theme::EDITOR_PAD_RIGHT;
+use crate::ui::line_commands::{command, select, selections};
 use gpui_kit_assets::IconName;
 
 actions!(
@@ -457,42 +458,6 @@ fn accept(state: &Entity<EditorState>, window: &mut Window, cx: &mut App) -> boo
     state.update(cx, |state, cx| {
         state.route_overlay_action(Box::new(ENTER), window, cx)
     })
-}
-
-fn selections(state: &EditorState) -> Vec<Sel> {
-    state
-        .selections()
-        .into_iter()
-        .map(|(range, reversed)| Sel { range, reversed })
-        .collect()
-}
-
-fn select(state: &mut EditorState, sels: Vec<Sel>, cx: &mut Context<EditorState>) {
-    let sels = sels.into_iter().map(|s| (s.range, s.reversed)).collect();
-    state.set_selections(sels, cx);
-}
-
-/// Run a line command as one step that can be undone.
-fn command(
-    state: &Entity<EditorState>,
-    window: &mut Window,
-    cx: &mut App,
-    run: impl FnOnce(&str, &[Sel]) -> Option<Edited>,
-) {
-    state.update(cx, |state, cx| {
-        let text = state.text().to_string();
-        let Some(edited) = run(&text, &selections(state)) else {
-            return;
-        };
-        state.begin_undo_group();
-        // From the end, so that earlier ranges stay where they are.
-        for (range, new) in edited.edits.into_iter().rev() {
-            state.set_selected_range(range, cx);
-            state.replace(new, window, cx);
-        }
-        select(state, edited.sels, cx);
-        state.end_undo_group();
-    });
 }
 
 /// With nothing selected, copy the whole lines of the carets. Says whether it

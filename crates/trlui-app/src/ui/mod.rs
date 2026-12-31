@@ -1,4 +1,5 @@
 pub mod banner;
+pub mod line_commands;
 pub mod modals;
 pub mod sessions_screen;
 pub mod sidebar;
