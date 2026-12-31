@@ -65,6 +65,7 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)]) -> Fi
         tree_view::bind_keys(cx);
         editor::install(cx);
         quick_open::bind_keys(cx);
+        editor::bind_find_keys(cx);
         search_view::bind_keys(cx);
         cx.set_reduce_motion(true);
     });
@@ -937,4 +938,54 @@ fn escape_leaves_the_view_when_the_match_is_scrolled_away(cx: &mut TestAppContex
     assert!(!f.search_open());
     assert_eq!(f.selections(), std::slice::from_ref(&(0..0)));
     assert_eq!(rows_in_view(&mut f).start, rows.start);
+}
+
+#[gpui::test]
+fn the_next_and_previous_keys_walk_the_matches(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "ab x ab x ab\n")]);
+    f.open("a.rs");
+    f.command("f");
+    f.type_text("ab");
+    let first = f.current_match();
+    f.command("g");
+    let second = f.current_match();
+    assert_ne!(first, second);
+    f.command("shift-g");
+    assert_eq!(f.current_match(), first);
+    // From the text too.
+    let state = f.state();
+    f.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    f.draw();
+    f.command("g");
+    assert_eq!(f.current_match(), second);
+    assert!(f.search_open());
+}
+
+/// Elsewhere than on macOS the key is also Go to line.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_g_goes_to_a_line_while_find_is_closed(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "one\ntwo\nthree\n")]);
+    f.open("a.rs");
+    f.command("f");
+    f.type_text("two");
+    f.press("escape");
+    f.press("ctrl-g");
+    f.type_text("3");
+    f.enter();
+    assert_eq!(f.selections(), std::slice::from_ref(&(8..8)));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn cmd_g_selects_the_next_match_after_find_is_closed(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "ab x ab x ab\n")]);
+    f.open("a.rs");
+    f.command("f");
+    f.type_text("ab");
+    f.press("escape");
+    f.command("g");
+    assert_eq!(f.selections(), std::slice::from_ref(&(5..7)));
+    f.command("shift-g");
+    assert_eq!(f.selections(), std::slice::from_ref(&(0..2)));
 }

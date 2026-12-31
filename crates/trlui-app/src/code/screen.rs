@@ -36,6 +36,7 @@ impl CodeScreen {
         super::tree_view::bind_keys(cx);
         super::editor::install(cx);
         super::quick_open::bind_keys(cx);
+        super::editor::bind_find_keys(cx);
         super::search_view::bind_keys(cx);
         let state = cx.new(|cx| CodeState::new(paths, source, cx));
         let view = {

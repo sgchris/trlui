@@ -48,6 +48,8 @@ actions!(
         NextMatch,
         PreviousMatch,
         CloseFind,
+        GoNextMatch,
+        GoPreviousMatch,
         AcceptOrNewLine,
         AcceptOrIndent
     ]
@@ -123,6 +125,22 @@ pub fn install(cx: &mut App) {
     // A `'` starts lifetimes in Rust and symbols in Scala.
     for language in ["rust", "scala"] {
         set_language_config(language, without_single_quotes(), cx);
+    }
+}
+
+/// The keys that walk the matches of find. Call after `quick_open::bind_keys`:
+/// these come before its `Ctrl+G` and hand it back while find is closed.
+pub fn bind_find_keys(cx: &mut App) {
+    let (next, previous) = if cfg!(target_os = "macos") {
+        ("cmd-g", "cmd-shift-g")
+    } else {
+        ("ctrl-g", "ctrl-shift-g")
+    };
+    for context in [TEXT_CONTEXT, FIND_CONTEXT] {
+        cx.bind_keys([
+            KeyBinding::new(next, GoNextMatch, Some(context)),
+            KeyBinding::new(previous, GoPreviousMatch, Some(context)),
+        ]);
     }
 }
 
@@ -204,6 +222,7 @@ pub fn view(
     let on = |state: &Entity<EditorState>| state.clone();
     let (comment, up, down, duplicate, delete) =
         (on(state), on(state), on(state), on(state), on(state));
+    let (go_next, go_previous) = (on(state), on(state));
     let (occurrence, copy, cut, next, previous, close, enter, tab) = (
         on(state),
         on(state),
@@ -281,6 +300,16 @@ pub fn view(
             previous.update(cx, |state, cx| {
                 state.previous_search_match(cx);
             });
+        })
+        .on_action(move |_: &GoNextMatch, _, cx| {
+            if !walk_matches(&go_next, true, cx) {
+                cx.propagate();
+            }
+        })
+        .on_action(move |_: &GoPreviousMatch, _, cx| {
+            if !walk_matches(&go_previous, false, cx) {
+                cx.propagate();
+            }
         })
         .on_action(move |_: &CloseFind, window, cx| {
             if !close_find(&close, window, cx) {
@@ -365,6 +394,27 @@ fn editor_style(colours: &Colours, cx: &App) -> InputEditorStyle {
                 .into_any_element()
         })),
     }
+}
+
+/// Show the next or previous match. With find closed, macOS selects it and
+/// elsewhere nothing happens. Says whether the key was used.
+fn walk_matches(state: &Entity<EditorState>, forwards: bool, cx: &mut App) -> bool {
+    state.update(cx, |state, cx| {
+        let open = state.search_session().open;
+        if !open && !cfg!(target_os = "macos") {
+            return false;
+        }
+        let shown = if forwards {
+            state.next_search_match(cx)
+        } else {
+            state.previous_search_match(cx)
+        };
+        // Without the box nothing marks the match, so select it.
+        if !open && let Some(range) = shown {
+            state.set_selected_range(range, cx);
+        }
+        true
+    })
 }
 
 /// Close find and stay with the match that was shown: the caret goes to it,
