@@ -206,6 +206,19 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The state a run of the app starts from: sessions left blank last time
+    /// are gone.
+    pub fn restore(paths: TrluiPaths, mut config: Config, cx: &mut Context<Self>) -> Self {
+        let dropped = registry::prune_blank_sessions(&mut config, |id| {
+            registry::has_transcript(&paths, id)
+        });
+        // An empty transcript file may be left of one.
+        for warning in registry::delete_transcripts(&paths, &dropped) {
+            tracing::warn!("{warning}");
+        }
+        Self::new(paths, config, cx)
+    }
+
     pub fn new(paths: TrluiPaths, config: Config, cx: &mut Context<Self>) -> Self {
         let defaults = config.defaults.clone();
         let probe = cx.background_spawn(async move {
@@ -899,19 +912,7 @@ impl AppState {
             s.refresh_branch(&pid, &wid, cx);
             s.validate_project(&pid, cx);
             if create_session {
-                let paths = s.paths.clone();
-                let reuse = registry::find_worktree(&s.config, &pid, &wid).and_then(|w| {
-                    registry::reusable_empty_session(w, |id| {
-                        paths
-                            .session_transcript_path(id)
-                            .metadata()
-                            .map(|m| m.len() > 0)
-                            .unwrap_or(false)
-                    })
-                });
-                if let Some(sid) = &reuse {
-                    s.update_config(cx, |c| registry::apply_last_settings(c, &pid, sid));
-                }
+                let reuse = s.reuse_blank_session(&pid, &wid, cx);
                 if let Some(sid) = reuse.or_else(|| s.create_session_record(&pid, &wid, cx)) {
                     s.select_session(sid.clone(), cx);
                     s.pending_composer_focus = Some(sid);
@@ -1446,7 +1447,26 @@ impl AppState {
         if self.quitting || self.is_project_missing(pid) || self.is_worktree_missing(pid, wid) {
             return None;
         }
-        self.create_session_record(pid, wid, cx)
+        self.reuse_blank_session(pid, wid, cx)
+            .or_else(|| self.create_session_record(pid, wid, cx))
+    }
+
+    /// The worktree's blank session, made ready as a new one would be.
+    fn reuse_blank_session(
+        &mut self,
+        pid: &ProjectId,
+        wid: &WorktreeId,
+        cx: &mut Context<Self>,
+    ) -> Option<SessionId> {
+        let worktree = registry::find_worktree(&self.config, pid, wid)?;
+        let id = registry::reusable_empty_session(worktree, |id| {
+            registry::has_transcript(&self.paths, id)
+        })?;
+        self.update_config(cx, |c| registry::apply_last_settings(c, pid, &id));
+        // As the newest one it is listed first and isn't archived away.
+        self.with_session(&id, cx, |s| s.updated_at = Utc::now());
+        self.set_worktree_expanded(pid, wid, true, cx);
+        Some(id)
     }
 
     pub fn select_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
@@ -2154,6 +2174,68 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn new_session_reuses_a_blank_one(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, pid, wid) = one_project(&dir, cx);
+        state.update(cx, |s, cx| {
+            let count = |s: &AppState| {
+                registry::find_worktree(&s.config, &pid, &wid).unwrap().sessions.len()
+            };
+            let first = s.new_session(&pid, &wid, cx).unwrap();
+            assert_eq!(s.new_session(&pid, &wid, cx).unwrap(), first);
+            assert_eq!(count(s), 1);
+
+            s.set_draft(&first, "half a thought".into(), cx);
+            let second = s.new_session(&pid, &wid, cx).unwrap();
+            assert_ne!(second, first);
+
+            // A prompt leaves a transcript.
+            let transcript = s.paths.session_transcript_path(&second);
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(transcript, "{}\n").unwrap();
+            assert_ne!(s.new_session(&pid, &wid, cx).unwrap(), second);
+            assert_eq!(count(s), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn starting_drops_blank_sessions(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut config = Config::default();
+        let res = trlui_core::git::OpenPathResolution {
+            main_path: repo.clone(),
+            matched_path: repo,
+            is_main: true,
+        };
+        let opened = registry::apply_open_path(&mut config, &res, registry::same_dir);
+        let (pid, wid) = (opened.project_id, opened.worktree_id);
+        let drafted = {
+            let mut s = registry::new_empty_session(Utc::now());
+            s.draft = "half a thought".into();
+            s
+        };
+        let blank = registry::new_empty_session(Utc::now());
+        let (kept, shown) = (drafted.id.clone(), blank.id.clone());
+        registry::find_worktree_mut(&mut config, &pid, &wid)
+            .unwrap()
+            .sessions
+            .extend([drafted, blank]);
+        config.workspace.selected = Some(SavedSelection::Session(shown));
+        let paths = TrluiPaths::from_base(dir.path().join(".trlui"));
+
+        let state = cx.new(|cx| AppState::restore(paths, config, cx));
+        state.update(cx, |s, _| {
+            let sessions = &registry::find_worktree(&s.config, &pid, &wid).unwrap().sessions;
+            let ids: Vec<_> = sessions.iter().map(|s| s.id.clone()).collect();
+            assert_eq!(ids, [kept]);
+            assert_eq!(s.active_view, ActiveView::Empty);
+        });
+    }
+
     /// One project whose main worktree is `<dir>/repo`.
     fn one_project(
         dir: &tempfile::TempDir,
@@ -2197,7 +2279,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (state, pid, wid) = one_project(&dir, cx);
         let add = |cx: &mut gpui::TestAppContext| {
-            let id = state.update(cx, |s, cx| s.new_session(&pid, &wid, cx).unwrap());
+            let id = state.update(cx, |s, cx| {
+                let id = s.new_session(&pid, &wid, cx).unwrap();
+                // Or the next New Session would reuse it.
+                s.set_draft(&id, "hi".into(), cx);
+                id
+            });
             cx.run_until_parked();
             // Later sessions get a later time.
             std::thread::sleep(Duration::from_millis(2));

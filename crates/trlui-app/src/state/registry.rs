@@ -170,16 +170,50 @@ pub fn sessions_to_archive(wt: &Worktree, keep: impl Fn(&SessionId) -> bool) -> 
         .collect()
 }
 
-/// First non-archived session that has never had a turn or a transcript.
+/// Nothing was ever typed or done in it, so it can be reused or dropped.
+pub fn is_blank(session: &Session, has_transcript: bool) -> bool {
+    !session.archived
+        && !has_transcript
+        && !session.claude_session_started
+        && !session.title_is_custom
+        && session.stats.turns == 0
+        && session.draft.trim().is_empty()
+}
+
+pub fn has_transcript(paths: &TrluiPaths, id: &SessionId) -> bool {
+    paths
+        .session_transcript_path(id)
+        .metadata()
+        .is_ok_and(|m| m.len() > 0)
+}
+
+/// Removes every blank session and returns their ids.
+pub fn prune_blank_sessions(
+    config: &mut Config,
+    has_transcript: impl Fn(&SessionId) -> bool,
+) -> Vec<SessionId> {
+    let mut dropped = Vec::new();
+    for worktree in config.projects.iter_mut().flat_map(|p| &mut p.worktrees) {
+        worktree.sessions.retain(|s| {
+            let blank = is_blank(s, has_transcript(&s.id));
+            if blank {
+                dropped.push(s.id.clone());
+            }
+            !blank
+        });
+    }
+    dropped
+}
+
+/// The oldest blank session of the worktree.
 pub fn reusable_empty_session(
     wt: &Worktree,
     has_transcript: impl Fn(&SessionId) -> bool,
 ) -> Option<SessionId> {
-    let mut sessions: Vec<&Session> = wt.sessions.iter().filter(|s| !s.archived).collect();
-    sessions.sort_by_key(|s| s.created_at);
-    sessions
-        .into_iter()
-        .find(|s| s.stats.turns == 0 && !has_transcript(&s.id))
+    wt.sessions
+        .iter()
+        .filter(|s| is_blank(s, has_transcript(&s.id)))
+        .min_by_key(|s| s.created_at)
         .map(|s| s.id.clone())
 }
 
@@ -471,6 +505,28 @@ mod tests {
         let link = d.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         assert!(same_dir(&link, &real));
+    }
+
+    #[test]
+    fn only_an_untouched_session_is_blank() {
+        let blank = session_at(0, 0, false);
+        assert!(is_blank(&blank, false));
+        assert!(!is_blank(&blank, true), "it has a transcript");
+        let touched: [fn(&mut Session); 5] = [
+            |s| s.stats.turns = 1,
+            |s| s.claude_session_started = true,
+            |s| s.draft = "half a thought".into(),
+            |s| s.title_is_custom = true,
+            |s| s.archived = true,
+        ];
+        for (i, touch) in touched.into_iter().enumerate() {
+            let mut s = blank.clone();
+            touch(&mut s);
+            assert!(!is_blank(&s, false), "case {i}");
+        }
+        let mut spaces = blank.clone();
+        spaces.draft = " \n".into();
+        assert!(is_blank(&spaces, false));
     }
 
     #[test]

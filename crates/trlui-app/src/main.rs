@@ -116,7 +116,7 @@ fn main() {
         };
         let saved_bounds = config.ui.window_bounds;
 
-        let app_state = cx.new(|cx| AppState::new(paths.clone(), config, cx));
+        let app_state = cx.new(|cx| AppState::restore(paths.clone(), config, cx));
         if let Some(backup) = recovered {
             app_state.update(cx, |s, cx| {
                 s.push_toast(

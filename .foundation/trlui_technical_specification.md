@@ -81,7 +81,7 @@ trlui/
 4. **Config:** load `~/.trlui/config.json` (§10). The sidebar renders immediately from config.
 5. **Environment resolution (background):** resolve the user's login environment (§3.3), then check Git and `claude` versions (§2.1). Git and Claude operations queue until this finishes. Terminals can start immediately and get the resolved environment once it is available.
 6. **Validation:** for each project and worktree, check it on disk (§4.4) and start `HEAD` watchers (§5.6).
-7. **Restore:** non-archived sessions appear in `Idle` with their cached transcripts available. No Claude processes start until the user sends a prompt. The selected view, target worktree, collapsed projects, unsent composer drafts and terminal rows come back as they were. Each terminal gets a new shell in the directory the old one was last in, or in the worktree if that directory is gone; scrollback and running commands are not restored. Terminals reopen once the login environment is resolved.
+7. **Restore:** blank sessions (§6.1) are removed. Non-archived sessions appear in `Idle` with their cached transcripts available. No Claude processes start until the user sends a prompt. The selected view, target worktree, collapsed projects, unsent composer drafts and terminal rows come back as they were. Each terminal gets a new shell in the directory the old one was last in, or in the worktree if that directory is gone; scrollback and running commands are not restored. Terminals reopen once the login environment is resolved.
 
 ### 3.3 Login Environment Resolution
 Apps launched by LaunchServices don't inherit the user's shell `PATH`, so `claude` (often in `~/.local/bin` or under a Node version manager), `git`, and the environment MCP servers need would be missing.
@@ -120,7 +120,7 @@ Input: a canonical `<target>` and a flag `create_session` (true for CLI `open_pa
 3. **Match:** find the record whose path is the same directory as `<toplevel>`. Compare with `same_file::is_same_file`, which uses device and inode identity and so handles symlinks, `/private` aliases, and case-insensitive file systems. If nothing matches (shouldn't happen), use the main worktree and log a warning.
 4. **Project:** find the project whose `root_path` is the same directory as the main worktree path (`is_same_file`). If there isn't one, register a new project: `name = folder_name(main_path)`, `root_path = main_path`, one worktree entry with `is_main: true`, `created_by_trlui: false`.
 5. **Worktree:** if the matched record is a linked worktree not yet in the project, attach it (`created_by_trlui: false`). Select it in the sidebar and expand the project.
-6. **Session (only if `create_session`):** if the worktree has a non-archived session with no messages yet, focus it. Otherwise create a new empty session (§6.1) and focus its composer.
+6. **Session (only if `create_session`):** if the worktree has a blank session (§6.1), focus it. Otherwise create a new empty session (§6.1) and focus its composer.
 
 Nested repositories and submodules work without special handling: `--show-toplevel` returns the innermost repository, and its worktree list begins with its own main worktree.
 
@@ -227,6 +227,7 @@ Branch names are not stored in config; they are read from Git:
 
 ### 6.1 Claude Session Lifecycle
 - **Create:** a UI-only record with `title = "New Session"`, a new `id` (`sess_` + ULID), a new `claude_session_id` (UUID v4), and `claude_session_started: false`. No process starts.
+- **Blank:** a session is blank while it is not archived or renamed and has no turn, transcript, started Claude session or draft. **New Session** reuses the worktree's blank session instead of creating another. Blank sessions are removed when the app starts.
 - **First prompt:** start the session's Claude process (§8.1). When the first prompt is sent, if `title_is_custom` is false, set the title from it: first non-empty line, markdown markers removed, whitespace collapsed, cut to 45 characters on a word boundary, with `…` added if cut.
 - **Process lifetime:** the process stays alive between turns. After `defaults.claude_idle_timeout_minutes` (default 30) with no turn running, Trlui closes its stdin so it exits cleanly. The next prompt starts a new process with `--resume`.
 - **Rename:** double-click or context menu **Rename**. Sets `title_is_custom: true`.
