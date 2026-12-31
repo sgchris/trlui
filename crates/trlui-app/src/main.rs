@@ -489,7 +489,7 @@ mod tests {
 
     /// Each `crate::ui::` use in the Database screen must name only shared helpers.
     fn only_shared_ui(text: &str) -> bool {
-        const SHARED: [&str; 9] = [
+        const SHARED: [&str; 10] = [
             "icon",
             "icon_button",
             "status_bar_shell",
@@ -499,6 +499,7 @@ mod tests {
             "composer",
             "message",
             "pickers",
+            "line_commands",
         ];
         text.split("crate::ui::").skip(1).all(|rest| {
             let names = match rest.strip_prefix('{') {
@@ -594,7 +595,13 @@ mod tests {
             assert!(!text.contains("crate::database"), "{name} uses the Database screen");
             // Shared by screens, so it may not lean on one of them.
             let shared = name.starts_with("agent/")
-                || ["ui/composer.rs", "ui/message.rs", "ui/pickers.rs"].contains(&name.as_str());
+                || [
+                    "ui/composer.rs",
+                    "ui/line_commands.rs",
+                    "ui/message.rs",
+                    "ui/pickers.rs",
+                ]
+                .contains(&name.as_str());
             if shared || name.starts_with("shell/") {
                 assert!(!text.contains("AppState"), "{name} uses AppState");
                 assert!(!text.contains("crate::state"), "{name} uses crate::state");
