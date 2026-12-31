@@ -151,11 +151,8 @@ impl SearchView {
                 shell
                     .child(icon(chevron, tokens::TEXT_MUTED).size(px(14.0)))
                     .child(icon(file_icon(path), tokens::TEXT_MUTED))
-                    .child(
-                        cut_text(("code-search-name", index), name_of(path))
-                            .flex_none()
-                            .max_w(px(160.0)),
-                    )
+                    // The folder takes only what the name leaves over.
+                    .child(cut_text(("code-search-name", index), name_of(path)))
                     .child(
                         cut_text(("code-search-folder", index), folder)
                             .flex_1()

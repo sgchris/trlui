@@ -7388,7 +7388,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-app"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7420,7 +7420,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-cli"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "nix",
  "serde_json",
@@ -7431,7 +7431,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-code"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "globset",
  "ignore",
@@ -7450,7 +7450,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-core"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "chrono",
  "deunicode",
@@ -7474,7 +7474,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-db"
-version = "0.25.2"
+version = "0.25.3"
 dependencies = [
  "chrono",
  "futures-util",

@@ -615,3 +615,34 @@ fn a_cut_line_being_replaced_is_told_in_full(cx: &mut TestAppContext) {
     f.draw();
     assert!(f.shows("cut-full"));
 }
+
+#[gpui::test]
+fn a_file_name_is_shown_whole_before_its_folder(cx: &mut TestAppContext) {
+    // A name wider than 160 px, in a folder too long for what it leaves over.
+    let path = "a/folder/deep/enough/to/need/cutting/every_time/component_settings_panel.rs";
+    let mut f = open(cx, &[(path, "old\n")]);
+    // Room for the name, but not for the folder too.
+    find(&mut f);
+    let edge = f.cx.debug_bounds("code-sidebar").expect("painted").right();
+    let from = point(edge, px(400.0));
+    let to = point(edge + px(180.0), px(400.0));
+    f.cx.simulate_mouse_move(from, None, Modifiers::default());
+    f.cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::default());
+    f.draw();
+    for x in [edge + px(60.0), to.x] {
+        f.cx.simulate_mouse_move(point(x, from.y), gpui::MouseButton::Left, Modifiers::default());
+        f.draw();
+    }
+    f.cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::default());
+    f.draw();
+    let row = f.cx.debug_bounds("code-search-row-0").expect("painted");
+    let hover = |f: &mut Fixture, x: gpui::Pixels| {
+        f.cx.simulate_mouse_move(point(x, row.center().y), None, Modifiers::default());
+        f.cx.executor().advance_clock(Duration::from_secs(1));
+        f.draw();
+        f.shows("cut-full")
+    };
+    assert!(row.size.width > px(380.0), "{:?}", row.size);
+    assert!(!hover(&mut f, row.left() + px(60.0)), "the name is cut");
+    assert!(hover(&mut f, row.right() - px(30.0)), "the folder gives way");
+}
