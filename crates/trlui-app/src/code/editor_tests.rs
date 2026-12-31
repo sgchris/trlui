@@ -863,3 +863,78 @@ fn the_text_keeps_clear_of_the_right_edge(cx: &mut TestAppContext) {
     // The component keeps 10 px of its own.
     assert_eq!(gap.round(), 10.0 + crate::theme::EDITOR_PAD_RIGHT);
 }
+
+/// 200 lines with `needle` on lines 120 and 160.
+fn needles() -> String {
+    (0..200)
+        .map(|n| match n {
+            120 | 160 => "let needle = 1;\n".to_string(),
+            _ => format!("line {n}\n"),
+        })
+        .collect()
+}
+
+fn line_of(f: &mut Fixture, offset: usize) -> usize {
+    f.text()[..offset].matches('\n').count()
+}
+
+fn rows_in_view(f: &mut Fixture) -> std::ops::Range<usize> {
+    let state = f.state();
+    f.cx.update(|_, cx| state.read(cx).visible_row_range().expect("painted"))
+}
+
+/// The find box open on `needle`, with the second match shown.
+fn find_needle(cx: &mut TestAppContext) -> Fixture<'_> {
+    let text = needles();
+    let mut f = open(cx, &[("a.rs", &text)]);
+    f.open("a.rs");
+    f.select(0..0);
+    f.command("f");
+    f.type_text("needle");
+    f.press("f3");
+    assert!(rows_in_view(&mut f).contains(&160), "{:?}", rows_in_view(&mut f));
+    f
+}
+
+#[gpui::test]
+fn escape_in_find_stays_on_the_shown_match(cx: &mut TestAppContext) {
+    let mut f = find_needle(cx);
+    let rows = rows_in_view(&mut f);
+    f.press("escape");
+    assert!(!f.search_open());
+    let selected = f.selections()[0].clone();
+    assert_eq!(&f.text()[selected.clone()], "needle");
+    assert_eq!(line_of(&mut f, selected.start), 160);
+    // Closing the box gives more rows; the first stays.
+    assert_eq!(rows_in_view(&mut f).start, rows.start, "the view stays put");
+    // The keys are the editor's again.
+    f.press("end");
+    f.type_text("!");
+    assert!(f.text().contains("let needle = 1;!"));
+}
+
+#[gpui::test]
+fn escape_in_the_text_closes_find_too(cx: &mut TestAppContext) {
+    let mut f = find_needle(cx);
+    let state = f.state();
+    f.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    f.draw();
+    // The caret was left far above, out of sight.
+    f.press("escape");
+    assert!(!f.search_open());
+    let selected = f.selections()[0].clone();
+    assert_eq!(line_of(&mut f, selected.start), 160);
+}
+
+#[gpui::test]
+fn escape_leaves_the_view_when_the_match_is_scrolled_away(cx: &mut TestAppContext) {
+    let mut f = find_needle(cx);
+    let state = f.state();
+    f.cx.update(|_, cx| state.update(cx, |s, cx| s.set_scroll_y_f64(0.0, cx)));
+    f.draw();
+    let rows = rows_in_view(&mut f);
+    f.press("escape");
+    assert!(!f.search_open());
+    assert_eq!(f.selections(), std::slice::from_ref(&(0..0)));
+    assert_eq!(rows_in_view(&mut f).start, rows.start);
+}

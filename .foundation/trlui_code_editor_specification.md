@@ -184,6 +184,7 @@ All apply only inside the Code tab.
 | `Ctrl+Space`, `Tab`, `Enter` | Show suggestions; accept |
 | `Mod+F`, `Mod+H` (macOS `Cmd+Alt+F`) | Find, replace in the file |
 | `F3`, `Shift+F3` | Next, previous match |
+| `Escape` with find open | Close it; the caret goes to the match shown, and the view stays |
 | `Mod+P` | Quick open |
 | `Ctrl+G` | Go to line (quick open with `:`) |
 | `Mod+Shift+F` | Find in files |

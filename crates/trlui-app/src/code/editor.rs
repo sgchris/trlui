@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, HighlightStyle, InteractiveElement as _,
+    App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, HighlightStyle,
+    InteractiveElement as _,
     IntoElement, KeyBinding, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
     actions, div, prelude::FluentBuilder as _, px,
 };
@@ -15,7 +16,7 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_component::input::language_config::LanguageConfig;
 use gpui_component::input::{
     AutoClosingPair, Editor, EditorState, Enter, FoldRange, HighlightStyleResolver, IndentInline,
-    InputEdit, InputHighlighter, Rope, ShowCompletions, SyntaxContext, TabSize,
+    InputEdit, InputHighlighter, Rope, RopeExt as _, ShowCompletions, SyntaxContext, TabSize,
     set_language_config,
 };
 use trlui_code::edit::{self, Edited, Indent, Sel};
@@ -46,6 +47,7 @@ actions!(
         CutLines,
         NextMatch,
         PreviousMatch,
+        CloseFind,
         AcceptOrNewLine,
         AcceptOrIndent
     ]
@@ -57,6 +59,8 @@ const CONTEXT: &str = "CodeEditor";
 const INPUT_CONTEXT: &str = "CodeEditor > Input";
 /// The text itself, not the fields of the find panel drawn over it.
 const TEXT_CONTEXT: &str = "CodeEditor > (Input && mode == editor)";
+/// Those fields.
+const FIND_CONTEXT: &str = "CodeEditor > SearchPanel > Input";
 /// The whole tab, and the places in it that take the focus: the keys for files.
 pub(super) const SCREEN_CONTEXTS: [&str; 5] = [
     "Code",
@@ -105,6 +109,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("ctrl-space", ShowCompletions, input),
         KeyBinding::new("f3", NextMatch, Some(CONTEXT)),
         KeyBinding::new("shift-f3", PreviousMatch, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseFind, input),
+        KeyBinding::new("escape", CloseFind, Some(FIND_CONTEXT)),
     ]);
     if mac {
         // The component's replace; its own key finds in files.
@@ -198,7 +204,8 @@ pub fn view(
     let on = |state: &Entity<EditorState>| state.clone();
     let (comment, up, down, duplicate, delete) =
         (on(state), on(state), on(state), on(state), on(state));
-    let (occurrence, copy, cut, next, previous, enter, tab) = (
+    let (occurrence, copy, cut, next, previous, close, enter, tab) = (
+        on(state),
         on(state),
         on(state),
         on(state),
@@ -274,6 +281,11 @@ pub fn view(
             previous.update(cx, |state, cx| {
                 state.previous_search_match(cx);
             });
+        })
+        .on_action(move |_: &CloseFind, window, cx| {
+            if !close_find(&close, window, cx) {
+                cx.propagate();
+            }
         })
         .on_action(move |_: &AcceptOrNewLine, window, cx| {
             if !accept(&enter, window, cx) {
@@ -353,6 +365,41 @@ fn editor_style(colours: &Colours, cx: &App) -> InputEditorStyle {
                 .into_any_element()
         })),
     }
+}
+
+/// Close find and stay with the match that was shown: the caret goes to it,
+/// unless it is scrolled away, or the keys are in the text and the caret is in
+/// sight there. Says whether find was open and had nothing to give way to.
+fn close_find(state: &Entity<EditorState>, window: &mut Window, cx: &mut App) -> bool {
+    let in_text = state.focus_handle(cx).is_focused(window);
+    state.update(cx, |state, cx| {
+        // Escape closes the suggestions and extra carets first.
+        if in_text && (state.completion_menu_state().open || state.selections().len() > 1) {
+            return false;
+        }
+        let search = state.search_session();
+        if !search.open {
+            return false;
+        }
+        let shown = search
+            .matcher
+            .current()
+            .and_then(|at| search.matcher.matched_ranges().get(at).cloned());
+        let rows = state.visible_row_range();
+        let in_sight = |offset: usize| {
+            let line = state.text().offset_to_position(offset).line as usize;
+            rows.as_ref().is_some_and(|rows| rows.contains(&line))
+        };
+        if let Some(range) = shown
+            && in_sight(range.start)
+            && !(in_text && in_sight(state.cursor()))
+        {
+            state.set_selected_range(range, cx);
+        }
+        state.close_search(cx);
+        state.focus(window, cx);
+        true
+    })
 }
 
 /// Take the highlighted suggestion, if the list is open.
