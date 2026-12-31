@@ -116,7 +116,7 @@ This is a structure inside the app, not a plugin system. Tabs can't be added, re
 │ 2                                                                 │
 │ 3  SELECT id, name FROM customers                                 │
 ├═══════════════════════════════════════════════════════════════════┤
-│ [Table|JSON]  First 500 rows · 42 ms                   [Download] │
+│ [Table|JSON]  First 500 rows · 42 ms                      [⧉] [⤓] │
 ├───────────────────────────────────────────────┬───────────────────┤
 │ id │ name      │ created_at                    ║ name          [×] │
 │  1 │ Ada       │ 2026-01-02 10:00              ║ Ada               │
@@ -444,7 +444,7 @@ Only the current query's tokens are used, including those after the caret, so `S
 ## 8. Results
 
 ### 8.1 Results bar
-From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per tab for this run), the outcome text. On the right: **Download**.
+From the left: a **Table | JSON** switch (Table is the default, and the choice is kept per tab for this run), the outcome text. On the right: the **Copy** and **Download** icon buttons.
 
 ### 8.2 Table view
 - `gpui-component`'s `DataTable` with virtual rows and columns, a fixed header and a row-number column that isn't part of the data.
@@ -493,6 +493,8 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 - The view shows at most 5 MB, cut at a whole record, with a notice. A first record larger than that isn't shown, and the notice says so. Download isn't affected.
 
 ### 8.5 Download
+
+**Copy** puts the rows on the clipboard in the format Download would save: CSV in the Table view, JSON in the JSON view. It takes every row the app holds, spooled ones too; when the result has more, it says how many it copied. Above 50 MB of text it copies nothing and says to download.
 - **Table view saves CSV; JSON view saves JSON.** A save dialog suggests `<connection>-<YYYYMMDD-HHMMSS>.csv` or `.json`.
 - **The file always has every row of the result**, not only the 500 shown:
   - Nothing was cut: written from memory.

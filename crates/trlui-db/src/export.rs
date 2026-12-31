@@ -208,6 +208,72 @@ pub fn write_result(result: &ResultSet, sink: &mut dyn RowSink) -> io::Result<u6
     Ok(written)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextFormat {
+    Csv,
+    Json,
+}
+
+/// A whole result as text, for the clipboard.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub text: String,
+    pub rows: u64,
+    /// The result has more rows than are held.
+    pub partial: bool,
+}
+
+/// Keeps what is written, up to `limit` bytes.
+struct Capped {
+    out: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit - self.out.len() {
+            return Err(io::Error::other("too large to copy"));
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Every held row of a result in the format of a download. Fails above `limit`
+/// bytes.
+pub fn copy_result(result: &ResultSet, format: TextFormat, limit: usize) -> io::Result<Copied> {
+    let mut held = Capped {
+        out: Vec::new(),
+        limit,
+    };
+    let partial = matches!(result.rest, Rest::More | Rest::Lost { .. });
+    let mut sink: Box<dyn RowSink + '_> = match format {
+        TextFormat::Csv => Box::new(CsvSink::new(&mut held)),
+        TextFormat::Json => Box::new(JsonSink::new(&mut held)),
+    };
+    let rows = if partial {
+        sink.begin(&result.columns)?;
+        for row in &result.rows {
+            sink.row(row)?;
+        }
+        sink.end()?;
+        result.rows.len() as u64
+    } else {
+        write_result(result, sink.as_mut())?
+    };
+    drop(sink);
+    let text = String::from_utf8(held.out).map_err(io::Error::other)?;
+    Ok(Copied {
+        text,
+        rows,
+        partial,
+    })
+}
+
 /// Tab-separated text for the clipboard.
 pub fn tsv(columns: Option<&[Column]>, rows: &[&[Cell]]) -> String {
     fn field(text: String) -> String {
@@ -343,6 +409,29 @@ mod tests {
             assert!(write_result(&r, &mut CsvSink::new(&mut out)).is_err());
             assert!(out.is_empty());
         }
+    }
+
+    #[test]
+    fn a_copy_has_every_row_that_is_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = RowCollector::new(false, tmp.path().to_path_buf()).with_limits(2, 1000);
+        for i in 0..3 {
+            c.push(vec![Cell::Number(i.to_string())]);
+        }
+        let (rows, rest, _) = c.finish();
+        let spooled = result(&["n"], rows, rest);
+        let copied = copy_result(&spooled, TextFormat::Csv, 1000).unwrap();
+        assert_eq!(copied.text, "n\r\n0\r\n1\r\n2\r\n");
+        assert_eq!((copied.rows, copied.partial), (3, false));
+        let copied = copy_result(&spooled, TextFormat::Json, 1000).unwrap();
+        assert_eq!(copied.text, json(&spooled));
+
+        let cut = result(&["n"], vec![vec![Cell::Null]], Rest::More);
+        let copied = copy_result(&cut, TextFormat::Csv, 1000).unwrap();
+        assert_eq!(copied.text, "n\r\n\r\n");
+        assert_eq!((copied.rows, copied.partial), (1, true));
+
+        assert!(copy_result(&spooled, TextFormat::Csv, 5).is_err());
     }
 
     #[test]

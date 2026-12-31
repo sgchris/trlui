@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div, px,
 };
 use chrono::Local;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -14,6 +14,8 @@ use gpui_component::input::{Editor, EditorState};
 use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_component::table::TableState;
 use gpui_component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit_assets::IconName;
+use trlui_db::export::{TextFormat, copy_result};
 use trlui_db::model::{DbError, Outcome, RunReport};
 use trlui_db::sql::variables::SourceMap;
 use trlui_db::store::DbUi;
@@ -29,10 +31,12 @@ use super::state::DbState;
 use super::value_panel::{
     CloseValue, GRID_MIN_WIDTH, MIN_WIDTH as PANEL_MIN_WIDTH, ValuePanel, panel_width,
 };
-use crate::ui::cut_text;
+use crate::ui::{cut_text, icon_button};
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
 
 const BAR_HEIGHT: f32 = 32.0;
+/// The most text put on the clipboard.
+const COPY_LIMIT: usize = 50 * 1024 * 1024;
 
 pub enum ResultsEvent {
     /// Put the editor's caret at this byte.
@@ -67,6 +71,8 @@ pub struct ResultsView {
     split: Entity<ResizableState>,
     /// The width the split was laid out for.
     split_width: f32,
+    /// The copy being built, if any.
+    copying: Option<Task<()>>,
     _observe: Subscription,
 }
 
@@ -116,6 +122,7 @@ impl ResultsView {
             db: None,
             split,
             split_width: 0.0,
+            copying: None,
             _observe: observe,
         }
     }
@@ -232,8 +239,8 @@ impl ResultsView {
             .into_any_element()
     }
 
-    /// The button that saves every row, or the one that stops saving.
-    fn download(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The buttons that copy and save the rows, or the one that stops saving.
+    fn actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.read(cx);
         if session.export_in_flight() {
             return Button::new("cancel-download")
@@ -252,24 +259,70 @@ impl ResultsView {
         };
         let busy = !matches!(session.activity(), Activity::Idle);
         let (disabled, tooltip) = match export_plan(set) {
-            ExportPlan::FromMemory => (false, None),
+            ExportPlan::FromMemory => (false, "Download".to_string()),
             ExportPlan::RunAgain => (
                 busy,
-                Some("Runs the query again to save every row".to_string()),
+                "Download. Runs the query again to save every row".to_string(),
             ),
-            ExportPlan::Unavailable(reason) => (true, Some(reason)),
+            ExportPlan::Unavailable(reason) => (true, reason),
         };
-        div()
-            .debug_selector(|| "download".into())
-            .child(
-                Button::new("download")
-                    .small()
-                    .label("Download")
-                    .disabled(disabled)
-                    .when_some(tooltip, |button, tooltip| button.tooltip(tooltip))
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
-            )
+        let copy = div().debug_selector(|| "copy".into()).child(
+            icon_button("copy", IconName::Copy)
+                .tooltip("Copy rows")
+                .on_click(cx.listener(|this, _, window, cx| this.copy_rows(window, cx))),
+        );
+        let download = div().debug_selector(|| "download".into()).child(
+            icon_button("download", IconName::Download)
+                .disabled(disabled)
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+        );
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .child(copy)
+            .child(download)
             .into_any_element()
+    }
+
+    /// Put the rows on the clipboard, in the format of the view.
+    fn copy_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(report) = self.session.read(cx).report() else {
+            return;
+        };
+        let format = match self.session.read(cx).mode() {
+            ResultMode::Table => TextFormat::Csv,
+            ResultMode::Json => TextFormat::Json,
+        };
+        let copied = cx.background_spawn(async move {
+            match &report.outcome {
+                Outcome::Rows(set) => Some(copy_result(set, format, COPY_LIMIT)),
+                _ => None,
+            }
+        });
+        // A newer copy replaces one still being built.
+        self.copying = Some(cx.spawn_in(window, async move |_, cx| {
+            let Some(copied) = copied.await else {
+                return;
+            };
+            cx.update(|window, cx| match copied {
+                Ok(copied) => {
+                    let rows = grouped(copied.rows);
+                    let said = if copied.partial {
+                        format!("Copied the first {rows} rows. Download saves all rows.")
+                    } else {
+                        format!("Copied {rows} rows")
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.text));
+                    window.push_notification(Notification::success(said), cx);
+                }
+                Err(e) => {
+                    let said = format!("Couldn't copy the rows: {e}. Download saves all rows.");
+                    window.push_notification(Notification::error(said).autohide(false), cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Ask where to save, in the format of the view, then save.
@@ -485,7 +538,7 @@ impl ResultsView {
             .child(self.switch(mode, cx))
             .child(cut_text("results-status", text))
             .child(div().flex_1())
-            .child(self.download(cx))
+            .child(self.actions(cx))
             .into_any_element()
     }
 
@@ -861,6 +914,25 @@ mod tests {
         assert_eq!(csv, "a,b\r\n1,x\r\n2,y\r\n3,z\r\n");
         let json = std::fs::read_to_string(dir.path().join("out.json")).unwrap();
         assert!(json.starts_with("[\n  {\n    \"a\": 1"), "{json}");
+    }
+
+    #[gpui::test]
+    fn the_copy_button_copies_in_the_format_of_the_view(cx: &mut TestAppContext) {
+        let mut g = grid(cx, SELECT);
+        let none = gpui::Modifiers::default();
+        for (view, start) in [
+            ("view-table", "a,b\r\n1,x\r\n2,y\r\n3,z\r\n"),
+            ("view-json", "[\n  {\n    \"a\": 1"),
+        ] {
+            g.click(view, none);
+            g.click("copy", none);
+            let started = Instant::now();
+            while !g.copied().starts_with(start) {
+                g.draw();
+                assert!(started.elapsed() < Duration::from_secs(5), "{view}: {:?}", g.copied());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
     }
 
     const COPY: &str = if cfg!(target_os = "macos") {
