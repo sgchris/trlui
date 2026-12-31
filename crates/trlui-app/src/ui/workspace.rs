@@ -13,7 +13,9 @@ use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{WindowExt as _, h_flex, v_flex};
 
-use crate::actions::{AddProject, NewSession, NewTerminal, StopTurn, ToggleSidebar};
+use crate::actions::{
+    AddProject, NewSession, NewTerminal, SearchThreads, StopTurn, ToggleSidebar,
+};
 use crate::layout::{HANDLE_HIT, HANDLE_VISIBLE, MAIN_MIN, clamp_sidebar_width};
 use crate::state::{ActiveView, AppState, ToolchainState};
 use crate::theme::{color, tokens};
@@ -101,6 +103,19 @@ impl WorkspaceView {
                 s.new_terminal(&pid, &wid, cx);
             }
         });
+    }
+
+    fn search_threads(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_state
+            .update(cx, |s, cx| s.set_sidebar_visible(true, cx));
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.open_search(window, cx));
+    }
+
+    /// The chat view of `id`, if it was shown.
+    #[cfg(test)]
+    pub fn chat(&self, id: &SessionId) -> Option<Entity<ChatView>> {
+        self.chat_views.get(id).cloned()
     }
 
     fn drain_toasts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -349,6 +364,9 @@ impl Render for WorkspaceView {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.finish_drag(cx)),
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &SearchThreads, window, cx| {
+                this.search_threads(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &AddProject, _, cx| {
                 this.app_state.update(cx, |s, cx| s.add_project_via_picker(cx));
             }))

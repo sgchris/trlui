@@ -1,5 +1,6 @@
 //! Display transcript records (`sessions/<id>.jsonl`, Spec §10.2).
 
+pub mod search;
 pub mod store;
 
 use chrono::{DateTime, Utc};

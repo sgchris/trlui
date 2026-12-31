@@ -2,6 +2,8 @@ pub mod banner;
 pub mod modals;
 pub mod sessions_screen;
 pub mod sidebar;
+#[cfg(test)]
+mod thread_search_tests;
 pub mod workspace;
 
 use gpui::{

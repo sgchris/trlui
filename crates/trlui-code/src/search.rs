@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkState;
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use smol::channel::Sender;
+use trlui_core::text_pattern;
 
 use crate::file::{self, SaveError, Stamp};
 use crate::index;
@@ -154,26 +155,8 @@ impl Matcher {
         if o.text.contains('\n') || (o.regex && wants_line_break(&o.text)) {
             return Err("A line break can't be searched for".into());
         }
-        let mut pattern = if o.regex {
-            o.text.clone()
-        } else {
-            regex::escape(&o.text)
-        };
-        if o.word {
-            pattern = format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}");
-        }
         let ask_whole = !(o.regex && (o.text.contains(r"\A") || o.text.contains(r"\z")));
-        let pattern = RegexBuilder::new(&pattern)
-            .case_insensitive(!o.case)
-            .multi_line(true)
-            .crlf(true)
-            .build()
-            .map_err(|e| {
-                // The last line says what is wrong; the others draw where.
-                let text = e.to_string();
-                let last = text.lines().last().unwrap_or_default();
-                last.trim_start_matches("error: ").to_string()
-            })?;
+        let pattern = text_pattern::pattern(&o.text, o.case, o.word, o.regex)?;
         Ok(Self {
             pattern,
             groups: o.regex,

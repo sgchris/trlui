@@ -9,6 +9,11 @@ use trlui_core::transcript::DividerKind;
 use crate::theme::{CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, color, tokens};
 
 pub fn user_block(text: &str) -> impl IntoElement {
+    user_frame().child(Label::new(text.to_string()).selectable(true))
+}
+
+/// The grey block around a prompt.
+pub fn user_frame() -> gpui::Div {
     div()
         .w_full()
         .bg(color(tokens::USER_MESSAGE_BG))
@@ -17,7 +22,6 @@ pub fn user_block(text: &str) -> impl IntoElement {
         .py(px(10.0))
         .text_size(px(CHAT_FONT_SIZE))
         .line_height(px(CHAT_LINE_HEIGHT))
-        .child(Label::new(text.to_string()).selectable(true))
 }
 
 pub fn assistant_block(message_id: &str, text: &str) -> impl IntoElement {

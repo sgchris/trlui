@@ -5,6 +5,7 @@ mod error_card;
 pub mod format;
 mod message_block;
 mod prompt_card;
+mod reveal;
 mod session_state;
 mod settings_bar;
 mod status_bar;
@@ -47,6 +48,8 @@ pub struct ChatView {
     prompt_forms: HashMap<String, PromptForm>,
     composer: Composer,
     copied_until: Option<Instant>,
+    /// The search match this thread shows.
+    found: Option<reveal::Found>,
     _subs: Vec<Subscription>,
 }
 
@@ -70,9 +73,12 @@ impl ChatView {
                 _ => {}
             }
         });
-        let observe_app = cx.observe(&app_state, |_, _, cx| cx.notify());
+        let observe_app = cx.observe(&app_state, |this, _, cx| {
+            this.follow_highlight(cx);
+            cx.notify();
+        });
         let observe_session = cx.observe(&session, |_, _, cx| cx.notify());
-        Self {
+        let mut view = Self {
             session_id,
             app_state,
             session,
@@ -81,8 +87,11 @@ impl ChatView {
             prompt_forms: HashMap::new(),
             composer,
             copied_until: None,
+            found: None,
             _subs: vec![session_sub, observe_app, observe_session],
-        }
+        };
+        view.follow_highlight(cx);
+        view
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
@@ -93,6 +102,10 @@ impl ChatView {
     fn on_list_change(&mut self, change: ListChange, cx: &mut Context<Self>) {
         let len = self.session.read(cx).model().items.len();
         transcript::apply_list_change(&self.scroller, &change, len, cx);
+        // A loaded transcript may hold the row that was waited for.
+        if matches!(change, ListChange::Reset) {
+            self.locate_found(cx);
+        }
         // A read joining or finishing changes what the whole group draws.
         let changed = match change {
             ListChange::Appended(n) => len.saturating_sub(n)..len,

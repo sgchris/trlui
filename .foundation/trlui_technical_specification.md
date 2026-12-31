@@ -32,7 +32,8 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
 | Database Drivers | `sqlx` **0.9.1** (`runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres`) | `trlui-db` only. SQLite is bundled. |
 | Database Helpers | `futures-util` **0.3**, `url` **2** | Row streams; pasted `postgres://` URLs. |
-| Code Tab | `ignore` **0.4.35**, `globset` **0.4.22**, `regex` **1.13.2**, `trash` **5.4.2** | `trlui-code` only: walking and searching a worktree; the recycle bin. `gpui-component` is built with its `tree-sitter-*` grammars. |
+| Code Tab | `ignore` **0.4.35**, `globset` **0.4.22**, `trash` **5.4.2** | `trlui-code` only: walking and searching a worktree; the recycle bin. `gpui-component` is built with its `tree-sitter-*` grammars. |
+| Search | `regex` **1.13.2** | `trlui-core` and `trlui-code`: the patterns of thread search and find in files. |
 | Terminal Engine | `alacritty_terminal` **0.26.0** | PTY spawn (`alacritty_terminal::tty`), PTY I/O event loop, VT parser, and cell grid. Same approach as Zed. |
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
 | Fuzzy Matching | `nucleo-matcher` **0.3.1** | Fuzzy filter in the "Attach Existing Worktree" modal. |
@@ -325,6 +326,11 @@ The composer is not resizable by hand; it sizes itself to its text (§7.4). `ui.
 - **Archived row:** `▸ Archived (N)` appears only when N ≥ 1. It is muted and collapsible, and its expanded state persists as `show_archived`. Expanded rows have **Unarchive** and **Delete Permanently** actions.
 - **Visual structure:** a branch rail runs from each worktree down through its items. A session's node on the rail is its status (§6.2); a `Waiting` session also shows an amber **Reply** label. Rows have rounded hover and selection backgrounds. "Add Project" is a `+` button in the sidebar header.
 - **Selection:** clicking a session or terminal shows it in the main panel. Clicking a worktree node selects that worktree as the target for `Cmd+N` and `Cmd+T`, without changing the main panel.
+- **Thread search:** a search button left of **Add project** (or `Cmd+Shift+F`) replaces the tree with a search of every session of every project, archived ones included. It looks through titles, the user's prompts and Claude's top-level replies, not tool calls or their output.
+  - The input has **Match case**, **Whole word** and **Regex** switches. Without Regex, the text as typed matches first; then every word, in any order, in the same message; then the same with one typo (a letter added, left out, changed or swapped) in words of 4 or more letters. A typo at the start of a longer word counts from 6 letters. Whole word and Match case ask for the words as typed. Newest threads first within each group.
+  - A thread is a row with its title, project, branch and date, followed by at most 20 matching lines, matches marked. `Up`, `Down` and `Enter` choose and open; `Escape` or the search button returns to the tree.
+  - Opening a line shows the thread with the match marked and in the middle of the transcript. The mark stays until the query changes or the search closes. A thread's own row just opens it.
+  - Transcripts are read in the background when the search opens, and again only when a file has changed.
 
 ### 7.4 Main Panel: Claude Chat View
 The panel has a header with the session title, the session state and the live branch. The state reads **Not working** (no turn yet), **Working…**, **Waiting for you**, **Done** (the last turn finished), **Stopped** (interrupted) or **Failed**. Transcript and composer sit in a centered column at most 760 px wide. With nothing selected, the panel offers **Add project** and, when there is a target worktree, **New session**.
@@ -379,6 +385,7 @@ The panel has a header with the session title, the session state and the live br
 | `Cmd+N` | New Claude session in the target worktree (the selected item's worktree, or the selected worktree node). Disabled when there is no target. |
 | `Cmd+T` | New terminal in the target worktree. |
 | `Cmd+B` | Toggle the sidebar. |
+| `Cmd+Shift+F` | AI Sessions: search all threads (§7.3). |
 | `Cmd+.` | Stop the running Claude turn (Database tab: the running query). |
 | `Cmd+1`, `Cmd+2`, … | Switch tabs, in the order shown. |
 | `Cmd+Enter` | Database tab: run the query at the caret. |

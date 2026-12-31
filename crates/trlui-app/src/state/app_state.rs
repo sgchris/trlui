@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
+use trlui_core::transcript::search::{At, Query};
 use trlui_core::TrluiPaths;
 use trlui_core::claude::{ModelInfo, StopBudgets, fetch_models};
 use trlui_core::claude::hints::claude_tool_message;
@@ -158,6 +159,27 @@ fn launch_settings(
 
 pub const DEFAULT_MODEL: &str = "default";
 
+/// A thread, as the search sees it.
+#[derive(Debug, Clone)]
+pub struct ThreadInfo {
+    pub id: SessionId,
+    pub title: String,
+    pub project: String,
+    pub worktree: WorktreeId,
+    pub updated_at: DateTime<Utc>,
+    pub transcript: PathBuf,
+}
+
+/// The match the search asks the chat to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Highlight {
+    pub session: SessionId,
+    pub at: At,
+    pub query: Query,
+    /// Goes up with every request, so that asking again scrolls again.
+    pub serial: u64,
+}
+
 pub struct AppState {
     paths: TrluiPaths,
     config: Config,
@@ -177,6 +199,8 @@ pub struct AppState {
     collapsed: HashSet<ProjectId>,
     watchers: HeadWatcherManager,
     pending_composer_focus: Option<SessionId>,
+    highlight: Option<Highlight>,
+    highlight_serial: u64,
     sessions: HashMap<SessionId, (Entity<SessionEntity>, Subscription)>,
     statuses: HashMap<SessionId, Status>,
     terminals: Vec<TerminalRecord>,
@@ -278,6 +302,8 @@ impl AppState {
             collapsed: saved.collapsed.into_iter().collect(),
             watchers,
             pending_composer_focus: restored_session,
+            highlight: None,
+            highlight_serial: 0,
             sessions: HashMap::new(),
             statuses: HashMap::new(),
             terminals: Vec::new(),
@@ -1456,6 +1482,51 @@ impl AppState {
                 f(s);
             }
         });
+    }
+
+    // ---- Search ------------------------------------------------------------------
+
+    /// Every session of every project, archived ones too.
+    pub fn threads(&self) -> Vec<ThreadInfo> {
+        let mut threads = Vec::new();
+        for project in &self.config.projects {
+            for worktree in &project.worktrees {
+                for session in &worktree.sessions {
+                    threads.push(ThreadInfo {
+                        id: session.id.clone(),
+                        title: session.title.clone(),
+                        project: project.name.clone(),
+                        worktree: worktree.id.clone(),
+                        updated_at: session.updated_at,
+                        transcript: self.paths.session_transcript_path(&session.id),
+                    });
+                }
+            }
+        }
+        threads
+    }
+
+    /// Open a thread and have its chat show the match, if it is in a message.
+    pub fn open_match(&mut self, id: SessionId, at: At, query: Query, cx: &mut Context<Self>) {
+        self.highlight_serial += 1;
+        self.highlight = (at != At::Title).then(|| Highlight {
+            session: id.clone(),
+            at,
+            query,
+            serial: self.highlight_serial,
+        });
+        self.select_session(id, cx);
+        cx.notify();
+    }
+
+    pub fn highlight(&self) -> Option<&Highlight> {
+        self.highlight.as_ref()
+    }
+
+    pub fn clear_highlight(&mut self, cx: &mut Context<Self>) {
+        if self.highlight.take().is_some() {
+            cx.notify();
+        }
     }
 
     // ---- Session entities --------------------------------------------------------

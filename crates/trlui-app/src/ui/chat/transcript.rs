@@ -51,6 +51,9 @@ pub(super) fn render_row(
     let Some(item) = item else {
         return div().into_any_element();
     };
+    if let Some(found) = view.render_found(ix, &item, cx) {
+        return row(found, 16.0);
+    }
     if matches!(&item, Item::Assistant { text, .. } if text.is_empty()) {
         return div().into_any_element();
     }

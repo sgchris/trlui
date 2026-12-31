@@ -78,6 +78,7 @@ fn main() {
         gpui_component::init(cx);
         theme::apply(cx);
         ui::sidebar::bind_keys(cx);
+        ui::sidebar::search::bind_keys(cx);
         actions::bind_keys(cx);
         shell::bind_keys(cx);
         database::editor::bind_keys(cx);

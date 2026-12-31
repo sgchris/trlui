@@ -2,23 +2,25 @@
 
 mod item_row;
 mod project_row;
+pub mod search;
 mod worktree_row;
 
 pub(crate) use item_row::status_node;
 
 use gpui_kit_assets::IconName;
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     actions, div, px,
 };
 use gpui_component::input::InputState;
-use gpui_component::{Disableable as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, Selectable as _, h_flex, v_flex};
 use trlui_core::config::{Config, Project, Session, Worktree};
 use trlui_core::git::LiveBranch;
 use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 
 use project_row::DraggedProject;
+use search::{ThreadSearch, ThreadSearchEvent};
 
 use crate::state::registry::project_move;
 use crate::state::{AppState, TerminalRowId, TerminalSummary};
@@ -161,6 +163,8 @@ pub struct SidebarView {
     pub(crate) renaming: Option<Renaming>,
     /// The dragged project and the gap between projects under the pointer.
     drop_at: Option<(ProjectId, usize)>,
+    /// The thread search, shown in place of the tree.
+    search: Option<(Entity<ThreadSearch>, Subscription)>,
     _observe: Subscription,
 }
 
@@ -173,8 +177,33 @@ impl SidebarView {
             focused_row: None,
             renaming: None,
             drop_at: None,
+            search: None,
             _observe: observe,
         }
+    }
+
+    /// Show the thread search and give it the keys.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            let state = self.app_state.clone();
+            let view = cx.new(|cx| ThreadSearch::new(state, window, cx));
+            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                let ThreadSearchEvent::Close = event;
+                this.close_search(window, cx);
+            });
+            self.search = Some((view, events));
+        }
+        if let Some((view, _)) = &self.search {
+            view.update(cx, |view, cx| view.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = None;
+        self.app_state.update(cx, |s, cx| s.clear_highlight(cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn rows(&self, cx: &App) -> Vec<RowKey> {
@@ -365,11 +394,35 @@ impl Render for SidebarView {
                     .child("Projects"),
             )
             .child(
-                icon_button("add-project", IconName::FolderPlus)
-                    .tooltip("Add project")
-                    .disabled(!git_ok)
-                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.add_project_via_picker(cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        icon_button("thread-search-open", IconName::Search)
+                            .debug_selector(|| "thread-search-open".into())
+                            .tooltip("Search threads")
+                            .selected(self.search.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.search {
+                                    Some(_) => this.close_search(window, cx),
+                                    None => this.open_search(window, cx),
+                                }
+                            })),
+                    )
+                    .child(
+                        icon_button("add-project", IconName::FolderPlus)
+                            .tooltip("Add project")
+                            .disabled(!git_ok)
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| s.add_project_via_picker(cx))
+                            }),
+                    ),
             );
+        if let Some((search, _)) = &self.search {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(div().flex_1().min_h_0().child(search.clone()));
+        }
         v_flex()
             .size_full()
             .key_context(CONTEXT)
@@ -412,7 +465,7 @@ mod tests {
     use super::*;
     use crate::actions::OpenInCode;
     use chrono::{Duration, Utc};
-    use gpui::{AppContext as _, Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use trlui_core::config::Worktree;
 
     fn wt(is_main: bool) -> Worktree {
