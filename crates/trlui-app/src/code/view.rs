@@ -19,6 +19,7 @@ use super::file_tabs::{FileTabs, FileTabsEvent};
 use super::quick_open::{GoToLine, OpenQuick, QuickOpen};
 use super::search_view::{FindInFiles, NextResult, PreviousResult, SearchView, SearchViewEvent};
 use super::state::{CodeEvent, CodeState};
+use super::themes;
 use super::top_bar::TopBar;
 use super::tree_view::{TreeEvent, TreeView};
 use crate::theme::{color, tokens};
@@ -308,12 +309,13 @@ impl CodeView {
             return no_file();
         };
         let size = self.state.read(cx).font_size();
+        let colours = themes::colours(self.state.read(cx).theme());
         let doc = entity.read(cx);
         match (&doc.content, doc.editor()) {
             (Content::Failed(problem), _) => unreadable(problem.clone(), doc.path()),
             (_, Some(state)) => div()
                 .size_full()
-                .child(editor::view(state, doc.language, size))
+                .child(editor::view(state, doc.language, size, colours))
                 .children(
                     (doc.anchor.is_some() || doc.center.is_some())
                         .then(|| after_drawing(&self.documents, &entity)),

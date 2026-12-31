@@ -6,9 +6,12 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, Entity, HighlightStyle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, SharedString, Styled as _, Window, actions, div,
-    px,
+    IntoElement, KeyBinding, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
+use gpui_base::input::{DiagnosticColors, InputEditorStyle};
+use gpui_component::button::{Button, ButtonRounded, ButtonVariants as _};
+use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_component::input::language_config::LanguageConfig;
 use gpui_component::input::{
     AutoClosingPair, Editor, EditorState, Enter, FoldRange, HighlightStyleResolver, IndentInline,
@@ -20,7 +23,9 @@ use trlui_code::language::Language;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
 
+use super::themes::Colours;
 use crate::theme::EDITOR_PAD_RIGHT;
+use gpui_kit_assets::IconName;
 
 actions!(
     code_editor,
@@ -188,6 +193,7 @@ pub fn view(
     state: &Entity<EditorState>,
     language: &'static Language,
     font_size: f32,
+    colours: Option<&'static Colours>,
 ) -> impl IntoElement + use<> {
     let on = |state: &Entity<EditorState>| state.clone();
     let (comment, up, down, duplicate, delete) =
@@ -206,6 +212,10 @@ pub fn view(
         .min_h(px(0.0))
         // Around the component: its own paddings are set anew at every drawing.
         .pr(px(EDITOR_PAD_RIGHT))
+        .when_some(
+            colours.and_then(|c| c.highlight.style.editor_background),
+            |view, background| view.bg(background),
+        )
         .debug_selector(|| "code-editor".into())
         .key_context(CONTEXT)
         .on_action(move |_: &ToggleComment, window, cx| {
@@ -282,6 +292,67 @@ pub fn view(
                 .h_full()
                 .text_size(px(font_size)),
         )
+        .children(colours.map(|colours| Recolour {
+            state: state.clone(),
+            colours,
+        }))
+}
+
+/// Gives one editor the colours of its theme. The component colours every
+/// editor from the app's theme while it is rendered, so this is rendered right
+/// after it and has the last word.
+#[derive(IntoElement)]
+struct Recolour {
+    state: Entity<EditorState>,
+    colours: &'static Colours,
+}
+
+impl RenderOnce for Recolour {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = editor_style(self.colours, cx);
+        self.state
+            .update(cx, |state, _| state.set_editor_style(style));
+        div().absolute().size_0()
+    }
+}
+
+fn editor_style(colours: &Colours, cx: &App) -> InputEditorStyle {
+    let theme = &colours.highlight.style;
+    let app = cx.theme();
+    let foreground = theme.editor_foreground.unwrap_or(app.foreground);
+    InputEditorStyle {
+        foreground,
+        muted_foreground: theme.editor_line_number.unwrap_or(app.muted_foreground),
+        background: theme.editor_background.unwrap_or(app.background),
+        border: colours.guide,
+        selection: colours.selection,
+        caret: colours.caret,
+        diagnostics: DiagnosticColors {
+            error: theme.status.error(cx),
+            warning: theme.status.warning(cx),
+            info: theme.status.info(cx),
+            hint: theme.status.hint(cx),
+        },
+        highlight_styles: colours.highlight.clone(),
+        editor_invisible: theme.editor_invisible,
+        editor_active_line: theme.editor_active_line,
+        editor_gutter_background: theme.editor_background,
+        // As the component draws them; setting a style replaces its own.
+        fold_icon_renderer: Some(Rc::new(|row, folded| {
+            Button::new(("fold-icon", row))
+                .ghost()
+                .icon(if folded {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .xsmall()
+                .rounded(ButtonRounded::Small)
+                .size(px(14.0))
+                .selected(folded)
+                .into_any_element()
+        })),
+    }
 }
 
 /// Take the highlighted suggestion, if the list is open.

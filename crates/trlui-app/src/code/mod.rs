@@ -15,6 +15,7 @@ mod quick_open;
 pub mod screen;
 mod search_view;
 mod state;
+mod themes;
 mod top_bar;
 mod tree_view;
 mod view;

@@ -14,6 +14,7 @@ use super::worktrees::{KnownWorktree, WorktreeSource};
 use crate::shell::save::SaveSequencer;
 use crate::shell::toast::{Toast, ToastKind};
 use crate::theme::{EDITOR_FONT_MAX, EDITOR_FONT_MIN};
+use super::themes;
 
 #[derive(Debug, Clone)]
 pub enum CodeEvent {
@@ -250,6 +251,18 @@ impl CodeState {
     pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
         self.config.wrap = !self.config.wrap;
         self.changed(cx);
+    }
+
+    /// The editor's colour theme; `code.json` may hold anything.
+    pub fn theme(&self) -> &'static str {
+        themes::theme(&self.config.theme).id
+    }
+
+    pub fn set_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.theme() != themes::theme(id).id {
+            self.config.theme = themes::theme(id).id.to_string();
+            self.changed(cx);
+        }
     }
 
     /// Of the editor's text; `code.json` may hold anything.
@@ -734,6 +747,19 @@ mod tests {
         pass(cx);
         let again = f.open(cx);
         again.read_with(cx, |s, _| assert_eq!((s.wrap(), s.font_size()), (true, 15.0)));
+    }
+
+    #[gpui::test]
+    fn the_theme_is_remembered_and_an_unknown_one_is_the_own(cx: &mut TestAppContext) {
+        let f = fixture(cx, Some("/a"));
+        fs::create_dir_all(f.paths.base()).unwrap();
+        fs::write(f.paths.base().join("code.json"), r#"{"theme":"neon"}"#).unwrap();
+        let state = f.open(cx);
+        state.read_with(cx, |s, _| assert_eq!(s.theme(), "trlui"));
+        state.update(cx, |s, cx| s.set_theme("gruvbox-light", cx));
+        pass(cx);
+        let again = f.open(cx);
+        again.read_with(cx, |s, _| assert_eq!(s.theme(), "gruvbox-light"));
     }
 
     #[gpui::test]

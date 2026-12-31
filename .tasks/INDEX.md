@@ -29,6 +29,7 @@ Update the **Status** column as you work (`Not Started` → `In Progress` → `D
 | [x] | **17** | [Variables in Database Queries](./17-database-query-variables.md) | 13 | 11–14, 16 | — | Done |
 | [x] | **18** | [Open in Code, Nested Variables and Code Tab Improvements](./18-improvements.md) | 14 | 15–17 | — | Done |
 | [x] | **19** | [Search in Threads](./19-thread-search.md) | 15 | 06, 15 | — | Done |
+| [x] | **20** | [Code Editor Themes](./20-editor-themes.md) | 16 | C3 | — | Done |
 
 The Code tab has its own plan and statuses in [`code_editor/INDEX.md`](./code_editor/INDEX.md).
 

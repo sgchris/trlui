@@ -7,7 +7,8 @@ The app is light, calm and compact: white work surface, cool grey chrome, one in
 - Extend a shared helper rather than styling a one-off copy.
 
 ## Color
-- Only `theme::tokens` and `Status` colors in UI code. No hex literals outside `theme.rs` and the terminal palette.
+- Only `theme::tokens` and `Status` colors in UI code. No hex literals outside `theme.rs`, the terminal palette and the Code editor's theme files (`crates/trlui-app/assets/themes/`).
+- An editor theme colours the Code editor only, and is light. Chrome, the Database editor and the chat keep `theme::tokens`.
 - `STRIPE` is only for every second row or record of database results.
 - `ACCENT_SOFT` at `OCCURRENCE_ALPHA` marks the other places of a selected word in the Code editor.
 - Accent marks the primary action, selection, focus and running state. It is not decoration.

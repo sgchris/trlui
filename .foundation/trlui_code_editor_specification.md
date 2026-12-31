@@ -26,7 +26,7 @@ This file specifies the tab. Where it and the main specification differ about th
 ```
 (Icons are Lucide icons; the sketch only shows where they go.)
 
-- **Top bar:** full width, 44 px, the same as the Database tab's, with the worktree selector at the left. At the right three icon buttons: **Wrap long lines** (a toggle; on, it has `SELECTION_BG` and an `ACCENT` icon), **Smaller text** and **Larger text**.
+- **Top bar:** full width, 44 px, the same as the Database tab's, with the worktree selector at the left. At the right the **theme** picker ([section 4](#4-editor)), then three icon buttons: **Wrap long lines** (a toggle; on, it has `SELECTION_BG` and an `ACCENT` icon), **Smaller text** and **Larger text**.
 - **Sidebar:** `CHROME`, min 200, default 280, max 520 px. A 36 px row with Files / Search and the New file, New folder and Collapse all buttons.
 - **Main:** `SURFACE`. A 36 px row of open files, a 28 px breadcrumb, the editor, and `status_bar_shell()`.
 - Tree rows are 28 px, indented 12 px per level.
@@ -102,7 +102,9 @@ This file specifies the tab. Where it and the main specification differ about th
 - **The other places of a selected word** are filled with `ACCENT_SOFT` at 35 %, while exactly one whole word is selected: same letter case, whole words only, at most 1,000. Not in large files.
 - **Right edge:** the editor, its scrollbar included, keeps 12 px from the right edge of the pane.
 - **Status bar:** language, "Ln 3, Col 9" (and "3 cursors" or "42 selected"), indentation, line endings.
-- Highlight colours are the component's light theme, as in the Database editor.
+- **Colour themes**, all light: **Trlui** (the default, the component's light theme, as in the Database editor), **GitHub Light**, **One Light**, **Solarized Light**, **Catppuccin Latte** and **Gruvbox Light**. The picker is a ghost button showing the theme's name, with a menu that checks the current one. One choice for all files and worktrees, remembered in `code.json` (`theme`); an unknown name shows Trlui.
+- A theme colours the editor only: background, text, syntax, line numbers, active line, selection, caret and indent guides. The tree, tabs, bars, the Database editor and the chat stay as they are.
+- Each theme but Trlui is a JSON file in `crates/trlui-app/assets/themes/`. The editor component reads the app-wide theme on every draw, so `code/editor.rs` sets this editor's style after it (`EditorState::set_editor_style`).
 
 ## 5. File tabs
 
@@ -212,7 +214,7 @@ crates/trlui-app/src/code/
   mod.rs  screen.rs  state.rs  view.rs  worktrees.rs  top_bar.rs
   tree_view.rs (+ naming, render)  name_input.rs
   documents.rs (+ loading, disk, saving, closing)  document.rs
-  editor.rs  completion.rs  file_tabs.rs  bars.rs  close_dialog.rs
+  editor.rs  themes.rs  completion.rs  file_tabs.rs  bars.rs  close_dialog.rs
   quick_open.rs  indexer.rs  search_view.rs (+ render, replace)
 ```
 - `CodeState` (one entity) owns the chosen worktree, what is remembered per worktree, and is the only writer of `~/.trlui/code.json`.
@@ -244,7 +246,7 @@ Measured on a release build and a repository of at least 50,000 files (generated
 
 ## 14. Not in this version
 
-Folders that aren't worktrees in AI Sessions, language servers, go to definition, diagnostics, formatting, Git status or diff in the tree, split editors, dragging files in the tree, minimap, settings, themes, regex in find within one file (the component has none), backup of unsaved text after a crash.
+Folders that aren't worktrees in AI Sessions, language servers, go to definition, diagnostics, formatting, Git status or diff in the tree, split editors, dragging files in the tree, minimap, settings, dark themes, regex in find within one file (the component has none), backup of unsaved text after a crash.
 
 ## 15. Known limits
 

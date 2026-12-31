@@ -138,3 +138,18 @@ fn wrapping_keeps_the_first_line_in_place(cx: &mut TestAppContext) {
     f.settle();
     assert_eq!(f.first_line(), 150, "unwrapped");
 }
+
+#[gpui::test]
+fn the_theme_is_picked_from_the_bar(cx: &mut TestAppContext) {
+    let mut f = open(cx, &[("a.rs", "fn main() {}\n")]);
+    f.open("a.rs");
+    let view = f.view.clone();
+    let code = f.cx.update(|_, cx| view.read(cx).state().clone());
+    let theme = |f: &mut Fixture| code.read_with(f.cx, |s, _| s.theme().to_string());
+    assert_eq!(theme(&mut f), "trlui");
+    let button = f.cx.debug_bounds("code-theme").expect("no picker").center();
+    f.cx.simulate_click(button, gpui::Modifiers::default());
+    f.draw();
+    f.press("down down enter");
+    assert_eq!(theme(&mut f), "github-light");
+}

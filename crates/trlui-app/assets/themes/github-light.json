@@ -1,0 +1,139 @@
+{
+  "selection": "#b6e3ff",
+  "caret": "#0969da",
+  "guide": "#d8dee4",
+  "highlight": {
+    "name": "GitHub Light",
+    "appearance": "light",
+    "style": {
+      "editor.background": "#ffffff",
+      "editor.foreground": "#1f2328",
+      "editor.line_number": "#8c959f",
+      "editor.active_line_number": "#1f2328",
+      "editor.active_line.background": "#f6f8fa",
+      "syntax": {
+        "comment": {
+          "color": "#6e7781",
+          "font_style": "italic"
+        },
+        "comment.doc": {
+          "color": "#6e7781",
+          "font_style": "italic"
+        },
+        "keyword": {
+          "color": "#cf222e"
+        },
+        "preproc": {
+          "color": "#cf222e"
+        },
+        "string": {
+          "color": "#0a3069"
+        },
+        "string.escape": {
+          "color": "#0a3069"
+        },
+        "string.regex": {
+          "color": "#0a3069"
+        },
+        "text.literal": {
+          "color": "#0a3069"
+        },
+        "text.code.span": {
+          "color": "#0a3069"
+        },
+        "string.special": {
+          "color": "#116329"
+        },
+        "string.special.symbol": {
+          "color": "#116329"
+        },
+        "number": {
+          "color": "#0550ae"
+        },
+        "boolean": {
+          "color": "#0550ae"
+        },
+        "constant": {
+          "color": "#0550ae"
+        },
+        "function": {
+          "color": "#8250df"
+        },
+        "type": {
+          "color": "#953800"
+        },
+        "enum": {
+          "color": "#953800"
+        },
+        "constructor": {
+          "color": "#953800"
+        },
+        "variant": {
+          "color": "#953800"
+        },
+        "property": {
+          "color": "#0550ae"
+        },
+        "variable": {
+          "color": "#1f2328"
+        },
+        "embedded": {
+          "color": "#1f2328"
+        },
+        "primary": {
+          "color": "#1f2328"
+        },
+        "variable.special": {
+          "color": "#116329"
+        },
+        "operator": {
+          "color": "#0550ae"
+        },
+        "punctuation": {
+          "color": "#1f2328"
+        },
+        "punctuation.bracket": {
+          "color": "#1f2328"
+        },
+        "punctuation.delimiter": {
+          "color": "#1f2328"
+        },
+        "punctuation.list_marker": {
+          "color": "#1f2328"
+        },
+        "punctuation.special": {
+          "color": "#1f2328"
+        },
+        "tag": {
+          "color": "#116329"
+        },
+        "tag.doctype": {
+          "color": "#116329"
+        },
+        "attribute": {
+          "color": "#0550ae"
+        },
+        "label": {
+          "color": "#0550ae"
+        },
+        "title": {
+          "color": "#8250df",
+          "font_weight": 700
+        },
+        "link_text": {
+          "color": "#8250df"
+        },
+        "link_uri": {
+          "color": "#0a3069",
+          "font_style": "italic"
+        },
+        "emphasis": {
+          "font_style": "italic"
+        },
+        "emphasis.strong": {
+          "font_weight": 700
+        }
+      }
+    }
+  }
+}

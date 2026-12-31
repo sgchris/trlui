@@ -11,11 +11,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::{Disableable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use super::state::CodeState;
+use super::themes::{self, THEMES};
 use super::worktrees::{KnownWorktree, matching, middle_cut};
 use crate::theme::{EDITOR_FONT_MAX, EDITOR_FONT_MIN, META_FONT_SIZE, color, tokens};
 use crate::ui::{cut_text, icon, icon_button};
@@ -289,6 +291,32 @@ impl TopBar {
             .into_any_element()
     }
 
+    /// The editor's colour theme, opening the list of all.
+    fn theme_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.state.read(cx).theme();
+        let state = self.state.clone();
+        Button::new("code-theme")
+            .ghost()
+            .label(themes::theme(chosen).name)
+            .dropdown_caret(true)
+            .tooltip("Editor colour theme")
+            .debug_selector(|| "code-theme".into())
+            .h(px(28.0))
+            .px(px(8.0))
+            .text_size(px(META_FONT_SIZE))
+            .text_color(color(tokens::TEXT_MUTED))
+            .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                for theme in &THEMES {
+                    let state = state.clone();
+                    let item = PopupMenuItem::new(theme.name).checked(theme.id == chosen);
+                    menu = menu.item(item.on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| state.set_theme(theme.id, cx));
+                    }));
+                }
+                menu
+            })
+    }
+
     /// How the editor shows text: wrapping and size.
     fn look_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
@@ -400,6 +428,7 @@ impl Render for TopBar {
             .border_color(color(tokens::BORDER))
             .child(self.selector(cx))
             .child(div().flex_1())
+            .child(self.theme_picker(cx))
             .child(self.look_buttons(cx))
     }
 }

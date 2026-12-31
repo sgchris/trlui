@@ -38,7 +38,7 @@ impl gpui::Render for Shown {
     ) -> impl gpui::IntoElement {
         use gpui::{ParentElement as _, Styled as _};
         let active = self.docs.read(cx).active().map(|d| d.read(cx));
-        let editor = active.and_then(|d| Some(editor::view(d.editor()?, d.language, 13.0)));
+        let editor = active.and_then(|d| Some(editor::view(d.editor()?, d.language, 13.0, None)));
         gpui::div().size_full().children(editor)
     }
 }

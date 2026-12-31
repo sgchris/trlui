@@ -25,6 +25,8 @@ pub struct CodeConfig {
     pub wrap: bool,
     /// Of the editor's text, in pixels.
     pub font_size: f32,
+    /// The editor's colour theme, by its id.
+    pub theme: String,
     /// Most recently used first.
     pub worktrees: Vec<WorktreeMemory>,
 }
@@ -37,6 +39,7 @@ impl Default for CodeConfig {
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             wrap: false,
             font_size: DEFAULT_FONT_SIZE,
+            theme: String::new(),
             worktrees: Vec::new(),
         }
     }

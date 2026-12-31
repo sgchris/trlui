@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -12,6 +12,7 @@ publish = false
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 gpui-component = { version = "1.1.0", features = ["tree-sitter"] }
+gpui-base = "=1.1.0"
 gpui-kit-assets = "1.1.0"
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 smol = "2.0"

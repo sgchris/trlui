@@ -1,0 +1,139 @@
+{
+  "selection": "#bcc0cc",
+  "caret": "#dc8a78",
+  "guide": "#ccd0da",
+  "highlight": {
+    "name": "Catppuccin Latte",
+    "appearance": "light",
+    "style": {
+      "editor.background": "#eff1f5",
+      "editor.foreground": "#4c4f69",
+      "editor.line_number": "#8c8fa1",
+      "editor.active_line_number": "#4c4f69",
+      "editor.active_line.background": "#e6e9ef",
+      "syntax": {
+        "comment": {
+          "color": "#7c7f93",
+          "font_style": "italic"
+        },
+        "comment.doc": {
+          "color": "#7c7f93",
+          "font_style": "italic"
+        },
+        "keyword": {
+          "color": "#8839ef"
+        },
+        "preproc": {
+          "color": "#8839ef"
+        },
+        "string": {
+          "color": "#40a02b"
+        },
+        "string.escape": {
+          "color": "#40a02b"
+        },
+        "string.regex": {
+          "color": "#40a02b"
+        },
+        "text.literal": {
+          "color": "#40a02b"
+        },
+        "text.code.span": {
+          "color": "#40a02b"
+        },
+        "string.special": {
+          "color": "#ea76cb"
+        },
+        "string.special.symbol": {
+          "color": "#ea76cb"
+        },
+        "number": {
+          "color": "#fe640b"
+        },
+        "boolean": {
+          "color": "#fe640b"
+        },
+        "constant": {
+          "color": "#fe640b"
+        },
+        "function": {
+          "color": "#1e66f5"
+        },
+        "type": {
+          "color": "#df8e1d"
+        },
+        "enum": {
+          "color": "#df8e1d"
+        },
+        "constructor": {
+          "color": "#df8e1d"
+        },
+        "variant": {
+          "color": "#179299"
+        },
+        "property": {
+          "color": "#7287fd"
+        },
+        "variable": {
+          "color": "#4c4f69"
+        },
+        "embedded": {
+          "color": "#4c4f69"
+        },
+        "primary": {
+          "color": "#4c4f69"
+        },
+        "variable.special": {
+          "color": "#ea76cb"
+        },
+        "operator": {
+          "color": "#04a5e5"
+        },
+        "punctuation": {
+          "color": "#7c7f93"
+        },
+        "punctuation.bracket": {
+          "color": "#7c7f93"
+        },
+        "punctuation.delimiter": {
+          "color": "#7c7f93"
+        },
+        "punctuation.list_marker": {
+          "color": "#7c7f93"
+        },
+        "punctuation.special": {
+          "color": "#7c7f93"
+        },
+        "tag": {
+          "color": "#8839ef"
+        },
+        "tag.doctype": {
+          "color": "#8839ef"
+        },
+        "attribute": {
+          "color": "#df8e1d"
+        },
+        "label": {
+          "color": "#df8e1d"
+        },
+        "title": {
+          "color": "#1e66f5",
+          "font_weight": 700
+        },
+        "link_text": {
+          "color": "#1e66f5"
+        },
+        "link_uri": {
+          "color": "#40a02b",
+          "font_style": "italic"
+        },
+        "emphasis": {
+          "font_style": "italic"
+        },
+        "emphasis.strong": {
+          "font_weight": 700
+        }
+      }
+    }
+  }
+}

@@ -16,6 +16,8 @@ trlui-code = { path = "../trlui-code" }
 url.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+gpui-base.workspace = true
+serde.workspace = true
 gpui-component = { workspace = true, features = [
     "tree-sitter-bash",
     "tree-sitter-c",

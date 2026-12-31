@@ -28,6 +28,7 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | :--- | :--- | :--- |
 | UI & Rendering | `gpui` **0.3.0** | GPU-accelerated native windowing, layout, input, executors. |
 | UI Components | `gpui-component` **1.1.0** (pins `gpui =0.3.0`) | Resizable panels, modals, inputs, lists, menus, tooltips, icons, markdown `TextView`. |
+| Editor Style | `gpui-base` **1.1.0** (the input core of `gpui-component`) | `InputEditorStyle`, to colour the Code editor apart from the app theme. |
 | Icons | `gpui-kit-assets` **1.1.0** | Lucide SVG assets and `IconName`. |
 | Async | `smol` **2.0** (GPUI's executor family) | All async work runs on GPUI's `BackgroundExecutor`; subprocesses use `smol::process`. No `tokio`. |
 | Database Drivers | `sqlx` **0.9.1** (`runtime-smol`, `tls-rustls-ring-native-roots`, `sqlite`, `postgres`) | `trlui-db` only. SQLite is bundled. |
@@ -38,7 +39,7 @@ If Git or `claude` is missing or too old, Trlui shows a persistent banner naming
 | Single-Instance IPC | `interprocess` **2.4** | Local socket: Unix domain socket on macOS/Linux, named pipe on Windows. |
 | Fuzzy Matching | `nucleo-matcher` **0.3.1** | Fuzzy filter in the "Attach Existing Worktree" modal. |
 | File Watching | `notify` **9.0** | Watches each worktree's `HEAD` file to keep branch names live. |
-| Persistence | `serde` **1.0**, `serde_json` **1.0** | `config.json` and transcript JSONL. |
+| Persistence | `serde` **1.0**, `serde_json` **1.0** | `config.json` and transcript JSONL; the Code editor's theme files. |
 | IDs & Time | `ulid` **3.0**, `uuid` **1.29** (`v4`), `chrono` **0.4** | Trlui IDs, Claude session UUIDs, RFC 3339 timestamps. |
 | Paths | `dirs` **7.0**, `same-file` **1.0.6**, `which` **8.0** | Home dir; identity-based path comparison; binary lookup on the resolved `PATH`. |
 | Text | `deunicode` **1.6** | ASCII-folding for the branch user prefix (§5.1). |
@@ -274,6 +275,7 @@ Any number of sessions and terminals can run at the same time, including several
 | Monospace font | SF Mono → JetBrains Mono → Menlo → Cascadia Mono → Consolas, 13 px; terminal 15 px with 14 px padding; in the Code editor 13 px, adjustable from 12 to 24 px |
 | Shape | 4 px spacing grid, 32 px rows, 28 px click targets, 6 px control radius, 12 px composer radius |
 | Code editor right padding | 12 px around the editor and its scrollbar |
+| Code editor themes | Light only, the editor area only ([Code tab specification](./trlui_code_editor_specification.md) §4) |
 | Icons | Lucide, 16 px; no emoji or text glyphs as icons |
 
 The window draws its own title bar (app mark, name, tabs) in the chrome color.
@@ -703,7 +705,7 @@ The CLI finds the bundle by canonicalizing `current_exe()`, so it works through 
 
 ## 14. Explicit MVP Non-Goals
 - No Git diff viewer, and no language servers in the Code tab.
-- No dark mode or theming engine.
+- No dark mode or app theming. The only themes are the Code editor's light ones.
 - No providers other than Claude; no API-key billing flows. Trlui relies on the existing `claude` login.
 - No bare repositories (§4.1).
 - No settings UI; configuration is edited in `config.json` while Trlui is closed.

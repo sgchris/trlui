@@ -7388,7 +7388,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-app"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7396,6 +7396,7 @@ dependencies = [
  "dirs 7.0.0",
  "embed-resource",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
@@ -7404,6 +7405,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "same-file",
+ "serde",
  "serde_json",
  "smol",
  "sysinfo",
@@ -7418,7 +7420,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-cli"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "nix",
  "serde_json",
@@ -7429,7 +7431,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-code"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "globset",
  "ignore",
@@ -7448,7 +7450,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-core"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "chrono",
  "deunicode",
@@ -7472,7 +7474,7 @@ dependencies = [
 
 [[package]]
 name = "trlui-db"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "chrono",
  "futures-util",
