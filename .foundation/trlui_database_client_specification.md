@@ -428,7 +428,8 @@ Only the current query's tokens are used, including those after the caret, so `S
 - `JOIN x ON |` puts foreign-key conditions such as `o.customer_id = c.id` first when the schema has them.
 
 ### 7.3 Matching and inserting
-- Case-insensitive. Prefix matches come first, then matches at a word part (`cust` finds `is_customer`), then by the order above, then by name. At most 50 items.
+- Case-insensitive. Prefix matches come first, then matches at a word part (`cust` finds `is_customer`), then the words used most recently, then by the order above, then by name. At most 50 items. A foreign-key condition stays first, and `GROUP BY` and the like go by their first word.
+- A word is used when it is typed to its end or taken from the list. Only keywords, functions and names of the schema are kept, never a value: the last 200, in `databases.json` as `recent`, shared by all connections.
 - Each item shows its kind and detail: a column's type and table, a table's schema.
 - Keywords are inserted in upper case, or lower case if the typed letters are all lower case.
 - Names that need quotes get them: mixed case in PostgreSQL, spaces, or reserved words. A PostgreSQL table outside the `search_path` is inserted with its schema.

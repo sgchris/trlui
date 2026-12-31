@@ -12,6 +12,7 @@ use trlui_core::claude::StopBudgets;
 use trlui_core::ids::{ConnectionId, SessionId, TabId};
 use trlui_db::chats::{self, Chat, ChatsFile, ChatsLoad};
 use trlui_db::model::{ConnectionConfig, Password, Target, TxState};
+use trlui_db::sql::recent;
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
 mod chat;
@@ -618,6 +619,20 @@ impl DbState {
         ui.editor_fraction = editor.unwrap_or(ui.editor_fraction);
         ui.value_panel_fraction = value_panel.unwrap_or(ui.value_panel_fraction);
         self.changed(cx);
+    }
+
+    /// The names and keywords used in queries, the latest first.
+    pub fn recent(&self) -> &[String] {
+        &self.file.recent
+    }
+
+    /// Note a word as the last used. Nothing is drawn from it.
+    pub fn remember_word(&mut self, word: String, cx: &mut Context<Self>) {
+        if self.locked.is_some() || !recent::remember(&mut self.file.recent, word) {
+            return;
+        }
+        self.file_revision.touch();
+        self.schedule_save(cx);
     }
 
     /// Remember the chat panel's width, or whether it is shown.

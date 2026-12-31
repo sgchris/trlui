@@ -95,6 +95,11 @@ impl CompletionProvider for SqlCompletion {
         }
         let (rope, sql, dialect) = (text.clone(), text.to_string(), self.dialect);
         let schema = self.schema(cx);
+        let recent = self
+            .db
+            .upgrade()
+            .map(|db| db.read(cx).recent().to_vec())
+            .unwrap_or_default();
         cx.background_spawn(async move {
             // Judged by the character before the caret: the one just typed, or
             // after a deletion the one left there.
@@ -106,7 +111,7 @@ impl CompletionProvider for SqlCompletion {
             if !open {
                 return Ok(CompletionResponse::Array(Vec::new()));
             }
-            let found = suggest(&sql, offset, &schema, dialect);
+            let found = suggest(&sql, offset, &schema, dialect, &recent);
             let range = Range::new(
                 rope.offset_to_position(found.replace.start),
                 rope.offset_to_position(found.replace.end),
@@ -131,12 +136,14 @@ mod tests {
     use trlui_core::TrluiPaths;
 
     use crate::database::editor::{SqlEditor, bind_keys};
+    use crate::database::session::DbSession;
     use crate::database::state::DbState;
     use crate::database::test_support::{sqlite, tab};
     use trlui_db::Dialect;
 
     struct Fixture<'a> {
         editor: Entity<SqlEditor>,
+        session: Entity<DbSession>,
         cx: &'a mut VisualTestContext,
         _dir: tempfile::TempDir,
     }
@@ -154,7 +161,7 @@ mod tests {
         let db = cx.new(|cx| DbState::new(paths, cx));
         let config = sqlite("a", dir.path().join("a.db"));
         let tab = tab(&config);
-        let session = db.update(cx, |db, cx| {
+        let session: Entity<DbSession> = db.update(cx, |db, cx| {
             db.save_connection(config, cx);
             db.session(&tab, cx).unwrap()
         });
@@ -180,6 +187,7 @@ mod tests {
         });
         let mut f = Fixture {
             editor,
+            session,
             cx,
             _dir: dir,
         };
@@ -251,6 +259,25 @@ mod tests {
         f.press("tab");
         assert_eq!(f.text(), "select * from customers");
         assert!(f.list().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_table_taken_last_is_listed_first(cx: &mut TestAppContext) {
+        let mut f = open(cx);
+        let session = f.session.clone();
+        session.update(f.cx, |s, cx| s.run_now("create table accounts (id)".into(), 0, cx));
+        let started = Instant::now();
+        while session.read_with(f.cx, |s, _| s.schema().tables.len() < 2) {
+            f.draw();
+            assert!(started.elapsed() < Duration::from_secs(5), "no schema");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        f.type_text("select * from ");
+        assert_eq!(f.list()[..2], ["accounts", "customers"]);
+        f.type_text("cus");
+        f.press("enter");
+        f.type_text(";\n\nselect * from ");
+        assert_eq!(f.list()[..2], ["customers", "accounts"]);
     }
 
     #[gpui::test]

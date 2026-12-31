@@ -18,6 +18,7 @@ use trlui_code::edit;
 use trlui_core::ids::TabId;
 use trlui_db::Dialect;
 use trlui_db::sql::highlight::{Highlight, highlight};
+use trlui_db::sql::recent::used_word;
 use trlui_db::sql::statements::{AtCaret, at_caret};
 
 use super::completion::SqlCompletion;
@@ -231,6 +232,8 @@ pub struct SqlEditor {
     /// The bar beside the query that would run.
     bar: GutterDecorationCollection,
     target: Option<Range<usize>>,
+    /// Bytes of the text at its last change.
+    len: usize,
     /// Caret and first visible line, as last stored.
     position: (usize, usize),
     /// A scroll line to restore once the editor knows its line height.
@@ -260,6 +263,7 @@ impl SqlEditor {
         while !text.is_char_boundary(caret) {
             caret -= 1;
         }
+        let len = text.len();
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("sql")
@@ -283,6 +287,7 @@ impl SqlEditor {
         });
         let changes = cx.subscribe(&state, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
+                this.remember_word(cx);
                 this.store(cx);
                 this.mark_target(cx);
             }
@@ -296,6 +301,7 @@ impl SqlEditor {
             dialect,
             bar,
             target: None,
+            len,
             position: (caret, line),
             restore: (line > 0).then_some(line),
             _subscriptions: vec![changes, moves],
@@ -358,6 +364,23 @@ impl SqlEditor {
         let (tab, (caret, line)) = (self.tab.clone(), self.position);
         self.db
             .update(cx, |db, cx| db.set_query(&tab, text, caret, line, cx));
+    }
+
+    /// Note the name or keyword the last edit finished, to suggest it first.
+    fn remember_word(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let (text, caret) = (state.value(), state.cursor());
+        let inserted = text.len().saturating_sub(self.len);
+        self.len = text.len();
+        let schema = self
+            .db
+            .read(cx)
+            .existing_session(&self.tab)
+            .map(|session| session.read(cx).schema())
+            .unwrap_or_default();
+        if let Some(word) = used_word(&text, caret, inserted, &schema, self.dialect) {
+            self.db.update(cx, |db, cx| db.remember_word(word, cx));
+        }
     }
 
     fn mark_target(&mut self, cx: &mut Context<Self>) {

@@ -1,6 +1,7 @@
 //! Suggestions at the caret (database spec §7), from a scan of the current query's tokens.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use super::keywords::{functions, is_keyword, is_reserved};
@@ -38,7 +39,15 @@ pub struct Suggestions {
     pub items: Vec<Suggestion>,
 }
 
-pub fn suggest(text: &str, caret: usize, schema: &Schema, d: Dialect) -> Suggestions {
+/// What fits at `caret`, best first. `recent` are the words used last, the
+/// latest first.
+pub fn suggest(
+    text: &str,
+    caret: usize,
+    schema: &Schema,
+    d: Dialect,
+    recent: &[String],
+) -> Suggestions {
     let caret = floor_boundary(text, caret);
     let nothing = Suggestions {
         replace: caret..caret,
@@ -98,11 +107,17 @@ pub fn suggest(text: &str, caret: usize, schema: &Schema, d: Dialect) -> Suggest
         prefix,
         items: Vec::new(),
         next: 0,
+        recent: recent
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(rank, word)| (word.to_lowercase(), rank))
+            .collect(),
     };
     let qualified = query.collect(query.context(), d, &mut found);
 
     let by_rank = |a: &Candidate, b: &Candidate| {
-        (a.class, a.order, &a.label).cmp(&(b.class, b.order, &b.label))
+        (a.class, a.recency, a.order, &a.label).cmp(&(b.class, b.recency, b.order, &b.label))
     };
     let mut items = found.items;
     if items.len() > MAX_ITEMS {
@@ -1074,6 +1089,8 @@ enum Detail<'a> {
 struct Candidate<'a> {
     /// 0 for a prefix match, 1 for a match at a word part.
     class: u8,
+    /// How many words were used since this one; high for one not used lately.
+    recency: usize,
     order: u32,
     label: Cow<'a, str>,
     kind: SuggestionKind,
@@ -1165,19 +1182,36 @@ struct Found<'a, 'p> {
     prefix: &'p str,
     items: Vec<Candidate<'a>>,
     next: u32,
+    /// Lowercased words used lately, with how many were used since.
+    recent: HashMap<String, usize>,
 }
 
 impl<'a> Found<'a, '_> {
     fn push(&mut self, order: u32, label: Cow<'a, str>, kind: SuggestionKind, detail: Detail<'a>) {
         if let Some(class) = match_class(&label, self.prefix) {
+            let recency = self.recency(&label, kind);
             self.items.push(Candidate {
                 class,
+                recency,
                 order,
                 label,
                 kind,
                 detail,
             });
         }
+    }
+
+    /// A keyword of two words goes by its first.
+    fn recency(&self, label: &str, kind: SuggestionKind) -> usize {
+        // The condition of a foreign key stays on top.
+        if kind == SuggestionKind::JoinCondition {
+            return 0;
+        }
+        if self.recent.is_empty() {
+            return usize::MAX;
+        }
+        let word = label.split(' ').next().unwrap_or(label).to_lowercase();
+        self.recent.get(&word).copied().unwrap_or(usize::MAX)
     }
 
     /// Ranked in the order added.
@@ -1267,7 +1301,33 @@ mod tests {
 
     fn at_in(marked: &str, d: Dialect) -> Suggestions {
         let caret = marked.find('|').unwrap();
-        suggest(&marked.replacen('|', "", 1), caret, &schema(), d)
+        suggest(&marked.replacen('|', "", 1), caret, &schema(), d, &[])
+    }
+
+    /// The labels at `|`, with `recent` as the words used last.
+    fn after(recent: &[&str], marked: &str) -> Vec<String> {
+        let caret = marked.find('|').unwrap();
+        let recent: Vec<String> = recent.iter().map(|w| w.to_string()).collect();
+        let text = marked.replacen('|', "", 1);
+        let found = suggest(&text, caret, &schema(), Dialect::Sqlite, &recent);
+        found.items.into_iter().map(|s| s.label).collect()
+    }
+
+    #[test]
+    fn recently_used_words_come_first() {
+        let tables = after(&["ORDERS", "log"], "select * from |");
+        assert_eq!(&tables[..2], ["orders", "log"]);
+        assert_eq!(after(&["name"], "select | from customers")[0], "name");
+        assert_eq!(after(&["update"], "|")[0], "UPDATE");
+        // A two-word keyword goes by its first word.
+        assert_eq!(after(&["group"], "select * from customers |")[0], "GROUP BY");
+        // What the typed letters begin still comes before what only holds them.
+        let columns = after(&["is_customer"], "select cu| from customers");
+        assert!(
+            columns.iter().position(|l| l == "is_customer")
+                > columns.iter().position(|l| l == "current_date"),
+            "{columns:?}"
+        );
     }
 
     fn at(marked: &str) -> Suggestions {
@@ -1526,7 +1586,7 @@ mod tests {
         let t = "with é as (select 'ש' from \"a\n) select é.| ( , . from";
         for d in [Dialect::Sqlite, Dialect::Postgres] {
             for caret in 0..=t.len() + 2 {
-                suggest(t, caret, &schema(), d);
+                suggest(t, caret, &schema(), d, &[]);
                 should_open(t, caret, " ", d);
             }
         }
@@ -1545,7 +1605,7 @@ mod tests {
         };
         for t in ["select ", "select col", "select * from "] {
             let start = std::time::Instant::now();
-            let s = suggest(t, t.len(), &schema, Dialect::Sqlite);
+            let s = suggest(t, t.len(), &schema, Dialect::Sqlite, &[]);
             assert_eq!(s.items.len(), 50, "{t}");
             assert!(
                 start.elapsed().as_millis() < 20,

@@ -22,6 +22,9 @@ pub struct DatabasesFile {
     pub ui: DbUi,
     #[serde(default)]
     pub connections: Vec<ConnectionConfig>,
+    /// Names and keywords used in queries, the latest first.
+    #[serde(default)]
+    pub recent: Vec<String>,
 }
 
 impl Default for DatabasesFile {
@@ -31,6 +34,7 @@ impl Default for DatabasesFile {
             selected: None,
             ui: DbUi::default(),
             connections: Vec::new(),
+            recent: Vec::new(),
         }
     }
 }
@@ -345,6 +349,7 @@ mod tests {
         let file = DatabasesFile {
             selected: Some(sqlite.id.clone()),
             connections: vec![postgres(true), sqlite],
+            recent: vec!["orders".into(), "select".into()],
             ..Default::default()
         };
         save(&paths, &file).unwrap();
