@@ -325,6 +325,15 @@ impl DatabaseView {
             .items_center()
             .border_b_1()
             .border_color(color(tokens::BORDER))
+            .children((!self.db.read(cx).ui().chat_open).then(|| {
+                icon_button("db-chat-show", IconName::PanelLeftOpen)
+                    .debug_selector(|| "db-chat-show".into())
+                    .tooltip("Show AI chat")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.db
+                            .update(cx, |db, cx| db.set_chat_ui(None, Some(true), cx));
+                    }))
+            }))
             .child(self.selector(session.as_ref(), cx))
             .child(
                 icon_button("refresh-schema", IconName::RefreshCw)

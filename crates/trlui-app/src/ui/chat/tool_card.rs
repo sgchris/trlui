@@ -8,9 +8,10 @@ use gpui_component::{ActiveTheme as _, Icon};
 use gpui_kit_assets::IconName;
 
 use super::format::{tool_header, tool_icon};
-use super::{ChatView, message_block};
-use crate::state::session_entity::PLAN_TOOL;
-use crate::state::session_model::{Child, Item, ReadRun, ToolCard};
+use super::ChatView;
+use crate::agent::session_entity::PLAN_TOOL;
+use crate::agent::session_model::{Child, Item, ReadRun, ToolCard};
+use crate::ui::message;
 use crate::theme::{
     CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens,
 };
@@ -98,7 +99,7 @@ fn render_plan(tool_id: &str, plan: &str) -> AnyElement {
             div()
                 .text_size(px(CHAT_FONT_SIZE))
                 .line_height(px(CHAT_LINE_HEIGHT))
-                .child(message_block::markdown(format!("plan-{tool_id}"), plan)),
+                .child(message::markdown(format!("plan-{tool_id}"), plan)),
         )
         .into_any_element()
 }
@@ -216,7 +217,7 @@ fn render_body(
         for (i, child) in card.children.iter().enumerate() {
             match child {
                 Child::Assistant { message_id, text, .. } => {
-                    body = body.child(message_block::markdown(
+                    body = body.child(message::markdown(
                         format!("sub-{}-{message_id}-{i}", card.id),
                         text,
                     ));

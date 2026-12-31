@@ -1,14 +1,30 @@
 //! The Database tab, as the window frame sees it.
 
+use std::rc::Rc;
+
 use gpui::{AnyView, App, AppContext as _, Entity, SharedString, Task, Window};
 use gpui_kit_assets::IconName;
 use trlui_core::TrluiPaths;
 
+use super::claude::ClaudeHost;
 use super::state::DbState;
 use super::view::DatabaseView;
 use crate::shell::{Screen, UnfinishedWork};
 
 pub const DATABASE_ID: &str = "database";
+
+/// The work a chat's unfinished answers are.
+fn answers(count: usize) -> Option<UnfinishedWork> {
+    let text = match count {
+        0 => return None,
+        1 => "1 AI answer is still being written".to_string(),
+        n => format!("{n} AI answers are still being written"),
+    };
+    Some(UnfinishedWork {
+        text,
+        warning: None,
+    })
+}
 
 /// What quitting would interrupt.
 pub fn unfinished(queries: usize, exports: usize, transactions: usize) -> Vec<UnfinishedWork> {
@@ -38,11 +54,16 @@ pub struct DatabaseScreen {
 }
 
 impl DatabaseScreen {
-    pub fn new(paths: TrluiPaths, window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(
+        paths: TrluiPaths,
+        claude: Rc<dyn ClaudeHost>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let db = cx.new(|cx| DbState::new(paths, cx));
         let view = {
             let db = db.clone();
-            cx.new(|cx| DatabaseView::new(db, window, cx))
+            cx.new(|cx| DatabaseView::new(db, claude, window, cx))
         };
         Self { db, view }
     }
@@ -75,8 +96,11 @@ impl Screen for DatabaseScreen {
     }
 
     fn unfinished_work(&self, cx: &App) -> Vec<UnfinishedWork> {
-        let (queries, exports, transactions) = self.db.read(cx).unfinished_counts(cx);
-        unfinished(queries, exports, transactions)
+        let db = self.db.read(cx);
+        let (queries, exports, transactions) = db.unfinished_counts(cx);
+        let mut work = unfinished(queries, exports, transactions);
+        work.extend(answers(db.answering(cx)));
+        work
     }
 
     fn shutdown(&self, cx: &mut App) -> Task<()> {
@@ -108,7 +132,7 @@ mod tests {
 
     use super::*;
     use crate::database::session::{Activity, DbSession, ExportFormat, Exported};
-    use crate::database::test_support::{sqlite, tab};
+    use crate::database::test_support::{FakeClaude, sqlite, tab};
     use crate::shell::{Screen, Shell, ShellPrefs};
 
     #[derive(Default)]
@@ -175,7 +199,8 @@ mod tests {
         cx.update(gpui_component::init);
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let screen = DatabaseScreen::new(paths.clone(), window, cx);
+            let claude = Rc::new(FakeClaude::new(dir.path()));
+            let screen = DatabaseScreen::new(paths.clone(), claude, window, cx);
             let db = screen.db.clone();
             let screen: Rc<dyn Screen> = Rc::new(screen);
             let screens = vec![screen.clone()];
@@ -353,8 +378,9 @@ mod tests {
         cx.update(gpui_component::init);
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
+            let claude = Rc::new(FakeClaude::new(dir.path()));
             let screens: Vec<Rc<dyn Screen>> =
-                vec![Rc::new(DatabaseScreen::new(paths.clone(), window, cx))];
+                vec![Rc::new(DatabaseScreen::new(paths.clone(), claude, window, cx))];
             let shell = cx.new(|cx| Shell::new(screens, Rc::new(Prefs::default()), window, cx));
             built = Some(shell.clone());
             gpui_component::Root::new(shell, window, cx)

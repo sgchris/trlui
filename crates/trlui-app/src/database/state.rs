@@ -1,17 +1,24 @@
-//! The saved connections and query texts, and the only writer of their files.
+//! The saved connections, query texts and chats, and the only writer of their
+//! files.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, Context, Entity, EntityId, Task};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Subscription, Task};
 use trlui_core::TrluiPaths;
-use trlui_core::ids::{ConnectionId, TabId};
+use trlui_core::claude::StopBudgets;
+use trlui_core::ids::{ConnectionId, SessionId, TabId};
+use trlui_db::chats::{self, Chat, ChatsFile, ChatsLoad};
 use trlui_db::model::{ConnectionConfig, Password, Target, TxState};
 use trlui_db::store::{self, DatabasesFile, DbLoad, DbUi};
 
+mod chat;
+pub use chat::Ask;
+
 use super::session::{Activity, ConnState, DbSession, SchemaChanged};
+use crate::agent::SessionEntity;
 use crate::shell::save::SaveSequencer;
 use crate::shell::toast::{Toast, ToastKind};
 
@@ -25,6 +32,8 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 enum Key {
     Connections,
     Query(TabId),
+    Chats,
+    Transcript(SessionId),
 }
 
 /// Which changes of a file have reached the disk.
@@ -55,6 +64,8 @@ enum Write {
     Connections(DatabasesFile),
     Query(TabId, String),
     Delete(TabId),
+    Chats(ChatsFile),
+    DeleteTranscript(SessionId),
 }
 
 impl Write {
@@ -65,6 +76,10 @@ impl Write {
                 store::save_query(paths, id, text).map_err(|e| e.to_string())
             }
             Write::Delete(id) => store::delete_query(paths, id).map_err(|e| e.to_string()),
+            Write::Chats(file) => chats::save(paths, file).map_err(|e| e.to_string()),
+            Write::DeleteTranscript(id) => {
+                chats::delete_transcript(paths, id).map_err(|e| e.to_string())
+            }
         }
     }
 }
@@ -109,6 +124,16 @@ pub struct DbState {
     /// Files whose last save failed; one toast covers them.
     failing: HashSet<Key>,
     notices: RefCell<Vec<Toast>>,
+    chats: ChatsFile,
+    /// Why no chat may be changed.
+    chats_locked: Option<String>,
+    chats_revision: Revision,
+    /// The chat picked for each connection.
+    chosen: HashMap<ConnectionId, SessionId>,
+    /// Chats nothing was asked in yet; they are not in the file.
+    drafts: HashMap<SessionId, Chat>,
+    /// The conversations running or read so far.
+    agents: HashMap<SessionId, (Entity<SessionEntity>, Subscription)>,
 }
 
 impl DbState {
@@ -138,6 +163,26 @@ impl DbState {
             store::clean_tmp(&paths);
         }
         sort(&mut file.connections);
+        let mut chats_locked = None;
+        let chats = match chats::load(&paths) {
+            Ok(ChatsLoad::Loaded(chats)) => chats,
+            Ok(ChatsLoad::Recovered { file, backup }) => {
+                notices.push(Toast {
+                    kind: ToastKind::Error,
+                    message: format!(
+                        "db_chats.json was corrupt and was moved to {}. The AI chat started empty.",
+                        backup.display()
+                    )
+                    .into(),
+                });
+                file
+            }
+            Err(e) => {
+                tracing::error!(%e, "database chats not loaded");
+                chats_locked = Some(e.to_string());
+                ChatsFile::default()
+            }
+        };
         Self {
             paths,
             file,
@@ -151,6 +196,12 @@ impl DbState {
             pending: None,
             failing: HashSet::new(),
             notices: RefCell::new(notices),
+            chats,
+            chats_locked,
+            chats_revision: Revision::default(),
+            chosen: HashMap::new(),
+            drafts: HashMap::new(),
+            agents: HashMap::new(),
         }
     }
 
@@ -207,7 +258,7 @@ impl DbState {
         self.changed(cx);
     }
 
-    /// Forget a connection, its saved password and its query texts.
+    /// Forget a connection, its saved password, its query texts and its chats.
     pub fn delete_connection(&mut self, id: &ConnectionId, cx: &mut Context<Self>) {
         if self.locked.is_some() {
             return;
@@ -223,6 +274,7 @@ impl DbState {
         for tab in &tabs {
             self.discard(tab, cx);
         }
+        self.discard_chats(id, cx);
         self.changed(cx);
     }
 
@@ -432,12 +484,20 @@ impl DbState {
         for session in &sessions {
             session.update(cx, |s, cx| s.shutdown(cx));
         }
+        let answers: Vec<Task<()>> = self
+            .agents
+            .values()
+            .map(|(agent, _)| agent.update(cx, |a, cx| a.shutdown(StopBudgets::quit(), cx)))
+            .collect();
         cx.spawn(async move |this, cx| {
             for _ in 0..SHUTDOWN_CHECKS {
                 if sessions.iter().all(|s| s.read_with(cx, |s, _| s.is_quiet())) {
                     break;
                 }
                 cx.background_executor().timer(SHUTDOWN_CHECK).await;
+            }
+            for answer in answers {
+                answer.await;
             }
             this.update(cx, |db, cx| db.drop_sessions(cx)).ok();
         })
@@ -448,6 +508,9 @@ impl DbState {
         self.quitting = true;
         for session in self.sessions.values() {
             session.update(cx, |s, cx| s.kill(cx));
+        }
+        for (agent, _) in self.agents.values() {
+            agent.update(cx, |a, _| a.kill_now());
         }
         self.drop_sessions(cx);
     }
@@ -557,6 +620,17 @@ impl DbState {
         self.changed(cx);
     }
 
+    /// Remember the chat panel's width, or whether it is shown.
+    pub fn set_chat_ui(&mut self, width: Option<f32>, open: Option<bool>, cx: &mut Context<Self>) {
+        if self.locked.is_some() {
+            return;
+        }
+        let ui = &mut self.file.ui;
+        ui.chat_width = width.unwrap_or(ui.chat_width);
+        ui.chat_open = open.unwrap_or(ui.chat_open);
+        self.changed(cx);
+    }
+
     /// Save everything now, on this thread.
     pub fn flush_sync(&mut self) {
         if self.locked.is_some() {
@@ -659,6 +733,11 @@ impl DbState {
             let write = Write::Connections(self.file.clone());
             jobs.push(self.job(Key::Connections, revision, write));
         }
+        if self.chats_revision.dirty() {
+            let revision = self.chats_revision.changed;
+            let write = Write::Chats(self.chats.clone());
+            jobs.push(self.job(Key::Chats, revision, write));
+        }
         jobs
     }
 
@@ -685,6 +764,8 @@ impl DbState {
                 Some(query) => &mut query.revision,
                 None => return,
             },
+            Key::Chats => &mut self.chats_revision,
+            Key::Transcript(_) => return,
         };
         saved.saved = saved.saved.max(revision);
     }
@@ -698,10 +779,15 @@ impl DbState {
             }
             Some(Err(e)) => {
                 tracing::error!(%e, "database save failed");
-                if let Write::Delete(_) = job.write {
+                let deleted = match job.write {
+                    Write::Delete(_) => Some("a query text"),
+                    Write::DeleteTranscript(_) => Some("a chat"),
+                    _ => None,
+                };
+                if let Some(deleted) = deleted {
                     self.notices.get_mut().push(Toast {
                         kind: ToastKind::Error,
-                        message: format!("Couldn't delete a query text: {e}").into(),
+                        message: format!("Couldn't delete {deleted}: {e}").into(),
                     });
                     cx.notify();
                     return;
@@ -716,6 +802,7 @@ impl DbState {
                     let what = match &job.key {
                         Key::Connections => "the database connections".to_string(),
                         Key::Query(tab) => self.text_name(tab),
+                        Key::Chats | Key::Transcript(_) => "the AI chats".to_string(),
                     };
                     self.notices.get_mut().push(Toast {
                         kind: ToastKind::Error,

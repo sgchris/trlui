@@ -83,7 +83,7 @@ fn close_body(running: bool, download: bool, transaction: bool) -> String {
 
 /// What the dialog that deletes a connection says.
 pub(super) fn delete_body(running: bool, download: bool, transaction: bool) -> String {
-    let first = "This removes the connection, its saved password and the query texts of all its tabs. The database is not touched.";
+    let first = "This removes the connection, its saved password, the query texts of all its tabs and its AI chats. The database is not touched.";
     warning(first, running, download, transaction)
 }
 
@@ -866,7 +866,7 @@ mod tests {
             disconnect_body(true, true, true),
             "The running query is stopped. The download in progress is cancelled. Uncommitted changes will be lost."
         );
-        let delete = "This removes the connection, its saved password and the query texts of all its tabs. The database is not touched.";
+        let delete = "This removes the connection, its saved password, the query texts of all its tabs and its AI chats. The database is not touched.";
         assert_eq!(delete_body(false, false, false), delete);
         assert_eq!(
             delete_body(true, false, false),

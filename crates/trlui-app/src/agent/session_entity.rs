@@ -1,6 +1,6 @@
 //! One live Claude session: process, transcript persistence and display model.
 //!
-//! The entity never touches `AppState`; config changes leave as [`SessionEvent`]s.
+//! The entity holds no config; what there is to save leaves as [`SessionEvent`]s.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -42,7 +42,7 @@ pub struct LaunchSettings {
     pub permission_mode: PermissionMode,
 }
 
-/// Everything needed to spawn, read from `AppState` by the caller.
+/// Everything needed to spawn, gathered by the caller.
 pub struct SpawnContext {
     pub claude_path: PathBuf,
     pub env: EnvMap,
@@ -55,6 +55,8 @@ pub struct SpawnContext {
     pub started: bool,
     pub title_is_custom: bool,
     pub claude_check: ToolCheck,
+    /// Added after the standard arguments.
+    pub extra_args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +82,8 @@ pub struct SessionEntity {
     loaded: bool,
     model: TranscriptModel,
     writer: Option<TranscriptWriter>,
+    /// A transcript that is made with its first record.
+    unopened: Option<PathBuf>,
     write_warned: bool,
     process: Option<Rc<ClaudeProcess>>,
     /// What `process` runs with; `None` when it no longer matches any setting.
@@ -121,11 +125,29 @@ impl SessionEntity {
             this.update(cx, |s, cx| s.finish_load(result, cx)).ok();
         });
         Self {
+            _load_task: Some(task),
+            ..Self::blank(id)
+        }
+    }
+
+    /// A conversation that has no transcript yet: loaded, and without a file
+    /// until there is something to write.
+    pub fn empty(id: SessionId, transcript_path: PathBuf) -> Self {
+        Self {
+            loaded: true,
+            unopened: Some(transcript_path),
+            ..Self::blank(id)
+        }
+    }
+
+    fn blank(id: SessionId) -> Self {
+        Self {
             id,
             status: Status::Idle,
             loaded: false,
             model: TranscriptModel::default(),
             writer: None,
+            unopened: None,
             write_warned: false,
             process: None,
             launched: None,
@@ -141,7 +163,7 @@ impl SessionEntity {
             spawn_cancel: None,
             spawn_gen: 0,
             stopping_process: None,
-            _load_task: Some(task),
+            _load_task: None,
         }
     }
 
@@ -214,6 +236,15 @@ impl SessionEntity {
 
     /// Write the record, then apply it to the model without emitting.
     fn store(&mut self, rec: TranscriptRecord, cx: &mut Context<Self>) -> ListChange {
+        if let Some(path) = self.unopened.take() {
+            match TranscriptWriter::open(&path) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => {
+                    tracing::warn!(%e, "could not open transcript for writing");
+                    self.warn_write(cx);
+                }
+            }
+        }
         if let Some(w) = self.writer.as_mut()
             && let Err(e) = w.append(rec.clone())
         {
@@ -238,13 +269,24 @@ impl SessionEntity {
     // ------------------------------------------------------------ sending
 
     pub fn send_prompt(&mut self, text: String, ctx: SpawnContext, cx: &mut Context<Self>) {
+        self.send_with(text.clone(), text, ctx, cx);
+    }
+
+    /// Send `text` to Claude while the transcript keeps and shows `shown`.
+    pub fn send_with(
+        &mut self,
+        shown: String,
+        text: String,
+        ctx: SpawnContext,
+        cx: &mut Context<Self>,
+    ) {
         if !self.loaded || !matches!(self.status, Status::Idle | Status::Error) {
             return;
         }
         if self.model.user_count() == 0 && !ctx.title_is_custom {
-            cx.emit(SessionEvent::AutoTitle(extract_auto_title(&text)));
+            cx.emit(SessionEvent::AutoTitle(extract_auto_title(&shown)));
         }
-        self.persist(TranscriptRecord::User { text: text.clone() }, cx);
+        self.persist(TranscriptRecord::User { text: shown }, cx);
         self.set_status(Status::Running, cx);
         self.claude_id = Some(ctx.claude_session_id);
         self.started = ctx.started;
@@ -293,6 +335,7 @@ impl SessionEntity {
         .with_idle_timeout_minutes(ctx.idle_minutes);
         opts.model = ctx.launch.model.clone();
         opts.effort = ctx.launch.effort.clone();
+        opts.extra_args = ctx.extra_args;
         // A plan can only be approved into bypass mode if the process allows it.
         opts.allow_bypass = ctx.launch.permission_mode == PermissionMode::Plan
             && ctx.auto_mode == PermissionMode::BypassPermissions;
@@ -817,6 +860,7 @@ mod live_tests {
             started,
             title_is_custom: true,
             claude_check: status.claude.clone(),
+            extra_args: Vec::new(),
         }
     }
 

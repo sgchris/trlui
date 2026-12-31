@@ -1,11 +1,13 @@
-//! User / assistant text blocks and dividers.
+//! User / assistant text blocks and dividers, for any Claude transcript.
 
-use gpui::{IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui::{Context, Entity, IntoElement, ParentElement, SharedString, Styled, div, px};
 use gpui_component::clipboard::Clipboard;
 use gpui_component::label::Label;
+use gpui_component::message_scroller::MessageScrollerState;
 use gpui_component::text::TextView;
 use trlui_core::transcript::DividerKind;
 
+use crate::agent::session_model::ListChange;
 use crate::theme::{CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, META_FONT_SIZE, color, tokens};
 
 pub fn user_block(text: &str) -> impl IntoElement {
@@ -33,7 +35,7 @@ pub fn assistant_block(message_id: &str, text: &str) -> impl IntoElement {
 }
 
 /// Selectable markdown with a Copy button on every fenced code block.
-pub fn markdown(id: String, text: &str) -> impl IntoElement {
+pub fn markdown(id: String, text: &str) -> impl IntoElement + use<> {
     TextView::markdown(id, SharedString::from(text.to_string()))
         .selectable(true)
         .code_block_actions(|block, _, _| Clipboard::new("copy-code").value(block.code()))
@@ -55,4 +57,26 @@ pub fn divider(kind: DividerKind) -> impl IntoElement {
         .child(rule())
         .child(label)
         .child(rule())
+}
+
+/// Tell the scroller what changed in the `len` rows of its transcript.
+pub fn follow<V>(
+    scroller: &Entity<MessageScrollerState>,
+    change: &ListChange,
+    len: usize,
+    cx: &mut Context<V>,
+) {
+    scroller.update(cx, |s, cx| match *change {
+        ListChange::None => {}
+        ListChange::Appended(n) => {
+            s.append(n, cx);
+        }
+        ListChange::Updated(i) => {
+            s.remeasure_items(i..i + 1, cx);
+        }
+        ListChange::Removed(i) => {
+            s.splice(i..i + 1, 0, cx);
+        }
+        ListChange::Reset => s.reset(len, cx),
+    });
 }

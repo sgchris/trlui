@@ -3,11 +3,9 @@
 mod composer;
 mod error_card;
 pub mod format;
-mod message_block;
 mod prompt_card;
 mod reveal;
 mod session_state;
-mod settings_bar;
 mod status_bar;
 mod tool_card;
 mod transcript;
@@ -28,10 +26,11 @@ use trlui_core::ids::{ProjectId, SessionId, WorktreeId};
 use composer::Composer;
 use prompt_card::PromptForm;
 
-use crate::state::session_model::ListChange;
-use crate::state::{AppState, SessionEntity, SessionEvent, registry};
+use crate::agent::session_model::ListChange;
+use crate::agent::{SessionEntity, SessionEvent};
+use crate::state::{AppState, registry};
 use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, color, tokens};
-use crate::ui::{cut_text, icon};
+use crate::ui::{cut_text, icon, message};
 use crate::ui::sidebar::branch_label;
 
 const HEADER_HEIGHT: f32 = 44.0;
@@ -101,7 +100,7 @@ impl ChatView {
 
     fn on_list_change(&mut self, change: ListChange, cx: &mut Context<Self>) {
         let len = self.session.read(cx).model().items.len();
-        transcript::apply_list_change(&self.scroller, &change, len, cx);
+        message::follow(&self.scroller, &change, len, cx);
         // A loaded transcript may hold the row that was waited for.
         if matches!(change, ListChange::Reset) {
             self.locate_found(cx);

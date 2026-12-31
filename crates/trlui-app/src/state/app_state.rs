@@ -26,18 +26,18 @@ use trlui_core::ipc::IpcResponse;
 use super::head_watcher::{HEAD_DEBOUNCE, HeadWatcherManager, debounce_keys};
 pub use crate::shell::save::SaveSequencer;
 pub use crate::shell::toast::{Toast, ToastKind};
-use super::quit::{
-    refuse_while_quitting,
-};
 use super::registry::{self, ProjectHealth};
-use super::session_entity::{SessionEntity, SessionEvent, LaunchSettings, SpawnContext};
-use super::session_model::apply_turn_stats;
 use super::terminal_cwd::process_cwds;
 use super::terminal_entity::{TerminalEntity, TerminalEvent};
 use super::terminal_model::{
     TermStatus, TermStopBudget, next_terminal_index, shell_command, shell_name, terminal_env, terminal_title,
 };
 use super::terminal_pty::{SpawnSpec, stops_in_flight};
+use crate::agent::quit::refuse_while_quitting;
+use crate::agent::session_model::apply_turn_stats;
+use crate::agent::{
+    self, LaunchSettings, SessionEntity, SessionEvent, SpawnContext,
+};
 use crate::layout::{SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::platform;
 use crate::theme::Status;
@@ -147,17 +147,9 @@ fn launch_settings(
     models: &[ModelInfo],
     defaults: &DefaultsConfig,
 ) -> LaunchSettings {
-    // `default` in the CLI's list means: pass no `--model`.
-    let model = picked.model.clone().filter(|m| m != DEFAULT_MODEL);
-    let listed = models.iter().find(|m| m.value == model.as_deref().unwrap_or(DEFAULT_MODEL));
-    let effort = picked
-        .effort
-        .clone()
-        .filter(|e| listed.is_none_or(|m| m.effort_levels.contains(e)));
-    LaunchSettings { model, effort, permission_mode: defaults.cli_mode(picked.mode) }
+    let mode = defaults.cli_mode(picked.mode);
+    agent::launch_settings(picked.model.as_deref(), picked.effort.as_deref(), models, mode)
 }
-
-pub const DEFAULT_MODEL: &str = "default";
 
 /// A thread, as the search sees it.
 #[derive(Debug, Clone)]
@@ -1548,7 +1540,8 @@ impl AppState {
         Some(entity)
     }
 
-    pub fn spawn_context(&self, id: &SessionId) -> Result<SpawnContext, String> {
+    /// The resolved toolchain and `claude`'s path, or why it can't be run.
+    fn claude(&self) -> Result<(&ToolchainStatus, &Path), String> {
         if self.quitting {
             return Err("Trlui is quitting.".into());
         }
@@ -1561,6 +1554,18 @@ impl AppState {
         let ToolCheck::Ok { path, .. } = &status.claude else {
             return Err("Checking for claude…".into());
         };
+        Ok((status, path))
+    }
+
+    /// What running `claude` outside a session needs.
+    pub fn claude_access(&self) -> Result<(PathBuf, EnvMap, ToolCheck, u32), String> {
+        let (status, path) = self.claude()?;
+        let idle = self.config.defaults.claude_idle_timeout_minutes;
+        Ok((path.to_path_buf(), status.env.clone(), status.claude.clone(), idle))
+    }
+
+    pub fn spawn_context(&self, id: &SessionId) -> Result<SpawnContext, String> {
+        let (status, path) = self.claude()?;
         let (pid, wid) = registry::session_location(&self.config, id)
             .ok_or_else(|| "This session no longer exists.".to_string())?;
         if self.is_project_missing(&pid) || self.is_worktree_missing(&pid, &wid) {
@@ -1575,7 +1580,7 @@ impl AppState {
             .ok_or_else(|| "This session no longer exists.".to_string())?;
         let defaults = &self.config.defaults;
         Ok(SpawnContext {
-            claude_path: path.clone(),
+            claude_path: path.to_path_buf(),
             env: status.env.clone(),
             launch: launch_settings(&session.settings, &self.models, defaults),
             auto_mode: defaults.auto_mode(),
@@ -1585,6 +1590,7 @@ impl AppState {
             started: session.claude_session_started,
             title_is_custom: session.title_is_custom,
             claude_check: status.claude.clone(),
+            extra_args: Vec::new(),
         })
     }
 

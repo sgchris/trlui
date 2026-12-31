@@ -105,6 +105,9 @@ pub fn icon_button(id: impl Into<gpui::ElementId>, name: IconName) -> Button {
     Button::new(id).ghost().icon(name).w(px(28.0)).h(px(28.0))
 }
 pub mod chat;
+pub mod composer;
+pub mod message;
+pub mod pickers;
 pub mod terminal;
 
 #[cfg(test)]

@@ -1,20 +1,20 @@
 //! Auto-growing composer and Stop button (Spec §7.4, §8.5).
 
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
+    ParentElement, Styled, Subscription, Window, div, px,
 };
-use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
-use gpui_component::{Disableable as _, h_flex, v_flex};
-use gpui_kit_assets::IconName;
+use gpui_component::input::{InputEvent, TextareaState};
+use gpui_component::{Disableable as _, v_flex};
 use trlui_core::ids::SessionId;
 
 use super::{CONTENT_MAX_W, ChatView};
-use crate::layout::{COMPOSER_MAX_LINES, COMPOSER_MIN_LINES};
-use crate::state::{AppState, SessionEntity};
-use crate::theme::{CHAT_FONT_SIZE, META_FONT_SIZE, Status, color, tokens};
-use crate::ui::icon_button;
+use crate::agent::SessionEntity;
+use crate::state::AppState;
+use crate::theme::{META_FONT_SIZE, Status, color, tokens};
+use crate::ui::{composer, pickers};
 
 const PLACEHOLDER: &str = "Message Claude…";
 const LOADING_COPY: &str = "Loading transcript…";
@@ -27,12 +27,7 @@ pub(super) struct Composer {
 
 impl Composer {
     pub(super) fn new(draft: String, window: &mut Window, cx: &mut Context<ChatView>) -> Self {
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(COMPOSER_MIN_LINES, COMPOSER_MAX_LINES)
-                .submit_on_enter(true)
-                .placeholder(PLACEHOLDER)
-        });
+        let input = cx.new(|cx| composer::state(PLACEHOLDER, window, cx));
         if !draft.is_empty() {
             // `set_value` leaves the caret at the start; typing resumes at the end.
             input.update(cx, |i, cx| {
@@ -98,6 +93,19 @@ impl ChatView {
         self.scroller.update(cx, |s, cx| s.scroll_to_end(cx));
     }
 
+    /// The session's model, effort and mode.
+    fn render_pickers(&self, running: bool, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.app_state.read(cx);
+        let models = state.models().to_vec();
+        let picked = state.session_settings(&self.session_id);
+        let mode = state.defaults().session_mode(picked.mode);
+        let (state, id) = (self.app_state.clone(), self.session_id.clone());
+        let on_pick: pickers::OnPick = Rc::new(move |next, cx| {
+            state.update(cx, |s, cx| s.set_session_settings(&id, next, cx));
+        });
+        pickers::bar(&models, &picked, Some(mode), running, on_pick)
+    }
+
     pub(super) fn render_composer(
         &mut self,
         window: &mut Window,
@@ -114,16 +122,11 @@ impl ChatView {
         let running = matches!(status, Status::Running | Status::Waiting);
 
         let button = if running {
-            icon_button("composer-stop", IconName::Square)
-                .outline()
-                .tooltip("Stop")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.update(cx, |s, cx| s.stop_turn(cx));
-                }))
+            composer::stop_button().on_click(cx.listener(|this, _, _, cx| {
+                this.session.update(cx, |s, cx| s.stop_turn(cx));
+            }))
         } else {
-            icon_button("composer-send", IconName::ArrowUp)
-                .primary()
-                .tooltip("Send")
+            composer::send_button()
                 .disabled(empty || disabled)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         };
@@ -138,44 +141,15 @@ impl ChatView {
                     .child(r),
             );
         }
-        let settings = self.render_settings_bar(running, cx);
-        let field = v_flex()
-            .w_full()
-            .gap_1()
-            .p(px(4.0))
-            .rounded(px(12.0))
-            // The padding around the textarea is part of the field.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.focus_composer(window, cx)),
-            )
-            .border_1()
-            .border_color(color(if focused { tokens::ACCENT_SOFT } else { tokens::BORDER }))
-            .bg(color(if disabled && !running { tokens::CHROME } else { tokens::SURFACE }))
-            .child(
-                div().w_full().min_w_0().child(
-                    // On the textarea itself: its own default size wins over a parent's.
-                    Textarea::new(&self.composer.input)
-                        .text_size(px(CHAT_FONT_SIZE))
-                        .appearance(false)
-                        .disabled(disabled && !running),
-                ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_1()
-                    .items_center()
-                    .justify_between()
-                    // A click on a picker must not pull focus to the textarea.
-                    .child(
-                        div()
-                            .min_w_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(settings),
-                    )
-                    .child(button),
-            );
+        let settings = self.render_pickers(running, cx);
+        let field = composer::field(
+            &self.composer.input,
+            disabled && !running,
+            focused,
+            cx.listener(|this, _, window, cx| this.focus_composer(window, cx)),
+            settings,
+            button,
+        );
         div()
             .w_full()
             .flex_none()

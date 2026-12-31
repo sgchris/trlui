@@ -1,6 +1,8 @@
-//! The session's model, effort and mode pickers under the composer text (Spec §7.4).
+//! The model, effort and mode pickers under a composer's text (Spec §7.4).
 
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, px};
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, px};
 use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::h_flex;
@@ -8,8 +10,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use trlui_core::claude::ModelInfo;
 use trlui_core::config::{SessionMode, SessionSettings};
 
-use super::ChatView;
-use crate::state::DEFAULT_MODEL;
+use crate::agent::DEFAULT_MODEL;
 use crate::theme::{META_FONT_SIZE, color, tokens};
 
 const DEFAULT_MODEL_LABEL: &str = "Default model";
@@ -70,110 +71,116 @@ fn picker(id: &'static str, label: String, disabled: bool) -> Button {
         .text_color(color(tokens::TEXT_MUTED))
 }
 
-impl ChatView {
-    /// A menu row that saves `next` as this session's settings.
-    fn choice(
-        &self,
-        label: impl Into<gpui::SharedString>,
-        checked: bool,
-        next: SessionSettings,
-    ) -> impl Fn(&ChatView) -> PopupMenuItem {
-        let label = label.into();
-        move |view: &ChatView| {
-            let (state, id, next) = (view.app_state.clone(), view.session_id.clone(), next.clone());
-            PopupMenuItem::new(label.clone()).checked(checked).on_click(move |_, _, cx| {
-                state.update(cx, |s, cx| s.set_session_settings(&id, next.clone(), cx));
-            })
+/// Saves what was picked.
+pub type OnPick = Rc<dyn Fn(SessionSettings, &mut App)>;
+
+/// A menu row that picks `next`.
+fn choice(
+    label: impl Into<SharedString>,
+    checked: bool,
+    next: SessionSettings,
+    on_pick: &OnPick,
+) -> PopupMenuItem {
+    let on_pick = on_pick.clone();
+    PopupMenuItem::new(label.into())
+        .checked(checked)
+        .on_click(move |_, _, cx| on_pick(next.clone(), cx))
+}
+
+fn model_items(
+    models: &[ModelInfo],
+    now: &SessionSettings,
+    older: bool,
+    on_pick: &OnPick,
+) -> Vec<PopupMenuItem> {
+    let value = now.model.as_deref().unwrap_or(DEFAULT_MODEL);
+    models
+        .iter()
+        .filter(|m| m.older == older)
+        .map(|m| {
+            let next = with_model(now.clone(), &m.value, models);
+            choice(m.display_name.clone(), m.value == value, next, on_pick)
+        })
+        .collect()
+}
+
+/// The pickers for `picked`. `mode` is the mode in force; `None` leaves that
+/// picker out.
+pub fn bar(
+    models: &[ModelInfo],
+    picked: &SessionSettings,
+    mode: Option<SessionMode>,
+    disabled: bool,
+    on_pick: OnPick,
+) -> AnyElement {
+    let label = model_label(models, picked.model.as_deref());
+    let model = picker("pick-model", label, disabled).dropdown_menu({
+        let (models, now, on_pick) = (models.to_vec(), picked.clone(), on_pick.clone());
+        move |mut menu: PopupMenu, window, cx| {
+            if models.is_empty() {
+                return menu.label(LOADING_LABEL);
+            }
+            for item in model_items(&models, &now, false, &on_pick) {
+                menu = menu.item(item);
+            }
+            if models.iter().any(|m| m.older) {
+                let (models, now, on_pick) = (models.clone(), now.clone(), on_pick.clone());
+                menu = menu.separator().submenu(OLDER_LABEL, window, cx, move |mut sub, _, _| {
+                    for item in model_items(&models, &now, true, &on_pick) {
+                        sub = sub.item(item);
+                    }
+                    sub
+                });
+            }
+            menu
         }
-    }
+    });
 
-    fn model_items(&self, models: &[ModelInfo], now: &SessionSettings, older: bool) -> Vec<PopupMenuItem> {
-        models
-            .iter()
-            .filter(|m| m.older == older)
-            .map(|m| {
-                let value = now.model.as_deref().unwrap_or(DEFAULT_MODEL);
-                let next = with_model(now.clone(), &m.value, models);
-                self.choice(m.display_name.clone(), m.value == value, next)(self)
-            })
-            .collect()
-    }
-
-    pub(super) fn render_settings_bar(&mut self, running: bool, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.app_state.read(cx);
-        let models = state.models().to_vec();
-        let picked = state.session_settings(&self.session_id);
-        let mode = state.defaults().session_mode(picked.mode);
-        let view = cx.entity();
-
-        let model = picker("pick-model", model_label(&models, picked.model.as_deref()), running)
-            .dropdown_menu({
-                let (view, models, now) = (view.clone(), models.clone(), picked.clone());
-                move |mut menu: PopupMenu, window, cx| {
-                    if models.is_empty() {
-                        return menu.label(LOADING_LABEL);
-                    }
-                    for item in view.read(cx).model_items(&models, &now, false) {
-                        menu = menu.item(item);
-                    }
-                    if models.iter().any(|m| m.older) {
-                        let (view, models, now) = (view.clone(), models.clone(), now.clone());
-                        menu = menu.separator().submenu(OLDER_LABEL, window, cx, move |mut sub, _, cx| {
-                            for item in view.read(cx).model_items(&models, &now, true) {
-                                sub = sub.item(item);
-                            }
-                            sub
-                        });
-                    }
-                    menu
+    let effort = efforts(models, picked).map(|levels| {
+        let label = picked.effort.as_deref().map_or(DEFAULT_EFFORT_LABEL.into(), effort_label);
+        picker("pick-effort", label, disabled).dropdown_menu({
+            let (now, on_pick) = (picked.clone(), on_pick.clone());
+            move |mut menu: PopupMenu, _, _| {
+                let default = SessionSettings { effort: None, ..now.clone() };
+                let unset = now.effort.is_none();
+                menu = menu.item(choice(DEFAULT_EFFORT_LABEL, unset, default, &on_pick));
+                for level in &levels {
+                    let next = SessionSettings { effort: Some(level.clone()), ..now.clone() };
+                    let checked = now.effort.as_ref() == Some(level);
+                    menu = menu.item(choice(effort_label(level), checked, next, &on_pick));
                 }
-            });
+                menu
+            }
+        })
+    });
 
-        let effort = efforts(&models, &picked).map(|levels| {
-            let label = picked.effort.as_deref().map_or(DEFAULT_EFFORT_LABEL.into(), effort_label);
-            picker("pick-effort", label, running).dropdown_menu({
-                let (view, now) = (view.clone(), picked.clone());
-                move |mut menu: PopupMenu, _, cx| {
-                    let this = view.read(cx);
-                    let default = SessionSettings { effort: None, ..now.clone() };
-                    menu = menu.item(this.choice(DEFAULT_EFFORT_LABEL, now.effort.is_none(), default)(this));
-                    for level in &levels {
-                        let next = SessionSettings { effort: Some(level.clone()), ..now.clone() };
-                        let checked = now.effort.as_ref() == Some(level);
-                        menu = menu.item(this.choice(effort_label(level), checked, next)(this));
-                    }
-                    menu
-                }
-            })
-        });
-
-        let mode_label = match mode {
+    let mode_picker = mode.map(|mode| {
+        let label = match mode {
             SessionMode::Auto => "Auto",
             SessionMode::Plan => "Plan",
         };
-        let mode_picker = picker("pick-mode", mode_label.into(), running).dropdown_menu({
-            let now = picked.clone();
-            move |mut menu: PopupMenu, _, cx| {
-                let this = view.read(cx);
+        picker("pick-mode", label.into(), disabled).dropdown_menu({
+            let (now, on_pick) = (picked.clone(), on_pick.clone());
+            move |mut menu: PopupMenu, _, _| {
                 for (label, value) in [
                     ("Auto: work without asking", SessionMode::Auto),
                     ("Plan: propose before changing", SessionMode::Plan),
                 ] {
                     let next = SessionSettings { mode: Some(value), ..now.clone() };
-                    menu = menu.item(this.choice(label, mode == value, next)(this));
+                    menu = menu.item(choice(label, mode == value, next, &on_pick));
                 }
                 menu
             }
-        });
+        })
+    });
 
-        h_flex()
-            .min_w_0()
-            .gap_1()
-            .child(model)
-            .children(effort)
-            .child(mode_picker)
-            .into_any_element()
-    }
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .child(model)
+        .children(effort)
+        .children(mode_picker)
+        .into_any_element()
 }
 
 #[cfg(test)]

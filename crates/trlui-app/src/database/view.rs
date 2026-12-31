@@ -1,6 +1,7 @@
 //! Everything below the title bar while the Database tab is shown.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -10,12 +11,14 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
-use gpui_component::resizable::{ResizableState, resizable_panel, v_resizable};
+use gpui_component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_component::{TITLE_BAR_HEIGHT, WindowExt as _, v_flex};
 use gpui_kit_assets::IconName;
 use trlui_core::ids::{ConnectionId, TabId};
 use trlui_db::model::{ErrorKind, TxState};
 
+use super::chat_panel::{CHAT_MAX, CHAT_MIN, ChatUi};
+use super::claude::ClaudeHost;
 use super::connection_form::{self, FormMode};
 use super::editor::{RunQuery, SqlEditor, SqlEditorEvent, StopQuery};
 use super::login_dialog;
@@ -85,12 +88,18 @@ pub struct DatabaseView {
     split_height: f32,
     pub(super) menu_open: bool,
     ticker: Option<Task<()>>,
+    pub(super) chat: ChatUi,
     shown_once: bool,
     _observe: Subscription,
 }
 
 impl DatabaseView {
-    pub fn new(db: Entity<DbState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        db: Entity<DbState>,
+        claude: Rc<dyn ClaudeHost>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = cx.observe_in(&db, window, |this, _, window, cx| {
             this.drain_notices(window, cx);
             cx.notify();
@@ -112,6 +121,7 @@ impl DatabaseView {
             split_height: 0.0,
             menu_open: false,
             ticker: None,
+            chat: ChatUi::new(claude, window, cx),
             shown_once: false,
             _observe: observe,
         }
@@ -136,6 +146,7 @@ impl DatabaseView {
         {
             session.update(cx, |s, cx| s.connect(cx));
         }
+        self.chat.host.load_models(cx);
     }
 
     /// The session of the active tab.
@@ -582,7 +593,7 @@ impl Render for DatabaseView {
                     .into_any_element()
             }
         };
-        v_flex()
+        let main = v_flex()
             .size_full()
             .key_context("Database")
             .track_focus(&self.focus)
@@ -608,7 +619,37 @@ impl Render for DatabaseView {
                     this.cycle_tab(-1, window, cx)
                 }))
             })
-            .child(content)
+            .child(content);
+
+        // Beside the screen, outside its keys: `Ctrl+Enter` there runs nothing.
+        let db = self.db.read(cx);
+        let (open, width) = (db.ui().chat_open, db.ui().chat_width);
+        let shown = db.selected().filter(|_| db.locked().is_none() && open).cloned();
+        let panel = shown.and_then(|id| self.chat_panel(&id, window, cx));
+        let Some(panel) = panel else {
+            return main.into_any_element();
+        };
+        let view = cx.entity().downgrade();
+        h_resizable("database-chat-split")
+            .with_state(&self.chat.split)
+            .on_resize(move |split, _, cx| {
+                let Some(&width) = split.read(cx).sizes().first() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    this.db
+                        .update(cx, |db, cx| db.set_chat_ui(Some(width.into()), None, cx));
+                })
+                .ok();
+            })
+            .child(
+                resizable_panel()
+                    .size(px(width))
+                    .size_range(px(CHAT_MIN)..px(CHAT_MAX))
+                    .child(panel),
+            )
+            .child(resizable_panel().child(main))
+            .into_any_element()
     }
 }
 
@@ -623,7 +664,7 @@ pub(super) mod tests {
     use super::*;
     use crate::database::editor;
     use crate::database::session::{Activity, ConnState};
-    use crate::database::test_support::{sqlite, tab};
+    use crate::database::test_support::{FakeClaude, sqlite, tab};
 
     #[test]
     fn fraction_is_clamped() {
@@ -637,6 +678,7 @@ pub(super) mod tests {
         pub db: Entity<DbState>,
         pub view: Entity<DatabaseView>,
         pub id: ConnectionId,
+        pub claude: Rc<FakeClaude>,
         pub cx: &'a mut VisualTestContext,
         pub _dir: tempfile::TempDir,
     }
@@ -658,9 +700,11 @@ pub(super) mod tests {
             db.select(&id, cx);
             db.set_query(&tab, text.into(), 0, 0, cx);
         });
+        let claude = FakeClaude::new(dir.path());
         let mut built = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| DatabaseView::new(db.clone(), window, cx));
+            let host = Rc::new(claude.clone());
+            let view = cx.new(|cx| DatabaseView::new(db.clone(), host, window, cx));
             built = Some(view.clone());
             gpui_component::Root::new(view, window, cx)
         });
@@ -668,6 +712,7 @@ pub(super) mod tests {
             db,
             view: built.unwrap(),
             id,
+            claude,
             cx,
             _dir: dir,
         };

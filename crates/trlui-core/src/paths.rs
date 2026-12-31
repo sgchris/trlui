@@ -76,6 +76,20 @@ impl TrluiPaths {
         self.queries_dir().join(format!("{id}.sql"))
     }
 
+    pub fn db_chats_path(&self) -> PathBuf {
+        self.base.join("db_chats.json")
+    }
+
+    /// The transcript of one database chat.
+    pub fn db_chat_transcript_path(&self, id: &SessionId) -> PathBuf {
+        self.base.join("db-chats").join(format!("{id}.jsonl"))
+    }
+
+    /// Where the database chats' `claude` runs: no project, so no settings apply.
+    pub fn db_ai_dir(&self) -> PathBuf {
+        self.base.join("db-ai")
+    }
+
     /// Spool files; never kept across runs.
     pub fn db_tmp_dir(&self) -> PathBuf {
         self.base.join("tmp")

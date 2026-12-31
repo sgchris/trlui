@@ -517,6 +517,9 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 ├── databases.json         # database connections and Database tab state
 ├── code.json              # Code tab: chosen worktree and what is remembered per worktree
 ├── queries/<tab_id>.sql   # query text, one file per query tab
+├── db_chats.json          # AI chats of the database connections (database spec §17)
+├── db-chats/<id>.jsonl    # their transcripts, as §10.2
+├── db-ai/                 # empty; where the database chats' claude runs
 ├── tmp/<ulid>.rows        # rows of large results, never kept across runs
 ├── logs/trlui.log         # tracing output
 └── sessions/

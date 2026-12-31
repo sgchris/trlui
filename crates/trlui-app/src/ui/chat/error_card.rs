@@ -12,7 +12,7 @@ use gpui_kit_assets::IconName;
 use trlui_core::claude::ActionHint;
 
 use super::ChatView;
-use crate::state::session_model::ErrorCard;
+use crate::agent::session_model::ErrorCard;
 use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};
 use crate::ui::icon;
 

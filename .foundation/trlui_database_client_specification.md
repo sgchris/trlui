@@ -27,7 +27,7 @@ Look at and query a project's databases without leaving Trlui. The window gets t
 - Running a whole script or a text selection; one run is one query.
 - Encrypting saved passwords (§4.3).
 - Query history, saved snippets, bound parameters, charts, SQL formatting.
-- Giving Claude sessions access to connections.
+- Giving Claude access to connections: the AI chat (§17) sees the schema and the query text, and runs nothing.
 
 ### 1.4 What would make it a failure
 - Running a different query from the one the user meant.
@@ -522,10 +522,11 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 | Results (height) | 160 px | 60% | All but the editor minimum |
 | Results grid (width) | 320 px | 75% | Full width |
 | Value panel (width) | 240 px | 25% | 60% of the results width |
+| AI chat (width, §17) | 260 px | 360 px | 640 px |
 
 - The editor and results share the height below the title bar, the top bar and the tab row.
 - Handles follow Main §7.2: 4 px to grab, 1 px visible.
-- Sizes are saved as fractions, so they survive a window resize, and clamped to these limits.
+- Sizes are saved as fractions, so they survive a window resize, and clamped to these limits. The AI chat width is saved in pixels.
 - The editor, grid, JSON view and value panel show a scroll bar on an axis only when its content overflows.
 
 ## 11. Persistence
@@ -533,13 +534,16 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 ~/.trlui/
 ├── databases.json       # connections, their query tabs and Database tab state
 ├── queries/<tab_id>.sql # one per query tab
+├── db_chats.json        # the AI chats of each connection (§17)
+├── db-chats/<id>.jsonl  # their transcripts, as Main §10.2
+├── db-ai/               # empty; the chats' `claude` runs here
 └── tmp/<ulid>.rows      # spool files, never kept across runs (§6.5)
 ```
 ```json
 {
   "version": 2,
   "selected": "db_01JG...",
-  "ui": { "editor_fraction": 0.4, "value_panel_fraction": 0.25 },
+  "ui": { "editor_fraction": 0.4, "value_panel_fraction": 0.25, "chat_width": 360, "chat_open": true },
   "connections": [
     {
       "id": "db_01JG...", "name": "shop-dev",
@@ -576,8 +580,8 @@ From the left: a **Table | JSON** switch (Table is the default, and the choice i
 
 ## 12. Quit
 The frame runs Main §11.2 over all screens:
-1. Collect unfinished work from every screen and ask once. The Database screen reports running queries, unfinished downloads and open transactions.
-2. Shut all screens down at the same time, within the same 6 s. A screen that doesn't finish is killed, and the others are not held up. The Database screen stops its queries and downloads, then closes its connections.
+1. Collect unfinished work from every screen and ask once. The Database screen reports running queries, unfinished downloads, open transactions and AI answers still being written.
+2. Shut all screens down at the same time, within the same 6 s. A screen that doesn't finish is killed, and the others are not held up. The Database screen stops its queries, downloads and answers, then closes its connections.
 3. Every screen saves its own files. The Database screen writes `databases.json` and the query files, and deletes spool files.
 
 ## 13. Changes to the main spec and rules
@@ -639,6 +643,7 @@ Six tasks in `.tasks/`, each with its own plan and tests:
 | [14](../.tasks/14-database-results-suggestions.md) | Suggestions, copying, value panel, JSON view, download, quit, final checks | 12, 13 |
 | [16](../.tasks/16-database-query-tabs.md) | Query tabs for each connection | 11–14 |
 | [17](../.tasks/17-database-query-variables.md) | Variables in queries (§6.8) | 11–14, 16 |
+| [21](../.tasks/21-database-ai-chat.md) | The AI chat (§17) | 16 |
 
 12 and 13 can run in parallel.
 
@@ -665,3 +670,35 @@ Six tasks in `.tasks/`, each with its own plan and tests:
 | 18 | Tab numbers and closing | `Tab N` numbering, the neighbour that becomes active, closed text deleted for good (§4.1) | Proposed |
 | 19 | Tab input | Rename, mouse, keys, connect when first shown, activity dot (§4.1, §5.1) | Proposed |
 | 20 | Variables | `name := value` in the query text, used as `{{name}}`, also inside strings; a missing one blocks the query (§6.8) | Confirmed |
+
+## 17. AI chat
+Questions about the queries, answered by Claude, beside the screen.
+
+### 17.1 Panel
+- Left of the whole screen (bar, tabs, editor and results), resizable (§10). The header hides it; a button at the left of the top bar brings it back. Width and visibility are saved.
+- It belongs to the selected connection, so it isn't shown without one.
+- **Header:** a dropdown with the chat's title, listing the 5 most recent chats of the connection; **New chat**; hide. Older chats stay on disk, unlisted.
+- **Transcript:** questions and answers as in AI Sessions (markdown, Copy on code blocks). There is no button that puts SQL into the editor.
+- **Composer:** the field of AI Sessions: 3 to 8 lines, `Enter` sends, `Shift+Enter` adds a line, **Stop** while answering, and the model and effort pickers. No Auto/Plan picker.
+- The panel is outside the screen's key context, so no key in it runs or stops a query.
+- A chat keeps answering when another chat or connection is shown.
+
+### 17.2 Marking
+Text selected in the query editor shows above the composer as "Marked: lines 3–7" with an ×, which drops the selection. It goes with the next question and shows under it in the transcript.
+
+### 17.3 What Claude gets
+With the question, in one message:
+- the marked text; the query at the caret; the tab's text;
+- the last failed query, its message and the position. Only for errors of the query itself: not the `detail`, which can quote row values, and not connection errors, which can name the server or user. A message can still quote a value now and then;
+- the schema: tables and views with columns and types, and foreign keys. Sent with the first question and again when it changes. Up to 40,000 bytes, saying what was left out. Without a connection it is not sent and the panel says so.
+
+Query and marked text are cut at 20,000 bytes, saying so. **Never** rows, passwords or connection settings. Nothing sent or received is logged. The transcript keeps the question and the marked text, not the rest.
+
+### 17.4 A chat can only talk
+`claude` runs as in Main §8 in `~/.trlui/db-ai/`, with permission mode `dontAsk` and `--tools "" --safe-mode --strict-mcp-config --system-prompt <one line>`: no tools, no hooks, no plugins, no MCP servers, no `CLAUDE.md` or memory. The prompt names the dialect and says to treat names, queries and errors as data. It is one line because a Windows batch shim takes no newline in an argument.
+
+### 17.5 Storage
+`db_chats.json` (version 1) holds, per chat: id, connection, Claude session id, title (from the first question), time, model, effort and a hash of the schema sent. `DbState` writes it, as `databases.json`, with mode `0600` on Unix, where the transcripts' folder is `0700`. A corrupt file is moved aside; a newer one is left alone and the chat says to update Trlui. A chat is saved with its first question. Deleting a connection deletes its chats and their transcripts, and the dialog says so.
+
+### 17.6 Code
+The session process, transcript model and stop logic live in `agent/`, and the message blocks, composer field and pickers in `ui/message.rs`, `ui/composer.rs` and `ui/pickers.rs`; both screens use them. The window gives the screen `claude`'s path, environment and models through a `ClaudeHost` (§3.1).

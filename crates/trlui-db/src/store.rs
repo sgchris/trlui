@@ -40,6 +40,9 @@ impl Default for DatabasesFile {
 pub struct DbUi {
     pub editor_fraction: f32,
     pub value_panel_fraction: f32,
+    /// Width of the AI chat panel, and whether it is shown.
+    pub chat_width: f32,
+    pub chat_open: bool,
 }
 
 impl Default for DbUi {
@@ -47,6 +50,8 @@ impl Default for DbUi {
         Self {
             editor_fraction: 0.4,
             value_panel_fraction: 0.25,
+            chat_width: 360.0,
+            chat_open: true,
         }
     }
 }
@@ -64,6 +69,8 @@ pub enum DbLoad {
 pub enum DbStoreError {
     #[error("databases.json version {found} is newer than this Trlui supports; update Trlui")]
     UnsupportedVersion { found: u32 },
+    #[error("db_chats.json version {found} is newer than this Trlui supports; update Trlui")]
+    UnsupportedChats { found: u32 },
     #[error("couldn't access {path}: {source}")]
     Io {
         path: PathBuf,
@@ -74,7 +81,7 @@ pub enum DbStoreError {
     Serialize(#[from] serde_json::Error),
 }
 
-fn store_io(path: &Path) -> impl FnOnce(io::Error) -> DbStoreError {
+pub(crate) fn store_io(path: &Path) -> impl FnOnce(io::Error) -> DbStoreError {
     let path = path.to_path_buf();
     move |source| DbStoreError::Io { path, source }
 }
@@ -170,9 +177,11 @@ fn upgrade(
     save(paths, file)
 }
 
-fn backup_path(path: &Path) -> PathBuf {
+/// A free name beside `path` for a file that could not be parsed.
+pub(crate) fn backup_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let base = format!(
-        "databases.json.corrupt-{}",
+        "{name}.corrupt-{}",
         chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
     );
     let mut candidate = path.with_file_name(&base);

@@ -13,8 +13,8 @@ use trlui_core::transcript::Decision;
 
 use super::ChatView;
 use super::format::tool_header;
-use crate::state::session_entity::PLAN_TOOL;
-use crate::state::session_model::{
+use crate::agent::session_entity::PLAN_TOOL;
+use crate::agent::session_model::{
     Answer, PromptCard, Question, ask_updated_input, parse_questions,
 };
 use crate::theme::{META_FONT_SIZE, MONO_FONT_SIZE, Status, color, tokens};

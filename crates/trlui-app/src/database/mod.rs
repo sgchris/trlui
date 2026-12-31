@@ -1,6 +1,8 @@
 //! The Database tab: everything it needs, and nothing from the other screens.
 
 mod completion;
+mod chat_panel;
+pub mod claude;
 mod connection_form;
 pub mod editor;
 pub mod export;

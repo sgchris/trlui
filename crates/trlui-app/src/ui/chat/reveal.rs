@@ -12,8 +12,9 @@ use gpui_component::clipboard::Clipboard;
 use gpui_component::text::{CaretAffinity, RangeHighlight, TextView, TextViewState};
 use trlui_core::transcript::search::{At, Matcher};
 
-use super::{ChatView, message_block};
-use crate::state::session_model::Item;
+use super::ChatView;
+use crate::agent::session_model::Item;
+use crate::ui::message;
 use crate::theme::{CHAT_FONT_SIZE, CHAT_LINE_HEIGHT, color, tokens};
 
 /// How many frames the match is waited for before the row is left where it is.
@@ -172,7 +173,7 @@ impl ChatView {
                 let styled = StyledText::new(text.clone())
                     .with_highlights(ranges.into_iter().map(|r| (r, mark)));
                 let layout = styled.layout().clone();
-                Some(centred(message_block::user_frame().child(styled), found, move |top, _| {
+                Some(centred(message::user_frame().child(styled), found, move |top, _| {
                     let at = layout.position_for_index(first)?;
                     Some(at.y - top + px(CHAT_LINE_HEIGHT / 2.0))
                 }))

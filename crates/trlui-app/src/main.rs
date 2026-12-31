@@ -1,4 +1,5 @@
 mod actions;
+mod agent;
 mod code;
 mod database;
 mod layout;
@@ -16,6 +17,7 @@ use gpui::{
     PromptLevel, Render, Styled, Subscription, TitlebarOptions, Window, WindowOptions, div, px, size,
 };
 use trlui_core::TrluiPaths;
+use trlui_core::claude::ModelInfo;
 use trlui_core::config::{ConfigLoadError, ConfigStore, LoadOutcome, Project};
 use trlui_core::git::LiveBranch;
 use trlui_core::ids::{ProjectId, WorktreeId};
@@ -27,6 +29,7 @@ use trlui_core::logging::init_logging;
 use crate::actions::OpenInCode;
 use crate::code::screen::{CODE_ID, CodeScreen, Opener};
 use crate::code::worktrees::KnownWorktree;
+use crate::database::claude::{ClaudeAccess, ClaudeHost};
 use crate::database::screen::DatabaseScreen;
 use crate::layout::{DEFAULT_WINDOW, MIN_WINDOW, default_size, restore_bounds};
 use crate::shell::quit::{ProcessGuards, request_quit};
@@ -178,7 +181,12 @@ fn main() {
             register_open_in_code(code.opener(), cx);
             let screens: Vec<Rc<dyn Screen>> = vec![
                 Rc::new(SessionsScreen::new(state_for_window.clone(), window, cx)),
-                Rc::new(DatabaseScreen::new(paths, window, cx)),
+                Rc::new(DatabaseScreen::new(
+                    paths,
+                    Rc::new(state_for_window.clone()),
+                    window,
+                    cx,
+                )),
                 Rc::new(code),
             ];
             let prefs = Rc::new(state_for_window);
@@ -280,6 +288,31 @@ impl code::worktrees::WorktreeSource for Entity<AppState> {
         let project = state.config().projects.iter().find(|p| &p.id == project)?;
         let worktree = project.worktrees.iter().find(|w| &w.id == worktree)?;
         Some(worktree.path.clone())
+    }
+
+    fn observe(&self, on_change: Box<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
+        cx.observe(self, move |_, cx| on_change(cx))
+    }
+}
+
+/// The Database tab's view of AI Sessions: how to run `claude`.
+impl ClaudeHost for Entity<AppState> {
+    fn access(&self, cx: &App) -> Result<ClaudeAccess, String> {
+        let (claude_path, env, check, idle_minutes) = self.read(cx).claude_access()?;
+        Ok(ClaudeAccess {
+            claude_path,
+            env,
+            check,
+            idle_minutes,
+        })
+    }
+
+    fn models(&self, cx: &App) -> Vec<ModelInfo> {
+        self.read(cx).models().to_vec()
+    }
+
+    fn load_models(&self, cx: &mut App) {
+        self.update(cx, |s, cx| s.load_models(cx));
     }
 
     fn observe(&self, on_change: Box<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
@@ -456,13 +489,16 @@ mod tests {
 
     /// Each `crate::ui::` use in the Database screen must name only shared helpers.
     fn only_shared_ui(text: &str) -> bool {
-        const SHARED: [&str; 6] = [
+        const SHARED: [&str; 9] = [
             "icon",
             "icon_button",
             "status_bar_shell",
             "status_item",
             "cut_text",
             "cut_styled",
+            "composer",
+            "message",
+            "pickers",
         ];
         text.split("crate::ui::").skip(1).all(|rest| {
             let names = match rest.strip_prefix('{') {
@@ -556,7 +592,10 @@ mod tests {
                 continue;
             }
             assert!(!text.contains("crate::database"), "{name} uses the Database screen");
-            if name.starts_with("shell/") {
+            // Shared by screens, so it may not lean on one of them.
+            let shared = name.starts_with("agent/")
+                || ["ui/composer.rs", "ui/message.rs", "ui/pickers.rs"].contains(&name.as_str());
+            if shared || name.starts_with("shell/") {
                 assert!(!text.contains("AppState"), "{name} uses AppState");
                 assert!(!text.contains("crate::state"), "{name} uses crate::state");
             }

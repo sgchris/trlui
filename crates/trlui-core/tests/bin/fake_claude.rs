@@ -8,6 +8,7 @@
 //! Each prompt's first word picks the turn scenario (see `run_turn`).
 //! `FAKE_CLAUDE_ARGS_FILE` gets one line of arguments per spawn;
 //! `FAKE_CLAUDE_LOG` gets one line per received message;
+//! `FAKE_CLAUDE_TEXTS` gets each prompt, as a JSON string per line;
 //! `FAKE_CLAUDE_SELF_PID_FILE` receives this process's own pid at startup;
 //! `FAKE_CLAUDE_PID_FILE` receives the pid of the `hang` scenario's grandchild.
 
@@ -294,6 +295,7 @@ fn main() {
             },
             Some("user") => {
                 let text = msg["message"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+                append("FAKE_CLAUDE_TEXTS", &json!(text).to_string());
                 f.run_turn(&text);
             }
             _ => {}
