@@ -42,6 +42,8 @@ pub fn terminal_env(base: &EnvMap) -> HashMap<String, String> {
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
     env.insert("TERM_PROGRAM".into(), "Trlui".into());
+    // Black on white, for programs that don't ask the terminal.
+    env.insert("COLORFGBG".into(), "0;15".into());
     env
 }
 
@@ -166,6 +168,8 @@ mod tests {
         assert_eq!(e["TERM"], "xterm-256color");
         assert_eq!(e["COLORTERM"], "truecolor");
         assert_eq!(e["TERM_PROGRAM"], "Trlui");
+        // Black on white, for programs that don't ask.
+        assert_eq!(e["COLORFGBG"], "0;15");
         assert_eq!(e["PATH"], "/x");
     }
 

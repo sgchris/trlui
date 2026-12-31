@@ -31,6 +31,17 @@ pub fn indexed_rgb(i: u8) -> u32 {
     }
 }
 
+/// The colour a program asks about: `0..=255` is the palette, then the
+/// foreground, the background and the cursor.
+pub fn query_rgb(index: usize) -> Option<u32> {
+    match index {
+        256 => Some(DEFAULT_FG),
+        257 => Some(DEFAULT_BG),
+        258 => Some(CURSOR),
+        _ => u8::try_from(index).ok().map(indexed_rgb),
+    }
+}
+
 pub fn resolve(c: &Color) -> u32 {
     use NamedColor::*;
     match c {

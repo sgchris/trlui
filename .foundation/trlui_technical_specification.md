@@ -500,7 +500,7 @@ Matched against the `result` error text and the stderr tail. Each match adds a h
 - **Spawn:** `alacritty_terminal::tty::new` with these options:
   - shell: `$SHELL`, resolved as in §3.3, with `-l` on Unix; on Windows `%COMSPEC%`;
   - working directory: the worktree path;
-  - environment: the resolved environment plus `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Trlui`.
+  - environment: the resolved environment plus `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Trlui`, `COLORFGBG=0;15`. Colour queries (`OSC 4`, `10`, `11`, `12`) are answered with the light palette, so TUIs paint for a light background.
 - **Event loop:** `alacritty_terminal`'s `EventLoop` runs PTY I/O on its own thread and feeds `Term`. Trlui's event listener handles `Wakeup` (repaint), `Title` (ignored, since titles are Trlui-controlled), `ClipboardStore` / `ClipboardLoad`, `PtyWrite`, and `ChildExit(code)` (§6.3).
 - **Switching:** terminals keep running and buffering when not shown in the main panel. Switching back only repaints.
 

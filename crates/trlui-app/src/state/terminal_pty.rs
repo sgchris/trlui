@@ -17,8 +17,10 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Options, Shell};
+use alacritty_terminal::vte::ansi::Rgb;
 
 use super::terminal_model::{TERM_SCROLLBACK, TermStopBudget, exit_code};
+use crate::ui::terminal::palette;
 
 /// Extra time after SIGKILL for the loop thread to finish.
 const KILL_GRACE: Duration = Duration::from_millis(500);
@@ -127,6 +129,13 @@ impl EventListener for EventProxy {
             Event::Exit => self.send(TermSignal::Exited(-1)),
             Event::ClipboardStore(_, s) => self.send(TermSignal::ClipboardStore(s)),
             Event::ClipboardLoad(_, f) => self.send(TermSignal::ClipboardLoad(f)),
+            // Unanswered, programs assume a dark background and paint for it.
+            Event::ColorRequest(index, f) => {
+                if let Some(rgb) = palette::query_rgb(index) {
+                    let [_, r, g, b] = rgb.to_be_bytes();
+                    self.send(TermSignal::PtyWrite(f(Rgb { r, g, b })));
+                }
+            }
             Event::TextAreaSizeRequest(f) => {
                 let size = *self.size.lock().unwrap_or_else(|e| e.into_inner());
                 self.send(TermSignal::PtyWrite(f(size)));
@@ -135,8 +144,7 @@ impl EventListener for EventProxy {
             | Event::ResetTitle
             | Event::MouseCursorDirty
             | Event::Bell
-            | Event::CursorBlinkingChange
-            | Event::ColorRequest(..) => {}
+            | Event::CursorBlinkingChange => {}
         }
     }
 }
@@ -439,6 +447,48 @@ mod tests {
         p.clear_wake_for_test();
         p.send_event(Event::Wakeup);
         assert_eq!(rx.len(), 2);
+    }
+
+    /// A program that asks for a colour is told what Trlui paints.
+    #[test]
+    fn colour_queries_are_answered() {
+        let (tx, rx) = smol::channel::unbounded();
+        let p = EventProxy::new(1, tx);
+        for index in [256, 257, 258, 1] {
+            let echo = Arc::new(|c: Rgb| format!("{:02x}{:02x}{:02x}", c.r, c.g, c.b));
+            p.send_event(Event::ColorRequest(index, echo));
+        }
+        let replies: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|(_, signal)| match signal {
+                TermSignal::PtyWrite(s) => s,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(replies, ["18181b", "ffffff", "18181b", "c62828"]);
+    }
+
+    /// The question gets through the PTY, not only the parser. Windows'
+    /// ConPTY drops it, so there `COLORFGBG` says the background instead.
+    #[cfg(unix)]
+    #[test]
+    fn a_background_query_from_the_shell_is_answered() {
+        let spec = sh_spec("printf '\\033]11;?\\007'; sleep 3");
+        let (tx, rx) = smol::channel::unbounded();
+        let h = PtyHandle::spawn(&spec, 1, tx).unwrap();
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            match rx.try_recv() {
+                Ok((_, TermSignal::PtyWrite(s))) => {
+                    assert!(s.starts_with("\x1b]11;rgb:ffff/ffff/ffff"), "{s:?}");
+                    break;
+                }
+                Ok((_, TermSignal::Wakeup)) => h.clear_wake(),
+                Ok((_, TermSignal::Exited(c))) => panic!("shell ended ({c}) without the query"),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+            assert!(Instant::now() < end, "no colour query arrived");
+        }
     }
 
     #[test]
