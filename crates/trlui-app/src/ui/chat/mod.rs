@@ -6,9 +6,12 @@ pub mod format;
 mod prompt_card;
 mod reveal;
 mod session_state;
+mod slash;
 mod status_bar;
 mod tool_card;
 mod transcript;
+
+pub use slash::bind_keys;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -46,6 +49,7 @@ pub struct ChatView {
     expanded: HashSet<String>,
     prompt_forms: HashMap<String, PromptForm>,
     composer: Composer,
+    slash: slash::SlashMenu,
     copied_until: Option<Instant>,
     /// The search match this thread shows.
     found: Option<reveal::Found>,
@@ -85,11 +89,14 @@ impl ChatView {
             expanded: HashSet::new(),
             prompt_forms: HashMap::new(),
             composer,
+            slash: Default::default(),
             copied_until: None,
             found: None,
             _subs: vec![session_sub, observe_app, observe_session],
         };
         view.follow_highlight(cx);
+        // A draft may be a name half typed.
+        view.load_commands(cx);
         view
     }
 

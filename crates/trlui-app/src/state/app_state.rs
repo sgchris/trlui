@@ -3,14 +3,17 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task};
 use trlui_core::transcript::search::{At, Query};
 use trlui_core::TrluiPaths;
-use trlui_core::claude::{ModelInfo, StopBudgets, fetch_models};
+use trlui_core::claude::{
+    ModelInfo, SlashCommand, StopBudgets, fetch_commands, fetch_models,
+};
 use trlui_core::claude::hints::claude_tool_message;
 use trlui_core::config::{
     Config, ConfigSaveError, ConfigStore, DefaultsConfig, SavedSelection, SavedTerminal,
@@ -121,6 +124,17 @@ pub struct TerminalSummary {
     pub exited: bool,
 }
 
+/// What `/` offers in one worktree.
+#[derive(Default)]
+struct Commands {
+    /// `None` until `claude` first answers.
+    listed: Option<Rc<[SlashCommand]>>,
+    asked: Option<Instant>,
+}
+
+/// A list older than this is asked for again.
+const COMMANDS_FRESH: Duration = Duration::from_secs(60);
+
 /// A live terminal row; saved as a `SavedTerminal`.
 struct TerminalRecord {
     id: TerminalRowId,
@@ -179,6 +193,8 @@ pub struct AppState {
     /// What `claude` offers; empty until [`AppState::load_models`] answers.
     models: Vec<ModelInfo>,
     models_requested: bool,
+    /// By worktree folder, which decides the project's skills.
+    commands: HashMap<PathBuf, Commands>,
     sequencer: Arc<Mutex<SaveSequencer>>,
     pending_save: Option<Task<()>>,
     save_error_shown: bool,
@@ -295,6 +311,7 @@ impl AppState {
             toolchain: ToolchainGate::new(),
             models: Vec::new(),
             models_requested: false,
+            commands: HashMap::new(),
             sequencer: Arc::new(Mutex::new(SaveSequencer::default())),
             pending_save: None,
             save_error_shown: false,
@@ -406,6 +423,67 @@ impl AppState {
 
     pub fn models(&self) -> &[ModelInfo] {
         &self.models
+    }
+
+    pub fn commands(&self, cwd: &Path) -> Option<Rc<[SlashCommand]>> {
+        self.commands.get(cwd)?.listed.clone()
+    }
+
+    /// Ask `claude` what `/` offers in `cwd`, unless it was asked lately. The
+    /// old list stands until the new one is in.
+    pub fn load_commands(&mut self, cwd: PathBuf, cx: &mut Context<Self>) {
+        let entry = self.commands.entry(cwd.clone()).or_default();
+        if entry.asked.is_some_and(|at| at.elapsed() < COMMANDS_FRESH) {
+            return;
+        }
+        entry.asked = Some(Instant::now());
+        let ready = self.wait_for_toolchain();
+        cx.spawn(async move |this, cx| {
+            let Some(status) = ready.await else { return };
+            let ToolCheck::Ok { path, .. } = &status.claude else {
+                this.update(cx, |s, _| s.commands.remove(&cwd)).ok();
+                return;
+            };
+            let (path, env, dir) = (path.clone(), status.env.clone(), cwd.clone());
+            let fetched = cx
+                .background_spawn(async move { fetch_commands(path, env, dir).await })
+                .await;
+            this.update(cx, |s, cx| {
+                let entry = s.commands.entry(cwd).or_default();
+                match fetched {
+                    Ok(listed) => entry.listed = Some(listed.into()),
+                    Err(e) => {
+                        tracing::warn!(%e, "could not list claude's commands");
+                        entry.listed.get_or_insert_with(Default::default);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_commands_for_test(&mut self, cwd: PathBuf, commands: Vec<SlashCommand>) {
+        let entry = Commands {
+            listed: Some(commands.into()),
+            asked: Some(Instant::now()),
+        };
+        self.commands.insert(cwd, entry);
+    }
+
+    /// As if the probe had found `claude` at `path`.
+    #[cfg(test)]
+    pub(crate) fn set_claude_for_test(&mut self, path: PathBuf) {
+        self.toolchain.resolve(ToolchainStatus {
+            env: Default::default(),
+            git: ToolCheck::Missing,
+            claude: ToolCheck::Ok {
+                path,
+                version: trlui_core::env::MIN_CLAUDE,
+            },
+        });
     }
 
     /// Ask `claude` for its models, once; a failed attempt is retried next call.

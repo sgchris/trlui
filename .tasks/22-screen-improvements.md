@@ -12,7 +12,7 @@ Specs: technical §6.1, §7.4, §9; database §5, §7, §8; code editor (keys, f
 - [x] 6. `Cmd/Ctrl+D` duplicates lines in the SQL editor.
 - [x] 7. Database results have Copy and Download icons.
 - [x] 8. Recently used names and keywords are suggested first.
-- [ ] 9. `/` in the prompt lists skills and commands.
+- [x] 9. `/` in the prompt lists skills and commands.
 
 ## Testing & Verification
 

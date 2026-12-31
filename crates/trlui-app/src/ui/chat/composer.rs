@@ -3,14 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    ParentElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::{Disableable as _, v_flex};
 use trlui_core::ids::SessionId;
 
-use super::{CONTENT_MAX_W, ChatView};
+use super::{CONTENT_MAX_W, ChatView, slash};
 use crate::agent::SessionEntity;
 use crate::state::AppState;
 use crate::theme::{META_FONT_SIZE, Status, color, tokens};
@@ -21,7 +21,7 @@ const LOADING_COPY: &str = "Loading transcript…";
 const WAITING_COPY: &str = "Answer the question above to continue.";
 
 pub(super) struct Composer {
-    input: Entity<TextareaState>,
+    pub(super) input: Entity<TextareaState>,
     _sub: Subscription,
 }
 
@@ -39,6 +39,9 @@ impl Composer {
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
             InputEvent::Change => {
+                let text = this.composer.input.read(cx).value();
+                this.slash.typed(&text);
+                this.load_commands(cx);
                 this.save_draft(cx);
                 cx.notify();
             }
@@ -68,7 +71,7 @@ pub(super) fn composer_disabled_reason(
 }
 
 impl ChatView {
-    fn save_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
         let text = self.composer.input.read(cx).value().to_string();
         self.app_state
             .update(cx, |s, cx| s.set_draft(&self.session_id, text, cx));
@@ -140,6 +143,28 @@ impl ChatView {
                     .text_color(color(tokens::TEXT_MUTED))
                     .child(r),
             );
+        }
+        let slash = self.slash_list(cx);
+        let open = matches!(slash, slash::Shown::Open(_));
+        col = col.children(self.render_slash(&slash, cx));
+        if open {
+            col = col
+                .key_context(slash::CONTEXT)
+                .on_action(cx.listener(|this, _: &slash::SelectPrevious, _, cx| {
+                    this.move_slash(false, cx);
+                }))
+                .on_action(cx.listener(|this, _: &slash::SelectNext, _, cx| {
+                    this.move_slash(true, cx);
+                }))
+                .on_action(cx.listener(|this, _: &slash::Take, window, cx| {
+                    this.take_command(false, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &slash::TakeOrSend, window, cx| {
+                    this.take_command(true, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &slash::Dismiss, _, cx| {
+                    this.dismiss_slash(cx);
+                }));
         }
         let settings = self.render_pickers(running, cx);
         let field = composer::field(

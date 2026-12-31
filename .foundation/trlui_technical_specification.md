@@ -364,6 +364,9 @@ The panel has a header with the session title, the session state and the live br
      - A pick is saved on the session and as `projects[].last_settings`, which every new session of the project copies. With no pick, no `--model` or `--effort` is passed and the mode follows `defaults.permission_mode`.
    - 3 lines tall, growing and shrinking with the text (wrapped lines included) up to 8 lines, then scrolling.
    - Unsent text is kept per session and saved (`sessions[].draft`).
+   - **Commands and skills:** while the whole text is `/` and part of a name, a list above the composer shows what matches, names beginning as typed first. `↑`/`↓` move, `Enter` or `Tab` puts `/name ` in the text, `Escape` closes, and a click picks. `Enter` sends when the name is already typed in full or nothing matches. It shows at most 8 rows and scrolls.
+     - The list is the `commands` of the CLI's `initialize` answer, asked in the worktree's folder by a process that sends no prompt (`--no-session-persistence --strict-mcp-config`), so project, user, plugin and built-in entries appear. It is kept per worktree and asked again when it is over a minute old.
+     - Built-in commands that only work in an interactive terminal (`/clear`, `/config`, `/model`, …) are left out.
    - Multi-line text input. `Enter` sends and `Shift+Enter` inserts a newline.
    - While `Running`, the send button becomes **Stop** (`Cmd+.` does the same) and `Enter` does nothing. Typed text is kept.
    - While `Waiting`, the composer is disabled and the user answers in the card.

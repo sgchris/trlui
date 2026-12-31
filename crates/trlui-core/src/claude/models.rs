@@ -53,6 +53,17 @@ pub async fn fetch_models(
     env: EnvMap,
     cwd: PathBuf,
 ) -> Result<Vec<ModelInfo>, ClaudeError> {
+    let payload = initialize_payload(claude_path, env, cwd).await?;
+    Ok(parse_models(&payload))
+}
+
+/// What a `claude` started in `cwd` answers to `initialize`; `Null` if it
+/// answers nothing readable.
+pub(super) async fn initialize_payload(
+    claude_path: PathBuf,
+    env: EnvMap,
+    cwd: PathBuf,
+) -> Result<Value, ClaudeError> {
     let (tap_tx, tap_rx) = smol::channel::unbounded();
     let mut opts = SpawnOptions::new(
         claude_path,
@@ -66,15 +77,15 @@ pub async fn fetch_models(
     // Neither MCP servers nor a saved session are wanted for a listing.
     opts.extra_args = vec!["--no-session-persistence".into(), "--strict-mcp-config".into()];
     let (process, _events) = ClaudeProcess::spawn(opts).await?;
-    let mut models = Vec::new();
+    let mut payload = Value::Null;
     // The answer was tapped before the handshake completed.
     while let Ok(line) = tap_rx.try_recv() {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         if v["response"]["request_id"] == INIT_REQUEST_ID {
-            models = parse_models(&v["response"]["response"]);
+            payload = v["response"]["response"].clone();
             break;
         }
     }
     process.stop(StopBudgets::single()).await;
-    Ok(models)
+    Ok(payload)
 }
